@@ -54,7 +54,7 @@ def ancestral_sample(
     generator: torch.Generator,
     device: torch.device | str,
     x_init: Tensor | None = None,
-    progress: Callable[[int], None] | None = None,
+    on_step: Callable[[int, Tensor], None] | None = None,
 ) -> Tensor:
     """DDPM 的反向過程，走完全部 T 步。
 
@@ -81,8 +81,9 @@ def ancestral_sample(
         else:
             # β̃_0 = 0，所以最後一步本來就沒有雜訊；這裡明寫出來讓意圖清楚。
             x = mean
-        if progress is not None:
-            progress(step)
+        if on_step is not None:
+            # V6 的軌跡圖靠這個鉤子取快照，才不必為了畫圖再抄一份取樣迴圈。
+            on_step(step, x)
 
     return x
 

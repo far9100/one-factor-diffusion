@@ -86,7 +86,7 @@ def ddim_sample(
     device: torch.device | str,
     eta: float = 0.0,
     x_init: Tensor | None = None,
-    progress: Callable[[int], None] | None = None,
+    on_step: Callable[[int, Tensor], None] | None = None,
 ) -> Tensor:
     """在 `steps` 個時間步上做 DDIM 反向過程。
 
@@ -121,8 +121,9 @@ def ddim_sample(
         if eta > 0.0 and index + 1 < len(sequence):
             noise = torch.randn(x.shape, generator=generator, device=device, dtype=x.dtype)
             x = x + sigma.to(x.dtype) * noise
-        if progress is not None:
-            progress(step)
+        if on_step is not None:
+            # V6 的軌跡圖靠這個鉤子取快照，才不必為了畫圖再抄一份取樣迴圈。
+            on_step(step, x)
 
     return x
 
