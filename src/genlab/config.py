@@ -32,14 +32,26 @@ class ScheduleConfig:
     beta_start: float = 1e-4
     beta_end: float = 0.02
 
+    # β_t 必須嚴格小於 1，否則 α_t = 1 − β_t ≤ 0，ᾱ 的連乘會變號，
+    # √ᾱ_t 就成了 NaN——而且不會有任何錯誤訊息，只會讓所有樣本變成 NaN。
+    MAX_BETA: float = 0.999
+
     @classmethod
     def for_timesteps(cls, num_timesteps: int) -> "ScheduleConfig":
-        """依 §4.3 的規則，把端點按 1000 / T 縮放。"""
+        """依 §4.3 的規則，把端點按 1000 / T 縮放。
+
+        縮放的目的是保住 Σβ（也就是保住 ᾱ_T 的量級）。但當 T 小到一定程度，
+        0.02 · (1000/T) 會超過 1：T = 20 時剛好是 1.0，T = 10 時是 2.0。
+        所以這裡把上端夾在 0.999。被夾住時 Σβ 會小於協定值，
+        `NoiseSchedule` 仍會檢查 ᾱ_T 是否夠小，真的不夠就報錯而不是靜默地錯。
+        """
+        if num_timesteps < 1:
+            raise ValueError(f"時間步數必須為正，收到 {num_timesteps}")
         scale = 1000.0 / float(num_timesteps)
         return cls(
             num_timesteps=num_timesteps,
-            beta_start=1e-4 * scale,
-            beta_end=0.02 * scale,
+            beta_start=min(1e-4 * scale, cls.MAX_BETA),
+            beta_end=min(0.02 * scale, cls.MAX_BETA),
         )
 
 

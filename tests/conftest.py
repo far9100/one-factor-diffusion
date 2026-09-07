@@ -16,6 +16,20 @@ from dataclasses import dataclass
 import pytest
 
 
+def pytest_configure(config) -> None:  # noqa: ANN001
+    """讓測試輸出用 UTF-8。
+
+    Windows 上 Python 3.12 的 stdout 跟隨 cp950，失敗訊息裡的中文 docstring
+    與斷言訊息會變亂碼，等於在最需要看懂訊息的時候看不懂。
+    """
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8")
+
+
 @dataclass(frozen=True)
 class FakeMNIST:
     """形狀與 §4.1 相同的合成資料集：影像 (N, 1, 28, 28) 落在 [-1, 1]，標籤 int64。"""

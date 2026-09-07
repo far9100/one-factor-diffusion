@@ -137,6 +137,15 @@ class UNet(nn.Module):
         assert not skips, "skip 沒有被消耗完；上下行的 block 數不對稱"
         return self.out_conv(torch.nn.functional.silu(self.out_norm(h)))
 
+    @property
+    def null_label_index(self) -> int:
+        """classifier-free guidance 用的 null token 索引。
+
+        取樣器只透過這個屬性認識模型的條件介面（`diffusion/cfg.py`），
+        所以 DiT 與潛空間包裝也必須提供同名屬性。
+        """
+        return self.conditioning.label.null_index
+
     def num_parameters(self) -> int:
         return sum(p.numel() for p in self.parameters())
 

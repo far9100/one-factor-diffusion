@@ -6,6 +6,7 @@
 
 ## 2026-09-07
 
+- `2026-09-07-08` add — `diffusion/schedule.py`、`ddpm.py`、`cfg.py`，25 個測試，全套 94 個通過。排程在 float64 下建立再降到 float32（ᾱ̄_T 會小到 1e-5 量級）；ᾱ̄_{−1} = 1 使 β̃_0 = 0，與「t > 0 才加雜訊」及 DDIM 最後一步的 ᾱ̄_prev 都一致。guidance 只有一個實作，w=1 走單次條件前向、其餘沿 batch 維串接後一次前向。**debug：** 發現 §4.3 的縮放規則在 T 小時會讓 β_end 超過 1（T=20 剛好 1.0、T=10 是 2.0），於是 α ≤ 0、ᾱ̄ 連乘變號、√ᾱ̄ 成為 NaN 且無任何錯誤訊息。已在 `for_timesteps` 夾到 0.999 並在 `NoiseSchedule` 加上 β ∈ (0,1) 的檢查；協定的 T=1000 與 smoke 的 T=50 都不受影響。
 - `2026-09-07-07` add — `nn/embeddings.py`、`nn/blocks.py`、`nn/unet.py`、`scripts/model_report.py`，21 個測試。實測基準 U-Net **12,517,761 參數、2.824 GFLOPs／次前向**（§4.4 估「約 12 M」、§6 估「約 2.7 GFLOPs」皆準確）；潛空間版 12,521,220 參數但只要 0.209 GFLOPs，是像素版的 1/13.5，Phase 3 的「每張影像 FLOPs 低於基準」大幅成立。向量化注意力與逐頭迴圈的樸素實作逐元素相符；同一個 UNet 類別在 (B,1,28,28) 與 (B,4,7,7) 上都保形。DiT 的配對目標即為 12,517,761；依 18d²N + 268k 估計，d=256 時 N=10 給 12.10 M，比值 0.967，落在 ±10% 內。
 - `2026-09-07-06` add — `data.py`：MNIST 載入（直接用 torchvision 的鏡像與 md5，不重寫）、[-1,1] 與 uint8 的唯一互換路徑、類別平衡子集、由種子推導 permutation 的批次迭代（不經 DataLoader）。18 個測試通過：256 個灰階值往返皆無損、⌊60000/128⌋ = 468 步、真實測試集各類為 980/1135/1032/1010/982/892/958/1028/974/1009（逐類 PRDC 的參考集因此不等量，已記錄）。
 - `2026-09-07-05` add — `config.py`（§4 全部預設值與 smoke profile）、`utils.py`（種子推導、metadata 區塊、JSON 讀寫、計時、`setup_runtime`）、`matrix.py`（cell id 文法、axis 對照表、推導種子、§6 的 108 格）、`tests/conftest.py` 的合成 MNIST fixture 與 30 個單元測試，全綠，3.7 秒。`write_json` 預設拒絕覆寫以落實 §2.4 第 3 條；smoke 的 Σβ 與協定一致（都是 10.05），確保 T=50 下 √ᾱ̄_T 仍在 3e-3 量級。
