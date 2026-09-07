@@ -41,20 +41,29 @@ class FakeMNIST:
         return int(self.images.shape[0])
 
 
+# 類別模板固定用這個種子，與 split 無關。
+# 訓練與測試 split 必須共享同一組模板，只有雜訊不同——就像真實 MNIST 的兩個 split
+# 是同一批數字的不同樣本。若各自生成模板，兩個 split 的「類別」其實是無關的東西，
+# 任何在訓練 split 上學到的模型都無法泛化到測試 split，
+# 而那看起來會像「訓練配方壞掉」而不是「fixture 設計錯了」。
+_TEMPLATE_SEED = 20260907
+
+
 def _make_split(n_per_class: int, seed: int) -> FakeMNIST:
     import torch
 
-    generator = torch.Generator().manual_seed(seed)
     num_classes = 10
     labels = torch.arange(num_classes, dtype=torch.int64).repeat_interleave(n_per_class)
 
     # 讓每個類別有各自的樣貌，否則以類別為條件的測試（TSTR、TRTS、逐類 PRDC）
     # 就算實作把標籤接錯也分不出來。這裡用「每類一個固定的隨機模板加上雜訊」，
     # 是能造出可分辨類別的最簡構造。
-    templates = torch.randn(num_classes, 1, 28, 28, generator=generator)
-    noise = torch.randn(labels.shape[0], 1, 28, 28, generator=generator)
-    images = templates[labels] + 0.3 * noise
-    images = images.clamp(-1.0, 1.0)
+    template_generator = torch.Generator().manual_seed(_TEMPLATE_SEED)
+    templates = torch.randn(num_classes, 1, 28, 28, generator=template_generator)
+
+    noise_generator = torch.Generator().manual_seed(seed)
+    noise = torch.randn(labels.shape[0], 1, 28, 28, generator=noise_generator)
+    images = (templates[labels] + 0.3 * noise).clamp(-1.0, 1.0)
     return FakeMNIST(images=images, labels=labels)
 
 
