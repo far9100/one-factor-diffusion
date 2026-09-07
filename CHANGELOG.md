@@ -7,6 +7,7 @@
 ## 2026-09-07
 
 - `2026-09-07-10` add — `generate.py`、`scripts/sample.py`、`utils.save_image_grid`，12 個測試。clamp 與 uint8 量化只在 `generate.py` 對像素張量發生一次；生成時間只量取樣器那一段。sidecar 記 `git_commit`，作為「只刪 JSON 卻留著舊影像」的第二道防線。測試確認分批不改變輸出（§4.6 的「放不下就減半」因此不會動到任何數字）。另外讓每個 epoch 的進度輸出 flush——Python 在非終端機時緩衝 stdout，背景訓練會完全看不到進度。
+- `2026-09-07-13` debug — 修正分批決定性測試的說明：「分批不改變輸出」只在 CPU 成立，CUDA 的 Philox 會把 offset 依執行緒數向上取整，批次大小確實會改變數值——這正是 §4.6 要求把實際批次記進 metadata 的原因。
 - `2026-09-07-12` test — `tests/test_smoke.py`：訓練 → 生成 → 儲存讀回 → judge 打分 → TSTR，全程走正式路徑只是規模縮小，CPU 上 **11.5 秒**通過（§2.5 的預算是五分鐘）。這個實測數字對 D4 有用：單一模型 11.5 秒，Phase 5 擴到四個模型加自編碼器後仍可能在預算內，屆時用實測而非假設來決定是否需要調整 §2.5 的規則。
 - `2026-09-07-11` add — `nn/classifier.py`、`eval/classifier_metrics.py`、`scripts/reference.py --judge`，12 個測試，全套 129 個通過。judge 與 TSTR 分類器共用同一份訓練配方：若兩者配方不同，真實天花板就不是天花板。**debug：** 測試抓到 `conftest.py` 的 fixture 設計錯誤——訓練與測試 split 各自生成類別模板，等於要分類器在無關的類別上泛化（準確率只有 24%）。改成兩個 split 共享模板、只有雜訊不同，與真實 MNIST 一致，準確率回到 0.9 以上。
 - `2026-09-07-09` add — `training.py` 與 `scripts/train.py`，11 個測試，全套 105 個通過。**debug：** 決定性測試抓到訓練並非完全可重現（同一種子兩次跑出 0.99074 與 0.99077）——模型在 `train()` 之外建構，而播種在 `train()` 內部才發生，§4.5 要求的「初始化由訓練種子決定」因此安靜地失效。改成傳入工廠函式，由 `train()` 先播種再建構，使這件事在結構上無法寫錯。另外把 smoke 的 checkpoint 加上 `smoke_` 前綴：原本共用檔名，一次隨手的 `--smoke` 就會覆寫掉正式訓練。續跑會還原 generator 狀態，測試確認「跑一個 epoch 後續跑」與「一路跑兩個 epoch」的最終損失相同。

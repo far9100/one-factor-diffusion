@@ -65,11 +65,13 @@ def test_generate_set_differs_for_a_different_seed() -> None:
     assert not torch.equal(run(1), run(2))
 
 
-def test_batch_size_does_not_change_the_output() -> None:
-    """分批只是記憶體上的權宜，不該改變結果。
+def test_batch_size_does_not_change_the_output_on_cpu() -> None:
+    """在 CPU 上，分批與一次抽完會得到同一條雜訊序列。
 
-    一批一批抽的雜訊序列與一次抽完是同一條序列，因為用的是同一個 generator。
-    這條保證讓 §4.6 的「放不下就減半」不會連帶改變任何數字。
+    重要的限制：這只在 CPU 成立。CUDA 的 Philox generator 會把 offset 依執行緒數
+    向上取整，所以不同的批次大小會消耗不同的 offset 區間，數值也就不同。
+    這正是 §4.6 要求「放不下就減半，並把實際批次記進 metadata」的原因——
+    批次大小是這批影像來源的一部分，不是無關的實作細節。
     """
     def run(batch: int):
         return generate_set(
