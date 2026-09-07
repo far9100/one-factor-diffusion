@@ -85,8 +85,14 @@ def main() -> int:
     save_image_grid(images, out, nrow=args.per_class)
     print(f"已寫入 {out}")
 
-    saturated = float((to_uint8(samples).flatten().float() % 255 == 0).float().mean())
-    print(f"飽和像素比例（0 或 255）：{saturated:.3f}")
+    # 真正該量的是「量化時被截斷的比例」，也就是取樣器輸出落在 [-1, 1] 之外的部分。
+    # 數「uint8 為 0 或 255 的像素」是錯的：MNIST 約有四分之三是純黑背景，
+    # 那個數字會被背景主導，完全看不出截斷。
+    # §4.6 規定取樣器不 clip，所以高 guidance 權重下的劣化會表現在這裡，
+    # 而這個數字讓那個劣化可以歸因，而不是只能說「w=5 的樣本比較差」。
+    clipped = float(((samples < -1.0) | (samples > 1.0)).float().mean())
+    extreme = float(samples.abs().max())
+    print(f"量化時被截斷的像素比例：{clipped:.4f}（最大絕對值 {extreme:.2f}）")
     return 0
 
 

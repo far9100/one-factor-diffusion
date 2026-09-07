@@ -1,0 +1,310 @@
+{
+  "kind": "judge",
+  "test_accuracy": 0.9947999715805054,
+  "test_per_class": [
+    0.9979591369628906,
+    0.9964758157730103,
+    0.998062014579773,
+    0.996039628982544,
+    0.9949083924293518,
+    0.9932736158370972,
+    0.9947808384895325,
+    0.9951362013816833,
+    0.9917864799499512,
+    0.9890981316566467
+  ],
+  "test_confusion": [
+    [
+      978,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      0
+    ],
+    [
+      0,
+      1131,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      0,
+      0
+    ],
+    [
+      1,
+      0,
+      1030,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      1006,
+      0,
+      3,
+      0,
+      0,
+      1,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      977,
+      0,
+      0,
+      0,
+      0,
+      5
+    ],
+    [
+      1,
+      0,
+      0,
+      4,
+      0,
+      886,
+      1,
+      0,
+      0,
+      0
+    ],
+    [
+      1,
+      1,
+      0,
+      0,
+      1,
+      2,
+      953,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      2,
+      2,
+      0,
+      0,
+      0,
+      0,
+      1023,
+      0,
+      1
+    ],
+    [
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      2,
+      966,
+      2
+    ],
+    [
+      0,
+      0,
+      0,
+      2,
+      5,
+      2,
+      0,
+      1,
+      1,
+      998
+    ]
+  ],
+  "train_accuracy": 0.9999833703041077,
+  "train_seconds": 30.0809749,
+  "params": 620234,
+  "epochs": 20,
+  "final_loss": 0.0010997779953037952,
+  "epoch_losses": [
+    0.1562059164307376,
+    0.06171172712882385,
+    0.0493625878579299,
+    0.04016490900465327,
+    0.03479748320267988,
+    0.028699565543229062,
+    0.024449826639340092,
+    0.018927915568846942,
+    0.016932848238517366,
+    0.0144109974244745,
+    0.010884450876452506,
+    0.008663026152239708,
+    0.006934348012362103,
+    0.004198651965334105,
+    0.003744711878614322,
+    0.0023599246468442867,
+    0.0019864759441850202,
+    0.0014615660687863723,
+    0.001460397204008718,
+    0.0010997779953037952
+  ],
+  "metadata": {
+    "start_timestamp": "2026-09-07T12:49:29+00:00",
+    "end_timestamp": "2026-09-07T12:50:00+00:00",
+    "argv": [
+      "scripts/reference.py",
+      "--judge"
+    ],
+    "git_commit": "df8ae9de8908912444ddfa899f344d302d350de6",
+    "torch": "2.11.0+cu128",
+    "cuda": "12.8",
+    "cudnn": 91900,
+    "gpu": "NVIDIA GeForce RTX 5070",
+    "config": {
+      "name": "default",
+      "smoke": false,
+      "schedule": {
+        "num_timesteps": 1000,
+        "beta_start": 0.0001,
+        "beta_end": 0.02,
+        "MAX_BETA": 0.999
+      },
+      "unet": {
+        "in_channels": 1,
+        "out_channels": 1,
+        "base_channels": 64,
+        "channel_mults": [
+          1,
+          2,
+          4
+        ],
+        "num_res_blocks": 2,
+        "num_groups": 8,
+        "attention_levels": [
+          1
+        ],
+        "attention_in_bottleneck": true,
+        "num_heads": 4,
+        "time_embed_dim": 256,
+        "num_classes": 10
+      },
+      "dit": {
+        "image_size": 28,
+        "in_channels": 1,
+        "patch_size": 2,
+        "hidden_size": 256,
+        "num_heads": 4,
+        "depth": 10,
+        "mlp_ratio": 4.0,
+        "time_embed_dim": 256,
+        "num_classes": 10
+      },
+      "ae": {
+        "in_channels": 1,
+        "channels": [
+          32,
+          64,
+          128
+        ],
+        "z_channels": 4,
+        "beta_kl": 0.0001,
+        "num_groups": 8
+      },
+      "classifier": {
+        "channels": [
+          32,
+          64,
+          128
+        ],
+        "pool_after": [
+          true,
+          true,
+          false
+        ],
+        "adaptive_size": 4,
+        "feature_dim": 256,
+        "dropout": 0.5,
+        "num_classes": 10
+      },
+      "train": {
+        "batch_size": 128,
+        "epochs": 40,
+        "lr": 0.0002,
+        "betas": [
+          0.9,
+          0.999
+        ],
+        "weight_decay": 0.0,
+        "grad_clip": 1.0,
+        "ema_decay": 0.999,
+        "p_uncond": 0.1,
+        "drop_last": true,
+        "train_images": null
+      },
+      "ae_train": {
+        "batch_size": 128,
+        "epochs": 30,
+        "lr": 0.001
+      },
+      "judge": {
+        "batch_size": 64,
+        "epochs": 20,
+        "lr": 0.001,
+        "cosine_decay": true,
+        "seed": 12345,
+        "min_test_accuracy": 0.99,
+        "enforce_min_accuracy": true
+      },
+      "evaluation": {
+        "images_per_class": 1000,
+        "generation_batch": 250,
+        "tstr_epochs": 20,
+        "tstr_lr": 0.001,
+        "tstr_batch_size": 64,
+        "tstr_cosine_decay": true,
+        "prdc_k": 5,
+        "fd_ridge": 1e-06,
+        "mem_percentile": 1.0,
+        "mem_calibration_split": 0.5,
+        "w_grid": [
+          1.0,
+          1.5,
+          2.0,
+          3.0,
+          5.0,
+          8.0
+        ],
+        "w_main": 2.0,
+        "step_grid": [
+          10,
+          20,
+          50,
+          100
+        ],
+        "ancestral_steps": 1000
+      }
+    },
+    "seeds": {
+      "train": null,
+      "gen": null,
+      "tstr": null
+    },
+    "checkpoint": "checkpoints\\judge.pt",
+    "generated_file": null,
+    "generation_batch": null
+  }
+}

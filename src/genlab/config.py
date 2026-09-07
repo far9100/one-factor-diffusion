@@ -197,12 +197,20 @@ class JudgeConfig:
 class EvalConfig:
     """生成與評估的協定常數。
 
-    `generation_batch` 預設 250 而非 §4.6 寫的 1000：§2.1 禁用
-    `F.scaled_dot_product_attention`，所以注意力分數矩陣要顯式生成，在 14×14 那一層
-    形狀是 (B·heads, 196, 196)。有 guidance 時等效批次會翻倍，B = 1000 → 2000 時
-    這一個張量就是 1.23 GB，softmax 非原地再一份。這台機器同時當桌面用，
-    可用 VRAM 會浮動，寧可穩定跑完也不要在半小時後 OOM。
-    §4.6 本來就允許減半並把實際批次記進 metadata。
+    `generation_batch` 預設 250 而非 §4.6 寫的 1000。原本的理由是記憶體：
+    §2.1 禁用 `F.scaled_dot_product_attention`，注意力分數矩陣要顯式生成，
+    在 14×14 那一層形狀是 (B·heads, 196, 196)，有 guidance 時等效批次翻倍。
+
+    RTX 5070 上的實測（基準 U-Net、祖先取樣、w = 2）證實了記憶體的估計，
+    也給出一個沒預期到的結論——大批次反而更慢：
+
+        batch 250  （等效  500）  peak 1.37 GiB   0.4945 ms/張/步
+        batch 500  （等效 1000）  peak 2.69 GiB   0.5036 ms/張/步
+        batch 1000 （等效 2000）  peak 5.31 GiB   0.5946 ms/張/步
+
+    GPU 在 batch 250 就已經飽和，再放大只是讓 5.3 GB 的分數矩陣拖垮記憶體頻寬，
+    每張影像反而多花 20% 的時間。所以 250 不是只為了安全而做的妥協，
+    它在這台機器上就是最快的設定。§4.6 本來就允許減半並把實際批次記進 metadata。
     """
 
     images_per_class: int = 1000
