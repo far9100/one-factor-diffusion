@@ -91,7 +91,7 @@ def test_end_to_end_train_generate_evaluate(tmp_path, monkeypatch, fake_train, f
     assert images.dtype == torch.uint8
     assert torch.isfinite(images.float()).all(), "生成集合含 NaN，表示取樣過程發散"
     assert generation["generation_seconds"] >= 0.0
-    # 量化前的截斷統計會一路走進 cell JSON（figures.md §1）。
+    # 量化前的截斷統計會一路走進 cell JSON（plan.md §4.8）。
     assert generation["nonfinite_count"] == 0
     assert 0.0 <= generation["clip_fraction"] <= 1.0
 

@@ -1,7 +1,7 @@
-# V 系列圖的產生器（figures.md §0、§2.2）。
+# V 系列圖的產生器（plan.md §4.10）。
 """從 checkpoint 與生成集合畫出 V 系列的圖。
 
-與 `aggregate.py` 嚴格分工（figures.md §0 規則 1）：這支腳本**不計算任何指標**，
+與 `aggregate.py` 嚴格分工（plan.md §4.10 規則 1）：這支腳本**不計算任何指標**，
 只把已經存在的東西畫出來；`aggregate.py` 反過來只讀 `results/`，永遠不載入 checkpoint。
 分開的理由是可追溯性——表格裡的每個數字都必須能回到某個 JSON，而如果畫圖的腳本
 也能算指標，圖上就可能出現一個沒有人記錄過的數字。
@@ -10,7 +10,7 @@ Caption 一律是繁體中文，寫進 `figures_log.json` 與 `index.html`，**�
 （規則 2）：matplotlib 的預設字型沒有中文字符，而這台機器上僅有的中文字型是
 Windows 系統字型，燒進去會讓圖在別台機器上變成豆腐框。PNG 裡只留數字與 ASCII 標籤。
 
-Phase 1F 只有基準模型的 V4、V6、V10；其餘依 figures.md §3 隨各軸向接上。
+Phase 1F 只有基準模型的 V4、V6、V10；其餘依 plan.md §5 隨各軸向接上。
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ LOG_PATH = FIGURES_DIR / "figures_log.json"
 
 
 # --------------------------------------------------------------------------------------
-# 繪圖：帶標籤的那一層（figures.md §0 規則 5）
+# 繪圖：帶標籤的那一層（plan.md §4.10 規則 5）
 # --------------------------------------------------------------------------------------
 
 
@@ -325,7 +325,7 @@ REGISTRY = {
 
 def main() -> int:
     setup_runtime()
-    parser = argparse.ArgumentParser(description="產生 V 系列的圖（figures.md §2.2）")
+    parser = argparse.ArgumentParser(description="產生 V 系列的圖（plan.md §4.10 的 V 系列）")
     parser.add_argument("--only", default=None, help="只重畫一張，例如 --only V4")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
@@ -369,7 +369,7 @@ def main() -> int:
         print(f"{name:4s} {record['file']}  {seconds:.1f} 秒")
 
     log["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-    # figures/ 底下是衍生檔，允許覆寫（figures.md §0 規則 7）。
+    # figures/ 底下是衍生檔，允許覆寫（plan.md §4.10 規則 7）。
     write_json(LOG_PATH, log, overwrite=True)
     print(f"\n已寫入 {LOG_PATH}")
     return 0

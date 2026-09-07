@@ -72,7 +72,7 @@ def generate_set(
     `sample_shape` 是**單張**樣本的形狀（像素是 (1, 28, 28)，潛空間是 (4, 7, 7)）。
     整批的形狀由這裡補上批次維。
 
-    generation 區塊（figures.md §1）記下量化前的截斷統計與峰值顯存。統計必須在
+    generation 區塊（plan.md §4.8）記下量化前的截斷統計與峰值顯存。統計必須在
     **clamp 前的像素張量**上取——也就是 `to_pixels`（軸向 C 是 unscale 加 decode）之後、
     `to_uint8` 之前。取在潛碼上會量到與影像無關的東西，取在 uint8 之後則已經量不到了。
     """

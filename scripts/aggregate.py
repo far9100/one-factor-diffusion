@@ -1,16 +1,16 @@
-# 表格、F 系列圖與 figures/index.html（figures.md §0、§2.1、§2.3）。
+# 表格、F 系列圖與 figures/index.html（plan.md §4.10）。
 """只讀 `results/`，把已經記錄下來的數字整理成表格與檢視頁。
 
-與 `figures.py` 嚴格分工（figures.md §0 規則 1）：這支腳本**永遠不載入 checkpoint
+與 `figures.py` 嚴格分工（plan.md §4.10 規則 1）：這支腳本**永遠不載入 checkpoint
 或生成集合**。理由是 §2.3 第 4 條——表格與圖裡的每個數字都必須能回到某個 JSON。
 如果這支腳本能自己跑模型，就可能產生一個沒有任何 JSON 記錄過的數字，
 而那種數字事後無法查證是用什麼設定算出來的。
 
 Phase 1F 只做 `index.html` 的骨架：列出目前存在的東西即可。表格與 F 系列圖依
-figures.md §3 在 Phase 2 之後隨著 cell JSON 出現而長出來。
+plan.md §5 在 Phase 2 之後隨著 cell JSON 出現而長出來。
 
 頁面上的散文一律繁體中文（plan.md §2.2 第 2 條）。中文放在 HTML 而不是 PNG 裡，
-是因為 matplotlib 的預設字型沒有中文字符（figures.md §0 規則 2）——瀏覽器沒有這個問題。
+是因為 matplotlib 的預設字型沒有中文字符（plan.md §4.10 規則 2）——瀏覽器沒有這個問題。
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ REFERENCE_DIR = RESULTS_DIR / "reference"
 FIGURES_DIR = Path("figures")
 INDEX_PATH = FIGURES_DIR / "index.html"
 
-# V 圖依軸向分組（figures.md §2.3）。Phase 1F 只有基準這一組是實際存在的。
+# V 圖依軸向分組（plan.md §4.10 的檢視頁）。Phase 1F 只有基準這一組是實際存在的。
 AXIS_GROUPS = [
     ("baseline", "基準 DDPM", ["V4", "V6", "V10"]),
     ("A", "軸向 A：DDIM 取樣器", []),
@@ -198,7 +198,7 @@ def build_index() -> str:
         f'<p class="meta">commit <code>{esc(git_commit())}</code>．'
         f"產生於 {esc(utc_timestamp())}．"
         "本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>",
-        "<p>這是本地檢視頁（figures.md §2.3）：只用相對路徑、不連任何外部資源。"
+        "<p>這是本地檢視頁（plan.md §4.10 的檢視頁）：只用相對路徑、不連任何外部資源。"
         "圖上的中文說明都在這裡，PNG 內只有 ASCII 標籤——matplotlib 的預設字型沒有中文字符，"
         "燒進圖裡會讓它在別台機器上變成空框。</p>",
         "<p><strong>目前進度：</strong>Phase 1F。基準 DDPM 已訓練，"
@@ -223,7 +223,7 @@ def main() -> int:
     print(f"results : {RESULTS_DIR.resolve()}")
 
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
-    # figures/ 底下是衍生檔，允許覆寫（figures.md §0 規則 7）。
+    # figures/ 底下是衍生檔，允許覆寫（plan.md §4.10 規則 7）。
     INDEX_PATH.write_text(build_index(), encoding="utf-8")
     print(f"\n已寫入 {INDEX_PATH}")
     return 0

@@ -106,7 +106,7 @@ def main() -> int:
     )
 
     def snapshot_fn(ema_model, epoch: int) -> None:  # noqa: ANN001
-        # ε 模型的視覺化取樣器固定是 DDIM（figures.md §0 規則 3）。Flow Matching 在
+        # ε 模型的視覺化取樣器固定是 DDIM（plan.md §4.10 規則 3）。Flow Matching 在
         # Phase 4 接上時改用 Euler，潛空間在 Phase 3 於這裡多一層 decode。
         images = ddim_sample(
             ema_model,

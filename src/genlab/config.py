@@ -231,7 +231,7 @@ class EvalConfig:
     mem_percentile: float = 1.0
     mem_calibration_split: float = 0.5
 
-    # 記憶化距離直方圖的分箱（figures.md §1）。邊界定在這裡一次，之後不再更動：
+    # 記憶化距離直方圖的分箱（plan.md §4.8）。邊界定在這裡一次，之後不再更動：
     # 換了邊界，跨格位的直方圖就不能再互相比較。
     #
     # 上界取 8 而不是 16，是量過真實資料的結果：測試集對訓練集的最近鄰 L2
@@ -252,7 +252,7 @@ class EvalConfig:
 
 @dataclass(frozen=True)
 class FigureConfig:
-    """圖表的常數（figures.md §0 規則 3、§2 的 V9）。
+    """圖表的常數（plan.md §4.10 規則 3、§2 的 V9）。
 
     這些不是評估協定的一部分——換掉它們不會動到任何一個指標，只會換掉圖長什麼樣子。
     分開放是為了讓「哪些數字改了會讓結果失效」一眼看得出來。

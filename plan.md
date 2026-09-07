@@ -9,7 +9,6 @@ Baseline DDPM plus four single-variable axes (DDIM sampler, Flow-Matching object
 3. Values marked "protocol constant" (collected in §4.9) are changed only by the author. If one looks wrong, say so with numbers and wait.
 4. Where the plan is silent, choose the simplest option that keeps the single-variable design intact and state the choice in the task's CHANGELOG line.
 5. Build nothing that is not listed here (§8). Produce no file, figure, script or document that no task asks for.
-6. `figures.md` is part of the plan; it governs records, figures and the viewing page.
 
 ## 1. Project summary
 
@@ -137,7 +136,7 @@ packages = ["src/genlab"]
 │   ├── eval/              # classifier_metrics.py (TSTR, TRTS), feature_metrics.py (features, FD, PRDC), memorization.py, efficiency.py, report.py
 │   ├── matrix.py          # cells of §6, cell ids, derived seeds
 │   └── utils.py           # metadata block, JSON io, timing, image grids
-├── scripts/               # env_check.py, model_report.py, reference.py, train.py, train_ae.py, sample.py, evaluate.py, run_matrix.py, aggregate.py, reproduce.sh
+├── scripts/               # env_check.py, model_report.py, reference.py, train.py, train_ae.py, sample.py, evaluate.py, run_matrix.py, figures.py, aggregate.py, reproduce.sh
 ├── tests/
 ├── results/               # cells/  train/  reference/  tables/   (JSON and tables tracked)
 ├── figures/               # tracked
@@ -162,7 +161,8 @@ uv run python scripts/train_ae.py --train-seed 0
 uv run python scripts/sample.py --checkpoint checkpoints/ddpm_unet_pixel_s0.pt --sampler ddim --steps 50 --w 2.0 [--out PATH]
 uv run python scripts/evaluate.py --cell ddpm_unet_pixel-ddim50-w2.0-s0
 uv run python scripts/run_matrix.py --list | --dry-run | --run [--filter GLOB] | --missing
-uv run python scripts/aggregate.py
+uv run python scripts/figures.py [--only ID]                                  # → the V-series figures, figures/figures_log.json
+uv run python scripts/aggregate.py                                            # → results/tables/*, the F-series figures, figures/index.html
 bash scripts/reproduce.sh [--dry-run] [--from STAGE]
 uv run pytest [-m "not smoke"]
 ```
@@ -198,7 +198,7 @@ Classifier (judge, TSTR, TRTS). Three conv blocks (32, 64, 128 channels; BatchNo
 
 ### 4.5 Training budget (protocol constant)
 
-Identical for the four diffusion networks: batch 128 with `drop_last`, 40 epochs over the 60,000 training images (18,720 optimiser steps), AdamW lr 2e-4, betas (0.9, 0.999), weight decay 0, no warm-up, gradient-norm clipping 1.0, EMA decay 0.999 updated every step, loss = mean squared error between prediction and target. Sampling and evaluation always use the EMA weights. Checkpoint every epoch to `_last.pt` and once at the end to `{model}_s{seed}.pt`; `--resume` continues from `_last.pt`. The training log is a CSV of per-step loss and per-epoch wall-clock; `results/train/{model}_s{seed}.json` summarises it (final loss, mean loss of the last epoch, total seconds, steps, metadata). Data order, initialisation, timestep draws, noise and label dropping all derive from the training seed.
+Identical for the four diffusion networks: batch 128 with `drop_last`, 40 epochs over the 60,000 training images (18,720 optimiser steps), AdamW lr 2e-4, betas (0.9, 0.999), weight decay 0, no warm-up, gradient-norm clipping 1.0, EMA decay 0.999 updated every step, loss = mean squared error between prediction and target. Sampling and evaluation always use the EMA weights. Checkpoint every epoch to `_last.pt` and once at the end to `{model}_s{seed}.pt`; `--resume` continues from `_last.pt`. The training log is a CSV of per-step loss and per-epoch wall-clock; `results/train/{model}_s{seed}.json` summarises it (final loss, mean loss of the last epoch, total seconds, steps, metadata), and adds `loss_curve` (the mean loss per 100 optimiser steps, 188 values for the full budget, with `loss_curve_stride = 100`), `peak_vram_bytes`, and `snapshot_epochs`. The loss curve is accumulated in memory during training, not read back from the CSV, and it is part of the resumable state, since after an interruption the earlier per-step losses are no longer in memory. `snapshot_epochs` are the epochs at which the training-progress grids of V9 (§4.10) are sampled, {1, 2, 5, 10, 20, 40} at `w_main`, written to `samples/{model}_s{seed}/epoch_{e}.png`. The snapshot hook must not change the run it observes: it draws from its own `torch.Generator`, saves and restores the global RNG state around itself, is excluded from `total_seconds`, and returns the model to `train()` afterwards. Without those, the sentence that follows fails silently and a network can no longer be reproduced from its seed. Data order, initialisation, timestep draws, noise and label dropping all derive from the training seed.
 
 Autoencoder: batch 128, 30 epochs, Adam lr 1e-3, no EMA; its training time is reported separately and added to the axis C total. Judge: full real training set, 20 epochs, Adam lr 1e-3 with cosine decay, batch 64, seed 12345; test accuracy must be at least 99.0 %.
 
@@ -223,7 +223,7 @@ Input: one generated set (10,000 images, 1000 per class). Output: one cell JSON 
 1. TSTR (primary). Train a fresh classifier on the generated set: 20 epochs, Adam lr 1e-3 with cosine decay, batch 64, seed derived from the cell. Report accuracy on the real test set, overall and per class, plus the confusion matrix. Reference lines, computed once by `scripts/reference.py --ceiling`: the real ceiling (the same protocol on a real training subset of 1000 per class, indices 0, 1, 2, mean ± std) and the judge's test accuracy.
 2. TRTS. Judge accuracy on the generated set with the conditioning labels as ground truth, overall and per class. Reference: judge accuracy on the real test set.
 3. Feature-space metrics in the judge's 256-d space. FD between the generated set and the real test set: means and covariances in float64; the trace of the matrix square root through the symmetric sandwich Σ_r^{1/2} Σ_g Σ_r^{1/2}. Building Σ_r^{1/2} needs eigenvectors, so it uses `torch.linalg.eigh` (eigenvalues clamped at 0, then V diag(√λ) Vᵀ); the sandwich's eigenvalues then come from `torch.linalg.eigvalsh`, also clamped at 0 before the square root, because a rank-deficient Σ passed directly in (the unit tests, and smoke mode where 100 samples span at most 99 of 256 dimensions) puts the smallest eigenvalues within a few orders of magnitude of the float64 error floor. The ridge 1e-6 is added inside `feature_stats`, so `frechet_distance(μ1, Σ1, μ2, Σ2)` is exact for the statistics it is given. The reported finite-sample floor is the 10,000-vs-10,000 real-vs-real row of `--ceiling`, not the 5,000-vs-5,000 row of `--sanity`, whose bias is about twice as large. PRDC (precision, recall, density, coverage) per class with k = 5 against the real test images of that class. NND_k is the distance to the k-th nearest **other** reference point (self excluded) and membership uses `≤`; this convention makes density of two identical sets exactly (k + 1) / k = 1.2, whereas including self would give 1.0, a 20 % shift in the fidelity column that does not cancel across cells. The four top-level scalars in the schema are the unweighted mean of the ten per-class values; no pooled 10,000-vs-10,000 PRDC is computed. Density is the fidelity number and coverage the diversity number in the tables. Per-class reference sets are the real test images, which run from 892 (class 5) to 1135 (class 1) against exactly 1000 generated, so per-class radii are not exactly comparable across classes; the class mean is, and it is the same convention in every cell. Caveat carried into every table caption: relative numbers in an MNIST-specific, classifier-derived feature space, not comparable with published Inception-FID or DINO-based values.
-4. Memorisation. For every generated image, the L2 distance in pixel space ([0, 1] scale) to its nearest neighbour in the 60,000 training images, computed in chunks on the GPU. Threshold τ_mem = the 1st percentile of the same distances for **one half** of the real test set (5,000 images, split by a seeded permutation); the null rate is then measured on the **other half**. Calibrating and reporting on the same 5,000 images would make the null exactly 1.00 % by construction, so neither the sanity number nor the unit test could fail even with the wrong units or the wrong split; split-half makes "about 1 %" falsifiable at a binomial 1σ of √(0.01 · 0.99 / 5000) = 0.14 pp. Report `mem_rate` = the fraction of generated images below τ_mem, the minimum and the median distance. Captions call this the train-set proximity rate and note the guidance confound: CFG at large w sharpens toward prototypical digits, which sit closer to the dense core of the training set, so `mem_rate` rises with w for reasons unrelated to copying. For cells with `w = w_main` and `train_seed = 0` only, also write `figures/memorization/{cell_id}.png` with the 16 closest (generated, training) pairs; across the matrix that is 11 cells (the ddim and euler step families each contribute three beyond the five main-configuration cells).
+4. Memorisation. For every generated image, the L2 distance in pixel space ([0, 1] scale) to its nearest neighbour in the 60,000 training images, computed in chunks on the GPU. Threshold τ_mem = the 1st percentile of the same distances for **one half** of the real test set (5,000 images, split by a seeded permutation); the null rate is then measured on the **other half**. Calibrating and reporting on the same 5,000 images would make the null exactly 1.00 % by construction, so neither the sanity number nor the unit test could fail even with the wrong units or the wrong split; split-half makes "about 1 %" falsifiable at a binomial 1σ of √(0.01 · 0.99 / 5000) = 0.14 pp. Report `mem_rate` = the fraction of generated images below τ_mem, the minimum and the median distance. Captions call this the train-set proximity rate and note the guidance confound: CFG at large w sharpens toward prototypical digits, which sit closer to the dense core of the training set, so `mem_rate` rises with w for reasons unrelated to copying. For cells with `w = w_main` and `train_seed = 0` only, also record `memorization.nearest`, the 16 closest `[gen_index, train_index, distance]` triples; across the matrix that is 11 cells (the ddim and euler step families each contribute three beyond the five main-configuration cells). The corresponding figure `figures/memorization/{cell_id}.png` (V12 of §4.10) is drawn by `figures.py` from those indices and the stored set, not here: `evaluate.py` records numbers, it does not draw. The full distance histogram goes to `memorization.hist` (§4.8).
 5. Efficiency. Parameter count of the diffusion network, plus `params_ae` and `params_decoder` for axis C (the main table's parameter column stays the diffusion network, with the autoencoder in an adjacent axis-C-only column, so that the parameter and the time conventions agree); forward FLOPs of one network call at batch 1 via `FlopCounterMode` (axis C: diffusion network and decoder separately, and the per-image total accounting for NFE); NFE per image; training seconds for the shared budget (axis C adds the autoencoder); generation seconds for the 10,000-image set and per image; GPU name.
 
 Guidance grid and main weight: `w_grid = {1.0, 1.5, 2.0, 3.0, 5.0, 8.0}`, `w_main = 2.0`. The main table compares all models at `w_main`; the curves use `w_grid`.
@@ -238,27 +238,86 @@ Cell JSON, `results/cells/{cell_id}.json`:
 
 ```
 {
-  "cell_id", "model", "axis", "sampler", "steps", "w", "train_seed",
+  "cell_id", "model", "axis", "sampler", "steps", "w", "train_seed", "valid",
   "metadata": {"start_timestamp", "end_timestamp", "argv", "git_commit", "torch", "cuda", "cudnn", "gpu",
-               "config", "seeds": {"train", "gen", "tstr"}, "checkpoint", "generated_file", "generation_batch"},
+               "config", "seeds": {"train", "gen", "tstr"}, "checkpoint", "generated_file"},
+  "generation":   {"clip_fraction", "max_abs", "nonfinite_count", "peak_vram_bytes", "generation_batch",
+                   "generation_seconds", "generation_seconds_per_image"},
   "tstr":         {"accuracy", "per_class", "confusion", "train_accuracy"},
-  "trts":         {"accuracy", "per_class"},
+  "trts":         {"accuracy", "per_class", "confusion", "errors"},
   "features":     {"fd", "prdc": {"precision", "recall", "density", "coverage", "k", "per_class"}},
-  "memorization": {"tau", "mem_rate", "min_dist", "median_dist"},
+  "memorization": {"tau", "mem_rate", "min_dist", "median_dist", "hist", "nearest"},
   "efficiency":   {"params", "params_ae", "params_decoder", "gflops_forward", "gflops_decoder", "nfe", "train_seconds", "ae_train_seconds",
                    "gen_seconds", "gen_seconds_per_image"}
 }
 ```
 
-Reference JSONs in `results/reference/`: `judge.json`, `real_ceiling.json`, `metric_sanity.json`, `unet_params.json`, `dit_matching.json`. Training summaries in `results/train/`. Tables in `results/tables/`, figures in `figures/`.
+The blocks that are not self-explanatory:
+
+- `generation` records what the single clamp of §4.6 cost. `clip_fraction` is the fraction of pre-clamp output values outside [-1, 1], `max_abs` the largest pre-clamp absolute value, `nonfinite_count` the non-finite values before quantisation, `peak_vram_bytes` the peak over the generation (null on CPU). All three tensor statistics are computed in `generate.py` on the pre-clamp **pixel** tensor — after `to_pixels`, which for axis C is unscale and decode, and before `to_uint8` — accumulated over the generation batches, and written to the sidecar `generated/{cell_id}.json`. Because `generated/` is not tracked, `eval/report.py` copies the block into the cell JSON. `generation_batch` lives here rather than in `metadata`, since it is a property of the generation and the sidecar already records it.
+- `valid` is `true` unless `nonfinite_count > 0`. An invalid cell keeps its JSON and its metrics, but `aggregate.py` excludes it from every table and figure and lists it separately in `figures/index.html`; `run_matrix.py --missing` lists invalid cells as well. Without the flag a diverged cell enters a table as an ordinary number.
+- `trts.confusion` is 10×10 with rows the requested class and columns the judge prediction, so that a generator drawing one digit as another is visible and not merely counted. `trts.errors` holds up to 48 `[index, requested, predicted]` triples in index order — 48 is what V11 draws.
+- `memorization.hist` counts over 64 fixed bins, **0 to 8** in [0, 1]-scale L2 units, whose edges are defined once in `config.py`; values beyond the last edge fall into the last bin. Measured on real MNIST, test-to-train nearest-neighbour distances run from 0.83 to 8.20 with τ_mem at about 1.26, so 64 bins over 0 to 16 would leave 35 of them permanently empty and would resolve the calibration region with about 5 bins, where 0 to 8 uses 55 of the 64. Output that overflows the range is not digit-like at all (uniform noise sits near 15, a white image near 21) and is already caught by `valid`, `max_abs` and `min_dist`, so the last bin is a clean "this model draws noise" signal rather than a lost measurement. The edges are fixed once: changing them later invalidates comparison across cells. `mem_rate` alone cannot show whether a shift is a few near-copies or a whole-distribution drift; the histogram can.
+
+Reference JSONs in `results/reference/`: `judge.json`, `real_ceiling.json`, `metric_sanity.json`, `unet_params.json`, `dit_matching.json`. `metric_sanity.json` additionally carries `null_hist`, the test-to-train nearest-neighbour distances of the half of the test set on which the null rate is **measured** (item 4 of §4.7 calibrates τ_mem on one half and measures on the other), over the same 64 bins, so that the histogram and the reported null rate describe the same images; and `fd_floor`, the FD between disjoint real test subsets of n ∈ {500, 1000, 2000, 5000} images, mean over 3 seeded draws. `fd_floor` is the same FD function applied to real data, a reference value, not a metric. Training summaries in `results/train/`. Tables in `results/tables/`, figures in `figures/`.
 
 ### 4.9 Protocol constants (changed only by the author)
 
 T = 1000 with linear β 1e-4 → 0.02; `p_uncond = 0.1`; `w_grid`, `w_main = 2.0`; step grid {10, 20, 50, 100}; the training budget of §4.5; EMA 0.999; the U-Net configuration of §4.4; DiT tolerance ±10 %; `z_ch = 4`, `β_kl = 1e-4`; 1000 generated images per class; the TSTR recipe; PRDC k = 5; memorisation percentile 1 with split-half calibration; one shared autoencoder `ae_s0` for all three axis C seeds; training seeds {0, 1, 2}; the real test set as the reference set for FD and PRDC.
 
+### 4.10 Records, figures and the viewing page
+
+Every figure of the project is catalogued here. Nothing beyond this catalogue is produced (§8). No new metric is introduced: every figure re-presents numbers or images the pipeline already produces, or is a by-product of sampling with a fixed noise. Nothing is published; the viewing page is a local file.
+
+1. Two producers, strictly separated. `scripts/aggregate.py` reads only `results/` and writes the tables, the F-series figures and `figures/index.html`; it never loads a checkpoint or a generated set. `scripts/figures.py` writes the V-series figures from checkpoints, generated sets, the autoencoder and the cell JSONs under `results/cells/` (V11 needs `trts.errors`, V12 needs `memorization.nearest`, V2 needs the list of cells); it computes no metric. The invariant is the direction of the dependency, not the file list: no number in a table comes from anything but `results/`, and no image comes from anything but a stored generated set or a checkpoint.
+2. Every figure has the fixed file name of the catalogue and a caption written by the script from JSON metadata (model, sampler, steps, w, seed, and the visualisation sampler when it differs from the protocol sampler). Captions are Traditional Chinese prose (§2.2 item 2) and live in `figures/index.html` and in the figure's entry in `figures/figures_log.json`; a caption is never rendered into the PNG. matplotlib's default font carries no CJK glyph, and the only Chinese fonts on the reference machine are Windows system fonts, so a caption baked into a PNG would render as empty boxes or would stop reproducing on a fresh clone elsewhere, which breaks §9 item 6. Text inside a PNG is limited to short numeric or ASCII labels: `w=2.0`, `50 steps`, `t=900`, `epoch 10`.
+3. Visualisation sampling uses DDIM-50 for ε-models (baseline, latent, DiT; DDIM applies to any ε-model) and Euler-50 for Flow Matching, unless the figure is about the sampler itself (V5, V6). Captions state the sampler. Figure-only noise is drawn once per figure from `sha("figure|{figure_id}")` (§2.3 item 2); the three pixel-space models share it; the latent model has a different tensor shape and draws its own from the same seed, and the caption says so.
+4. Cost: one full regeneration of the V-series stays under 15 GPU-minutes. `figures.py` writes `figures/figures_log.json` (figure id, inputs, seed, wall-clock, caption).
+5. Two tiers of image figure, because a caption and a class label cannot be drawn at 28 px:
+   - Plain grids (V1, V2, V3, V7, V12) carry no text. They go through `utils.save_image_grid` at native 28-px resolution without upscaling.
+   - Labelled figures (V4, V5, V6, V8, V9, V10, V11) are unreadable without a column or row label (the w value, the step count, t, the interpolation fraction and the block's sampler, the epoch, the requested and judged class). They are composed with matplotlib, `imshow(..., interpolation="nearest")` and integer upscaling only; the labels sit on the axes, never on the pixels. V8's latent channels keep the nearest upscaling it already specifies.
+
+   `index.html` renders the first tier with `image-rendering: pixelated`. Tracked PNG under `figures/` stays below 40 MB.
+6. `figures.py --smoke` produces every V figure whose inputs exist at the current phase — V7 needs four models, V8 the autoencoder, V9 training snapshots, so the set grows with the phases; `aggregate.py` on the smoke JSONs produces every F figure and the index. The smoke profile sets `snapshot_epochs = (1,)`, since it trains one epoch. Tests: after the smoke run every file the current phase promises exists, and every `src` and `href` in `index.html` resolves to an existing file.
+7. Both scripts accept `--only ID` (regenerate one figure) and are idempotent. Idempotence needs an explicit exception to §2.4 item 3: that rule protects the results JSONs (`results/cells/`, `results/train/`, `results/reference/`), whose numbers must keep their provenance. Everything under `figures/` and `results/tables/`, `figures_log.json` and `index.html` included, is derived and is written with `write_json(..., overwrite=True)` or its equivalent.
+
+**F-series, from JSON only (`aggregate.py`).**
+
+| Id | File | Content | First available |
+|---|---|---|---|
+| F1 | `guidance_sweep.png` | Six panels versus w: TSTR, TRTS, FD, density, coverage, generalisation gap (`train_accuracy − TSTR`). One line per main configuration (baseline ancestral1000, ddim50, euler50, latent ancestral1000, DiT ancestral1000); error bars = std over training seeds; real ceiling and judge references as horizontal lines where they apply. | Phase 2 (partial); Phase 6 (full) |
+| F2 | `steps.png` | Three panels versus steps (log x): TSTR, FD, generation seconds per image. DDIM on the baseline weights and Euler on the Flow-Matching weights at `w_main`; ancestral-1000 as a horizontal reference in the first two panels. The caption carries the caveat of §1.2 axis B: the objective, the probability path and the integrator change together. | Phase 2 (DDIM); Phase 4 (Euler) |
+| F3 | `quality_vs_compute.png` | Two panels: TSTR and FD versus GFLOPs per image (log x), one point per configuration at `w_main` (main configurations and the step variants), marker by model, label = sampler and steps; real ceiling as a horizontal line. Answers which technique buys the most quality per unit of compute. | Phase 2 |
+| F4 | `confusion.png` | Two rows × five columns. Row 1: TSTR confusion matrices (seed 0, `w_main`) of the five main configurations, rows normalised, cells ≥ 1 % annotated. Row 2: TRTS confusion matrices (requested class versus judge prediction). Shows which digits a generator draws badly and which it draws as another digit. | Phase 2 (baseline, DDIM); Phase 6 (all) |
+| F5 | `per_class.png` | Two panels (TSTR, TRTS): grouped bars per class for the five main configurations, mean over seeds; the per-class real ceiling and judge accuracy as markers. | Phase 2 |
+| F6 | `loss_curves.png` | Four panels, one per model, `loss_curve` of every seed. Caption: ε-MSE and velocity-MSE have different scales; compare convergence shape within a panel, never levels across panels. | Phase 6 |
+| F7 | `memorization_hist.png` | Five panels (main configurations, seed 0): histogram of generated-to-train nearest-neighbour distances over the null histogram (test-to-train), τ_mem marked, `mem_rate` in the title. | Phase 2 |
+| F8 | `fd_floor.png` | FD real-versus-real as a function of n (from `fd_floor`), with the five main configurations' FD as horizontal lines. The curve must carry the n = 10,000 operating point as well, taken from the real-vs-real row of `real_ceiling.json`: the cells compare 10,000 generated against 10,000 real, and §4.7 item 3 names that row as the reported floor, the 5,000 row of `--sanity` having about twice the bias. The caption notes that the 10,000 point is a train subset against the test set while the rest are test against test. | Phase 2 |
+
+Per-class PRDC values (`prdc.per_class`) are shown as a table in `index.html`, not as a figure. An `epoch_seconds` figure is not built; the numbers are recorded and `aggregate.py` prints a warning when the maximum epoch time exceeds 1.3 × the median.
+
+**V-series, from checkpoints and generated sets (`figures.py`).**
+
+| Id | File | Content | GPU | First available |
+|---|---|---|---|---|
+| V1 | `samples_{model}_w2.0.png` | 10 classes × 8 images taken from the stored generated set of the main cell (seed 0). Four files. | none | Phase 2 (baseline), then per axis |
+| V2 | `cells/{cell_id}.png` | 10 classes × 6 images from every cell's stored set. 108 files, the complete visual record of the matrix; linked from the cell browser. | none | Phase 2 onward, all in Phase 6 |
+| V3 | `real_vs_generated.png` | Ten columns (classes); blocks of four rows: real test images, then each model's main cell (seed 0). All from stored sets. | none | Phase 2 (real + baseline), then per axis |
+| V4 | `guidance_visual_{model}.png` | Ten rows (one fixed x_T per class) × seven columns, w ∈ {0, 1, 1.5, 2, 3, 5, 8}, same noise across columns. Shows what guidance does to an image; w = 0 is the unconditional branch. Four files. | about 1 min total | Phase 1F (baseline), then per axis |
+| V5 | `steps_visual.png` | Same x_T; rows: five classes for DDIM on the baseline and the same five for Euler on Flow Matching; columns: 10, 20, 50, 100 steps. The caption states that the shared tensor is x_T for DDIM and x_0 for Euler: the same Gaussian draw, at opposite ends of the path. | under 30 s | Phase 2 (DDIM rows); Phase 4 (Euler rows) |
+| V6 | `trajectory_{model}.png` | Ten rows (classes); columns: snapshots along one run of the protocol sampler. Baseline and DiT: ancestral-1000 at t = 999, 900, …, 100, 0. Latent: ancestral-1000 in latent space, each snapshot decoded. Flow Matching: Euler-100 at t = 0, 0.1, …, 1. Four files. | about 1 min total | Phase 1F (baseline), then per axis |
+| V7 | `same_noise_models.png` | Columns: baseline, Flow Matching, DiT (shared x_T) and latent (own noise, stated in the caption); rows: 10 classes × 2 samples. The single-variable design as one picture. | under 30 s | Phase 5 |
+| V8 | `ae_reconstruction.png` | Ten rows (one test image per class); columns: original, reconstruction, absolute error (shared scale), and the four latent channels (7×7, nearest upscaling, per-channel min–max). | none | Phase 3 |
+| V9 | `training_progress_{model}.png` | Columns = `snapshot_epochs` {1, 2, 5, 10, 20, 40}; each column a 10 × 4 grid sampled during training at `w_main` with the figure noise and the visualisation sampler. Grids are written by `training.py` to `samples/{model}_s{seed}/epoch_{e}.png` (ignored); `figures.py` composes the lowest seed that has snapshots, and the caption states the seed. Four files. | seconds per snapshot | Phase 6 |
+| V10 | `interpolation.png` | Spherical interpolation between two x_T, eight columns, five class rows, DDIM-50 on the baseline; a second block with the same endpoints through Euler-50 on Flow Matching. Spherical rather than linear because the mass of a high-dimensional Gaussian sits on a shell of radius √d, so a linear midpoint keeps only about 0.71 of that norm and lands where the model never trained. Illustrates that a deterministic sampler maps noise to images continuously. | about 10 s | Phase 1F (baseline block); Phase 4 (Flow block) |
+| V11 | `failure_gallery_{model}.png` | Up to 48 images of the main cell that the judge misclassifies (`trts.errors`), each titled with the requested and the judged class; all of them if fewer; a one-line image saying there were no judge errors if none. Four files. | none | Phase 2 (baseline), then per axis |
+| V12 | `memorization/{cell_id}.png` | The 16 closest (generated, training) pairs of every `w_main`, seed-0 cell, drawn from `memorization.nearest` and the stored sets. Eleven files. | none | Phase 2 onward |
+
+**The viewing page, `figures/index.html` (`aggregate.py`).** One local page, relative paths only, no external resources, no JavaScript needed, inline CSS only. Prose is Traditional Chinese; the page carries every figure caption, since the PNGs do not (rule 2). Sections in order: header (git commit, generation timestamp, number of valid and invalid cells); main table; F figures with captions; V figures grouped by axis (baseline, A, B, C, D) with captions; cell browser (one row per cell: the `all_cells.csv` columns, validity, a link to its V2 thumbnail and, for main cells, links to V11 and V12); reference numbers (judge, real ceiling, metric sanity including `fd_floor`); per-class PRDC table for the main configurations. Opened with a browser from the local file system.
+
 ## 5. Phases
 
-Cells evaluated during Phases 2–5 are ordinary matrix cells (§6) written to `results/cells/`; the matrix run of Phase 6 skips them. `scripts/aggregate.py` always writes `results/tables/all_cells.csv` (every cell JSON, one row each) and `results/tables/main_table.md` (whatever main-configuration cells exist so far, with the reference rows), so the phase summaries quote those files.
+Cells evaluated during Phases 2–5 are ordinary matrix cells (§6) written to `results/cells/`; the matrix run of Phase 6 skips them. `scripts/aggregate.py` always writes `results/tables/all_cells.csv` (every cell JSON, one row each) and `results/tables/main_table.md` (whatever main-configuration cells exist so far, with the reference rows), so the phase summaries quote those files. Every phase summary at a stop gate also includes the figures that phase produced (§4.10).
 
 ### Phase 0: Bootstrap
 
@@ -286,17 +345,34 @@ Goal: a class-conditional DDPM on MNIST, trained with the shared loop, sampled w
 
 Acceptance: all tests green including the smoke test; judge test accuracy ≥ 99.0 %; `results/train/ddpm_unet_pixel_s0.json` written; grids show legible digits of the requested classes; judge accuracy on the sanity set ≥ 95 %; `checkpoints/ddpm_unet_pixel_s0.pt` holds EMA weights and the configuration.
 
-Stop: post final loss, training wall-clock, parameter count, the three grids, the sanity accuracy, and any decision taken where the plan was silent; ask "Phase 1 (baseline DDPM) is complete. Start Phase 2 (axis A DDIM and the evaluation module)?".
+Stop: post final loss, training wall-clock, parameter count, the three grids, the sanity accuracy, and any decision taken where the plan was silent; ask "Phase 1 (baseline DDPM) is complete. Start Phase 1F (records and the first figures)?".
+
+### Phase 1F: Records and the first figures
+
+Goal: the schema fields and the two figure producers, with the three baseline figures that need only the baseline checkpoint and a deterministic sampler.
+
+1. `diffusion/ddim.py` with its tests (the tests are those listed under Phase 2 task 1). It sits here rather than in Phase 2 because §4.10 rule 3 makes DDIM-50 the visualisation sampler of every ε-model, and V10 cannot fall back to a stochastic sampler, so V4 and V10 both need it. `scripts/sample.py` gains `ddim` in its sampler list.
+2. The schema fields of §4.5 and §4.8 whose producers already exist: the `generation` block in `generate.py`, `loss_curve`, `peak_vram_bytes` and the `snapshot_epochs` hook in `training.py`, and the new constants in `config.py` (the memorisation histogram bins, `snapshot_epochs`, the visualisation sampler and its w). Tests: `clip_fraction` and `max_abs` on a synthetic tensor with known out-of-range entries equal the known values; `nonfinite_count` catches an injected NaN; `loss_curve` has 188 entries for the full budget and the right count under `--smoke`, and survives an interrupted run; the snapshot hook restores the global RNG state, restores it even when the callback raises, and leaves the training trajectory unchanged.
+3. `scripts/figures.py`: a registry of the catalogue (figure id → producer, required inputs), `--only`, `--smoke`, the log; producers for V4, V6 and V10 (baseline block).
+4. `scripts/aggregate.py`: the `figures/index.html` skeleton, listing whatever exists. Tests: every `src` and `href` resolves and none is an external resource.
+5. Retrain `ddpm_unet_pixel_s0`, which predates the snapshot hook, so that all twelve networks carry the same training fields. Its results JSON and its per-step CSV are deleted first in a commit that says why: `training.py` appends to the CSV and writes a header only when the file is absent, so retraining over the old file would leave one mixture of two runs.
+
+The remaining fields of §4.8 — `valid`, `trts.confusion`, `trts.errors`, `memorization.hist`, `memorization.nearest` — and `null_hist` and `fd_floor` in `results/reference/metric_sanity.json` belong to Phase 2, because `eval/report.py`, `eval/memorization.py` and `reference.py --sanity` do not exist before it.
+
+Acceptance: tests green; V4, V6 and V10 exist for the baseline and are legible; the smoke run produces them from the smoke checkpoint; `index.html` opens and every link resolves.
+
+Stop: post the three figures and the retrained numbers; ask "Phase 1F (records and the first figures) is complete. Start Phase 2 (axis A DDIM and the evaluation module)?".
 
 ### Phase 2: Axis A (DDIM) and the evaluation module
 
 Goal: DDIM on the baseline weights, the complete evaluation pipeline, and the first comparison.
 
-1. `diffusion/ddim.py`. Tests: the timestep subsequence is unique, descending, starts at T − 1, and its last pair maps to ᾱ_prev = 1; with η = 1 on the full sequence the DDIM mean and σ equal the DDPM posterior mean and √β̃_t for random x_t, ε̂, t; η = 0 is deterministic.
+1. The remaining record fields of §4.8, now that their producers are written: `valid`, `trts.confusion`, `trts.errors`, `memorization.hist` and `memorization.nearest` in `eval/report.py` and `eval/memorization.py`, and `null_hist` and `fd_floor` in `reference.py --sanity`. Tests: `memorization.hist` sums to the number of generated images; an injected NaN sets `valid = false`; an invalid cell is excluded from every table.
 2. `eval/classifier_metrics.py`, `eval/feature_metrics.py`, `eval/memorization.py`, `eval/efficiency.py`, `eval/report.py`, `scripts/evaluate.py` (cell id → generate if missing → evaluate → JSON). Tests: FD of identical statistics is 0, and FD between two Gaussians given as (μ, Σ) with diagonal Σ equals `‖μ1 − μ2‖² + Σ_i (σ1,i − σ2,i)²` with σ_i = √Σ_ii (relative tolerance 1e-6); PRDC of identical sets gives precision = recall = coverage = 1 and density = (k + 1) / k = 1.2 exactly; a purely shrunken set raises precision while lowering coverage and recall (the mode-collapse signature) and a purely shifted set lowers precision, the two tested separately because together they cancel and pin no metric's sign; TSTR on a real 1000-per-class copy lands near the real ceiling and near 10 % with shuffled labels; TRTS on that copy lands near the judge's real test accuracy and near 10 % with shuffled labels; memorisation flags 100 % when the generated set is a copy of training images and about 1 % when it is the calibration set itself; `FlopCounterMode` on `Linear(in, out)` at batch 1 reports `2 · in · out`; TSTR on the fixture runs end to end; the JSON has every key of §4.8.
 3. `scripts/reference.py --ceiling` → `results/reference/real_ceiling.json` (real ceiling mean ± std, judge references, and a real-vs-real row: real training subset of 1000 per class against the real test set for FD and PRDC); `--sanity` → `results/reference/metric_sanity.json` (FD real-vs-real on disjoint halves of the test set, FD noise-vs-real, PRDC real-vs-real, memorisation rate of the test set).
 4. Evaluate `ddpm_unet_pixel-ancestral1000-w2.0-s0` and `ddpm_unet_pixel-ddim{10,20,50,100}-w2.0-s0`; first version of `scripts/aggregate.py`.
 5. Extend the smoke test with DDIM sampling and `evaluate.py --smoke`.
+6. Figures (§4.10): V1 for the baseline, V2 for every evaluated cell, V3 (real and baseline blocks), V5 (DDIM rows), V11 (baseline), V12, and F1–F5, F7, F8 for the cells that exist; the index gains its sections.
 
 Acceptance: tests green; reference and sanity JSONs committed (real-vs-real FD small, noise-vs-real FD large, real-vs-real PRDC near 1); the five cells exist in `all_cells.csv`; DDIM at 100 steps is within 2 pp of ancestral on TSTR (if not, verify the subsequence, the ᾱ indexing and the η = 1 identity first; if those hold, record the gap as a result); generation seconds fall with the step count.
 
@@ -311,6 +387,7 @@ Goal: KL-regularised autoencoder, then DDPM on its latent with the baseline U-Ne
 3. `diffusion/latent.py`. The latent U-Net uses the baseline `UNetConfig` with `in_channels = out_channels = 4`. Tests: encode (mean) → unscale → decode reproduces the autoencoder's own mean reconstruction; a forward on (B, 4, 7, 7) returns (B, 4, 7, 7).
 4. Train `ddpm_unet_latent`, `train_seed = 0`; grid; evaluate `ddpm_unet_latent-ancestral1000-w2.0-s0` (efficiency reports network and decoder FLOPs separately, plus autoencoder training seconds).
 5. Extend the smoke test with a tiny autoencoder and latent model.
+6. Figures (§4.10): V8, and V1–V4, V6, V11 for the latent model.
 
 Acceptance: gate passed and recorded; the latent model produces legible class-conditional digits; the cell JSON is complete; per-image FLOPs of the latent model are below the baseline's (ratio in the CHANGELOG).
 
@@ -324,6 +401,7 @@ Goal: the same U-Net trained with the Flow-Matching objective and sampled with E
 2. Train `fm_unet_pixel`, `train_seed = 0`.
 3. Evaluate `fm_unet_pixel-euler{10,20,50,100}-w2.0-s0`.
 4. Extend the smoke test with a tiny Flow-Matching model.
+5. Figures (§4.10): the Euler rows of V5, the Flow block of V10, the Euler line of F2, and V1–V4, V6, V11 for Flow Matching.
 
 Acceptance: tests green; Flow Matching at 100 steps gives legible digits with TRTS ≥ 95 %; the four rows exist.
 
@@ -338,6 +416,7 @@ Goal: a parameter-matched DiT trained with the DDPM objective in pixel space, co
 3. Train `ddpm_dit_pixel`, `train_seed = 0`, with the shared recipe (no separate tuning; if training diverges, report and ask).
 4. Evaluate `ddpm_dit_pixel-ancestral1000-w2.0-s0`.
 5. Extend the smoke test with a tiny DiT.
+6. Figures (§4.10): V7, and V1–V4, V6, V11 for DiT.
 
 Acceptance: tests green; the match is within tolerance and recorded; DiT gives legible digits with TRTS ≥ 95 %; the row exists.
 
@@ -351,21 +430,21 @@ Goal: every cell of §6 for three training seeds; tables with mean ± std; guida
 2. Train the missing networks: `train_seed ∈ {1, 2}` for all four models. No further autoencoders: per §4.8 all three axis C seeds share `ae_s0`.
 3. Dry run; write the ETA into the CHANGELOG; ask the author for the cost go-ahead (§2.4 item 2). If the ETA is unacceptable, the author trims `w_grid` for the ancestral families (for example to {1, 2, 3, 5}); the `w_main` cells are never trimmed.
 4. `run_matrix.py --run`; it survives interruption and continues where it stopped when invoked again.
-5. Final `scripts/aggregate.py`, reading only `results/cells/`, `results/train/` and `results/reference/`: `results/tables/main_table.{md,csv}` (rows: baseline ancestral1000, ddim50, euler50, latent ancestral1000, DiT ancestral1000 at `w_main`, plus the real-ceiling and real-vs-real rows; columns: TSTR, TRTS, FD, density, coverage, mem_rate as mean ± std over three seeds, then parameters, GFLOPs per image, NFE, training seconds, generation seconds per 10,000 images); `results/tables/all_cells.csv`; `figures/guidance_sweep.png` (subplots TSTR, TRTS, FD, density, coverage versus w, one line per configuration, error bars = std); `figures/steps.png` (TSTR and FD versus steps, DDIM against Euler at `w_main`). Captions carry the caveat of §4.7 item 3.
-6. `sample.py --out figures/samples_{model}_w2.0.png` for the four models (seed 0).
+5. Final `scripts/aggregate.py`, reading only `results/cells/`, `results/train/` and `results/reference/`: `results/tables/main_table.{md,csv}` (rows: baseline ancestral1000, ddim50, euler50, latent ancestral1000, DiT ancestral1000 at `w_main`, plus the real-ceiling and real-vs-real rows; columns: TSTR, TRTS, FD, density, coverage, mem_rate as mean ± std over three seeds, then parameters, GFLOPs per image, NFE, training seconds, generation seconds per 10,000 images); `results/tables/all_cells.csv`; every F figure of §4.10 and `figures/index.html`. Captions carry the caveat of §4.7 item 3.
+6. `scripts/figures.py` over the whole catalogue: V2 for all 108 cells, V9 (which needs the training snapshots of §4.5) and F6, plus V1 for the four models — taken from the stored generated sets rather than resampled, so that the grid shows the very images the metrics scored.
 
-Acceptance: `run_matrix.py --missing` prints nothing; one `aggregate.py` call regenerates all tables and both figures from scratch; the four grids exist; total GPU-hours in the CHANGELOG.
+Acceptance: `run_matrix.py --missing` prints nothing; one `aggregate.py` call regenerates every table and every F figure from `results/` alone, and one `figures.py` call regenerates every V figure; the catalogue of §4.10 is complete; total GPU-hours in the CHANGELOG.
 
-Stop: post the main table, the two figures and the GPU-hours; ask "Phase 6 (the full matrix) is complete. Start Phase 7 (consolidation)?".
+Stop: post the main table, F1, F2 and the GPU-hours; ask "Phase 6 (the full matrix) is complete. Start Phase 7 (consolidation)?".
 
 ### Phase 7: Consolidation and reproduction
 
 Goal: a clean repository that reproduces every number from a fresh clone.
 
 1. Gap check: `run_matrix.py --missing`; re-run anything missing; re-run any cell whose JSON lacks keys of §4.8 (fix the writer first, never hand-edit).
-2. `scripts/reproduce.sh` with the stages `env` → `reference` (judge, `model_report` for both backbones, ceiling, sanity) → `ae` → `train` → `matrix` → `grids` → `aggregate`; `--dry-run` prints the stages and ETAs, `--from STAGE` resumes.
+2. `scripts/reproduce.sh` with the stages `env` → `reference` (judge, `model_report` for both backbones, ceiling, sanity) → `ae` → `train` → `matrix` → `figures` → `aggregate`; `--dry-run` prints the stages and ETAs, `--from STAGE` resumes.
 3. Cleanup: names as in §4.8, header comment in every file, dead code removed, docstrings that explain the rationale; `uv run pytest` green; `uv.lock` current.
-4. README: purpose and design, environment (RTX 5070 and the cu128 note), commands, the main table, the two figures, the reproduction guide with the measured total time, the metric caveats, the list of what was not built (§8).
+4. README: purpose and design, environment (RTX 5070 and the cu128 note), commands, the main table, F1 and F2 inline, a link to `figures/index.html` (opened locally), the reproduction guide with the measured total time, the metric caveats, the list of what was not built (§8).
 5. Local tag `v1.0`; CHANGELOG `audit` line (cells, seeds, GPU-hours, number of tests). No remote, no publication.
 
 Acceptance: a fresh local clone passes `uv run pytest` including the smoke test; `reproduce.sh --dry-run` lists all stages with ETAs; every number in the README traces to a JSON under `results/`; every item of §9 holds.
@@ -414,7 +493,7 @@ Cost, measured in the dry run: cell seconds ≈ (10,000 / generation batch) × s
 - Perceptual or adversarial autoencoder losses; VQ latents.
 - Inception FID, DINO or CLIP features, any pretrained network; other datasets or resolutions.
 - Per-model hyper-parameter tuning; mixed-precision training or sampling.
-- Metrics, figures, scripts or documents beyond those named in §4.7, §5 and §3.2.
+- Metrics, figures, scripts or documents beyond those named in §3.2, §4.7, §4.10 and §5.
 - Publication: no remote, licence or release until the author asks.
 
 ## 9. Definition of done
@@ -422,7 +501,7 @@ Cost, measured in the dry run: cell seconds ≈ (10,000 / generation batch) × s
 1. Five implementations exist and are exercised by the tests and the matrix: the baseline DDPM and axes A, B, C, D, each changing exactly one variable relative to its comparison target.
 2. The shared modules are used by all models: one guidance implementation, one training loop, one evaluation entry point.
 3. The evaluation implements TSTR with the real ceiling, TRTS, FD and PRDC in an independently trained feature space, the memorisation check, and efficiency (parameters, FLOPs, training time, generation time); every metric has a test with a known expected outcome.
-4. All 108 cells of §6 have JSON results with complete metadata; the main table reports mean ± std over three seeds at the same training budget and guidance weight; the guidance-sweep and step figures exist.
-5. Every number in the README and the tables traces to a JSON, and `aggregate.py` regenerates all of them.
+4. All 108 cells of §6 have JSON results with complete metadata; the main table reports mean ± std over three seeds at the same training budget and guidance weight; the catalogue of §4.10 is complete.
+5. Every number in the README, the tables and the figures traces to a JSON under `results/`, and one `aggregate.py` call regenerates every table, every F figure and `figures/index.html` from `results/` alone; every image in a V figure traces to a stored generated set, or to a checkpoint plus the figure seed recorded in `figures_log.json`, and one `figures.py` call regenerates them. Every link in `index.html` resolves; tracked PNG under `figures/` stays below 40 MB and a full V-series regeneration below 15 GPU-minutes.
 6. `reproduce.sh` reproduces everything from a fresh local clone; `pytest` including the smoke test passes on CPU.
 7. The repository follows §2 and contains nothing from §8.

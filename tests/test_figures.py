@@ -1,4 +1,4 @@
-# figures.py 與 aggregate.py 的測試（figures.md §0 規則 5、6、7）。
+# figures.py 與 aggregate.py 的測試（plan.md §4.10 規則 5、6、7）。
 """圖的測試不比對像素，比對的是那些「錯了也看不出來」的性質。
 
 一張圖長得對不對要靠肉眼，但有三件事肉眼看不出來：噪音是不是真的每欄共用、
@@ -39,7 +39,7 @@ aggregate = _load_script("aggregate")
 
 
 def test_registry_covers_what_phase_1f_promises() -> None:
-    # figures.md §3：Phase 1F 的驗收就是基準模型的 V4、V6、V10。
+    # plan.md §5 Phase 1F 的驗收就是基準模型的 V4、V6、V10。
     assert set(figures.REGISTRY) == {"V4", "V6", "V10"}
 
 

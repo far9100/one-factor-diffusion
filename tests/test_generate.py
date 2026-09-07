@@ -172,7 +172,7 @@ def test_generated_paths_follow_section_3_3(tmp_path) -> None:
     assert json_path.name == "ddpm_dit_pixel-ancestral1000-w5.0-s1.json"
 
 # --------------------------------------------------------------------------------------
-# 量化前的截斷統計（figures.md §1 的 generation 區塊）
+# 量化前的截斷統計（plan.md §4.8 的 generation 區塊）
 # --------------------------------------------------------------------------------------
 
 
