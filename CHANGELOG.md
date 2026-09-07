@@ -6,6 +6,7 @@
 
 ## 2026-09-07
 
+- `2026-09-07-07` add — `nn/embeddings.py`、`nn/blocks.py`、`nn/unet.py`、`scripts/model_report.py`，21 個測試。實測基準 U-Net **12,517,761 參數、2.824 GFLOPs／次前向**（§4.4 估「約 12 M」、§6 估「約 2.7 GFLOPs」皆準確）；潛空間版 12,521,220 參數但只要 0.209 GFLOPs，是像素版的 1/13.5，Phase 3 的「每張影像 FLOPs 低於基準」大幅成立。向量化注意力與逐頭迴圈的樸素實作逐元素相符；同一個 UNet 類別在 (B,1,28,28) 與 (B,4,7,7) 上都保形。DiT 的配對目標即為 12,517,761；依 18d²N + 268k 估計，d=256 時 N=10 給 12.10 M，比值 0.967，落在 ±10% 內。
 - `2026-09-07-06` add — `data.py`：MNIST 載入（直接用 torchvision 的鏡像與 md5，不重寫）、[-1,1] 與 uint8 的唯一互換路徑、類別平衡子集、由種子推導 permutation 的批次迭代（不經 DataLoader）。18 個測試通過：256 個灰階值往返皆無損、⌊60000/128⌋ = 468 步、真實測試集各類為 980/1135/1032/1010/982/892/958/1028/974/1009（逐類 PRDC 的參考集因此不等量，已記錄）。
 - `2026-09-07-05` add — `config.py`（§4 全部預設值與 smoke profile）、`utils.py`（種子推導、metadata 區塊、JSON 讀寫、計時、`setup_runtime`）、`matrix.py`（cell id 文法、axis 對照表、推導種子、§6 的 108 格）、`tests/conftest.py` 的合成 MNIST fixture 與 30 個單元測試，全綠，3.7 秒。`write_json` 預設拒絕覆寫以落實 §2.4 第 3 條；smoke 的 Σβ 與協定一致（都是 10.05），確保 T=50 下 √ᾱ̄_T 仍在 3e-3 量級。
 - `2026-09-07-04` add — `scripts/env_check.py`；本機實跑通過（exit 0）：torch 2.11.0+cu128、CUDA 12.8、cuDNN 91900、RTX 5070、capability 12.0、`sm_120` 在 arch list 內、VRAM free 10.78 / 11.94 GiB，matmul 與 conv2d 均成功啟動核心。兩處計畫沉默處的決定（§0.4）：本腳本不寫 JSON（§4.8 列舉的參考 JSON 不含它，而 §8 禁止產出未要求的檔案），且必要架構由裝置的 capability 推導再比對 arch list，而非硬寫 `sm_120`。另外所有腳本會把 stdout 固定為 UTF-8——Windows 的 Python 3.12 預設跟隨 cp950，會讓 §2.2 要求的繁體中文輸出變亂碼。
