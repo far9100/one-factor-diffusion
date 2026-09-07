@@ -184,7 +184,7 @@ def make_v4(profile: Profile, device: torch.device, smoke: bool) -> dict:
         col_title=f"guidance weight (DDIM-{steps})", row_title="class",
     )
     return {
-        "file": str(path),
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
         "inputs": [str(CHECKPOINT_DIR / "ddpm_unet_pixel_s0.pt")],
         "sampler": f"ddim{steps}",
         "caption": (
@@ -234,7 +234,7 @@ def make_v6(profile: Profile, device: torch.device, smoke: bool) -> dict:
         row_title="class",
     )
     return {
-        "file": str(path),
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
         "inputs": [str(CHECKPOINT_DIR / "ddpm_unet_pixel_s0.pt")],
         "sampler": f"ancestral{total}",
         "caption": (
@@ -279,7 +279,7 @@ def make_v10(profile: Profile, device: torch.device, smoke: bool) -> dict:
         col_title=f"slerp fraction (DDIM-{steps}, baseline)", row_title="class",
     )
     return {
-        "file": str(path),
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
         "inputs": [str(CHECKPOINT_DIR / "ddpm_unet_pixel_s0.pt")],
         "sampler": f"ddim{steps}",
         "caption": (

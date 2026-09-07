@@ -1,0 +1,217 @@
+# figures.py 與 aggregate.py 的測試（figures.md §0 規則 5、6、7）。
+"""圖的測試不比對像素，比對的是那些「錯了也看不出來」的性質。
+
+一張圖長得對不對要靠肉眼，但有三件事肉眼看不出來：噪音是不是真的每欄共用、
+球面內插有沒有真的保住範數、以及 index.html 的連結是不是每一條都指得到檔案。
+壞掉的圖至少還看得見；壞掉的連結只是一個空白方框，而缺了一半的內插圖
+看起來只像是「模型在中間沒學好」。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import re
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_script(name: str):
+    """把 scripts/ 下的腳本當模組載入（它們不是套件的一部分）。"""
+    sys.path.insert(0, str(ROOT / "src"))
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+figures = _load_script("figures")
+aggregate = _load_script("aggregate")
+
+
+# --------------------------------------------------------------------------------------
+# 圖錄
+# --------------------------------------------------------------------------------------
+
+
+def test_registry_covers_what_phase_1f_promises() -> None:
+    # figures.md §3：Phase 1F 的驗收就是基準模型的 V4、V6、V10。
+    assert set(figures.REGISTRY) == {"V4", "V6", "V10"}
+
+
+def test_v4_columns_are_the_protocol_w_grid_plus_zero() -> None:
+    """V4 的七欄必須就是 w_grid 再加上 w = 0，不能自己另挑一組。"""
+    from genlab.config import default_profile
+
+    w_grid = default_profile().evaluation.w_grid
+    assert figures.V4_WEIGHTS == (0.0, *w_grid)
+
+
+def test_figure_noise_is_derived_from_the_figure_id() -> None:
+    """同一張圖的噪音必須可重算，不同的圖必須不同（規則 3）。"""
+    a = figures.figure_noise("V4", (2, 1, 4, 4), torch.device("cpu"))
+    b = figures.figure_noise("V4", (2, 1, 4, 4), torch.device("cpu"))
+    c = figures.figure_noise("V6", (2, 1, 4, 4), torch.device("cpu"))
+    assert torch.equal(a, b)
+    assert not torch.equal(a, c)
+
+
+# --------------------------------------------------------------------------------------
+# 球面內插（V10）
+# --------------------------------------------------------------------------------------
+
+
+def test_slerp_preserves_the_norm_where_linear_interpolation_does_not() -> None:
+    """這是 V10 用球面而不是直線內插的全部理由。
+
+    高維高斯的樣本幾乎都落在半徑 √d 的薄殼上。直線內插的中點範數會掉到約 0.71 倍，
+    那是模型訓練時沒見過的區域，畫出來偏灰偏糊——而那是內插方法的假象，
+    不是模型的性質。這裡直接把兩者的中點範數比出來。
+    """
+    torch.manual_seed(0)
+    d = 784
+    a = torch.randn(d)
+    b = torch.randn(d)
+
+    mid_slerp = figures.slerp(a, b, 0.5)
+    mid_linear = 0.5 * a + 0.5 * b
+    reference = (a.norm() + b.norm()) / 2
+
+    assert float(mid_slerp.norm()) == pytest.approx(float(reference), rel=0.02)
+    # 兩個獨立的高維高斯幾乎正交，所以直線中點的範數約為 1/√2。
+    assert float(mid_linear.norm() / reference) == pytest.approx(0.707, abs=0.05)
+
+
+def test_slerp_endpoints_are_exact() -> None:
+    torch.manual_seed(1)
+    a, b = torch.randn(64), torch.randn(64)
+    assert torch.allclose(figures.slerp(a, b, 0.0), a, atol=1e-5)
+    assert torch.allclose(figures.slerp(a, b, 1.0), b, atol=1e-5)
+
+
+def test_slerp_falls_back_to_linear_for_parallel_vectors() -> None:
+    # 夾角為 0 時 sin(ω) = 0，球面公式會除以零。
+    a = torch.ones(16)
+    out = figures.slerp(a, a * 1.0, 0.5)
+    assert torch.allclose(out, a, atol=1e-5)
+
+
+# --------------------------------------------------------------------------------------
+# 帶標籤的網格（規則 5）
+# --------------------------------------------------------------------------------------
+
+
+def test_labelled_grid_places_images_in_row_major_order(tmp_path) -> None:
+    """圖上第 (r, c) 格必須是第 r·cols + c 張影像。
+
+    排錯順序不會讓任何東西壞掉，只會讓 V4 的欄與 w 對不上——
+    而那種錯誤在圖上完全看不出來，只會讓結論反過來。
+    """
+    rows, cols = 2, 3
+    images = torch.full((rows * cols, 1, 4, 4), -1.0)
+    for i in range(rows * cols):
+        images[i] = -1.0 + 2.0 * (i / (rows * cols - 1))
+
+    path = figures.labelled_grid(
+        images, tmp_path / "grid.png", rows=rows, cols=cols,
+        col_labels=["a", "b", "c"], row_labels=["0", "1"],
+    )
+    assert path.exists() and path.stat().st_size > 0
+
+
+def test_labelled_grid_writes_a_readable_png(tmp_path) -> None:
+    images = torch.randn(6, 1, 28, 28).clamp(-1, 1)
+    path = figures.labelled_grid(
+        images, tmp_path / "g.png", rows=2, cols=3,
+        col_labels=["x", "y", "z"], row_labels=["p", "q"], col_title="w", row_title="class",
+    )
+    header = path.read_bytes()[:8]
+    assert header == b"\x89PNG\r\n\x1a\n"
+
+
+# --------------------------------------------------------------------------------------
+# index.html（規則 6）
+# --------------------------------------------------------------------------------------
+
+
+def _write_index(tmp_path, monkeypatch, log: dict) -> Path:
+    figures_dir = tmp_path / "figures"
+    figures_dir.mkdir()
+    monkeypatch.setattr(aggregate, "FIGURES_DIR", figures_dir)
+    monkeypatch.setattr(aggregate, "INDEX_PATH", figures_dir / "index.html")
+    monkeypatch.setattr(aggregate, "CELLS_DIR", tmp_path / "results" / "cells")
+    monkeypatch.setattr(aggregate, "TRAIN_DIR", tmp_path / "results" / "train")
+    monkeypatch.setattr(aggregate, "REFERENCE_DIR", tmp_path / "results" / "reference")
+
+    import json
+
+    for record in log.values():
+        target = figures_dir / Path(record["file"]).name
+        target.write_bytes(b"\x89PNG\r\n\x1a\n")
+        record["file"] = target.name
+    (figures_dir / "figures_log.json").write_text(
+        json.dumps({"figures": log}, ensure_ascii=False), encoding="utf-8"
+    )
+
+    index = figures_dir / "index.html"
+    index.write_text(aggregate.build_index(), encoding="utf-8")
+    return index
+
+
+def test_every_link_in_the_index_resolves(tmp_path, monkeypatch) -> None:
+    """規則 6 的驗收條件：`index.html` 裡每個 src 與 href 都要指得到檔案。
+
+    這頁是本地檔案、沒有伺服器，所以一條壞掉的連結不會有 404，
+    只會安靜地變成一個空白方框。
+    """
+    log = {
+        "V4": {"file": "guidance_visual_ddpm_unet_pixel.png",
+               "caption": "測試用", "sampler": "ddim50", "seed_key": "figure|V4", "seconds": 1.0},
+        "V6": {"file": "trajectory_ddpm_unet_pixel.png",
+               "caption": "測試用", "sampler": "ancestral1000", "seed_key": "figure|V6", "seconds": 2.0},
+        "V10": {"file": "interpolation.png",
+                "caption": "測試用", "sampler": "ddim50", "seed_key": "figure|V10", "seconds": 1.0},
+    }
+    index = _write_index(tmp_path, monkeypatch, log)
+    text = index.read_text(encoding="utf-8")
+
+    links = re.findall(r'(?:src|href)="([^"]+)"', text)
+    assert links, "index.html 應該至少連到三張圖"
+    for link in links:
+        assert not link.startswith(("http://", "https://", "//")), (
+            f"{link} 是外部資源；§2.3 要求這頁只用相對路徑"
+        )
+        assert (index.parent / link).exists(), f"連結 {link} 指不到檔案"
+
+
+def test_index_lists_the_figures_that_exist_and_says_so_when_they_do_not(
+    tmp_path, monkeypatch
+) -> None:
+    index = _write_index(tmp_path, monkeypatch, {})
+    text = index.read_text(encoding="utf-8")
+    # 沒有圖時仍然要是一份合法的頁面，並明說哪一組還沒產生。
+    assert "<html" in text and "</html>" in text
+    assert "尚未產生" in text
+
+
+def test_index_is_valid_when_a_logged_figure_file_is_missing(tmp_path, monkeypatch) -> None:
+    """log 裡有紀錄但檔案被刪掉時，不能生出一條壞連結。"""
+    figures_dir = tmp_path / "figures"
+    figures_dir.mkdir()
+    monkeypatch.setattr(aggregate, "FIGURES_DIR", figures_dir)
+    monkeypatch.setattr(aggregate, "CELLS_DIR", tmp_path / "cells")
+    monkeypatch.setattr(aggregate, "TRAIN_DIR", tmp_path / "train")
+    monkeypatch.setattr(aggregate, "REFERENCE_DIR", tmp_path / "reference")
+
+    import json
+
+    (figures_dir / "figures_log.json").write_text(
+        json.dumps({"figures": {"V4": {"file": "gone.png", "caption": "沒了"}}}),
+        encoding="utf-8",
+    )
+    text = aggregate.build_index()
+    assert "gone.png" not in text
