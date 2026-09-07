@@ -1,0 +1,131 @@
+# 端到端冒煙測試：訓練 → 生成 → 評估，全程用 smoke profile 跑在暫存目錄（plan.md §2.5）。
+"""單元測試各自檢查一個零件，這裡檢查它們接得起來。
+
+實務上最常見的失敗不是某個函式算錯，而是介面對不上：取樣器要的 shape 和
+生成器給的不一樣、生成集合存成 uint8 但讀回來忘了轉、checkpoint 存了原始權重
+但評估要的是 EMA。這些在單元測試裡都看不出來，因為每個零件單獨看都是對的。
+
+smoke profile 的每一項都不是隨意縮小的（見 `config.smoke_profile` 的說明）：
+T = 50 但 β 端點依 §4.3 縮放，EMA 用 0.9 而非 0.999，judge 的 ≥99% 門檻關閉。
+少了任何一項，這個測試就會在測一個沒有意義的設定。
+"""
+
+from __future__ import annotations
+
+import pytest
+import torch
+
+from genlab.config import smoke_profile
+from genlab.data import Split
+from genlab.diffusion.ddpm import ancestral_sample, ddpm_loss
+from genlab.diffusion.schedule import NoiseSchedule
+from genlab.eval.classifier_metrics import evaluate_classifier, train_classifier
+from genlab.generate import generate_set, load_generated, save_generated
+from genlab.matrix import Cell
+from genlab.nn.classifier import accuracy, predict
+from genlab.nn.unet import UNet
+from genlab.training import load_ema_model, train
+from genlab.utils import metadata_block, utc_timestamp
+
+
+pytestmark = pytest.mark.smoke
+
+
+def test_end_to_end_train_generate_evaluate(tmp_path, monkeypatch, fake_train, fake_test) -> None:
+    """訓練 → 生成 → judge 打分，全部走正式路徑，只是規模縮小。"""
+    import genlab.training as training_module
+
+    monkeypatch.setattr(training_module, "CHECKPOINT_DIR", tmp_path / "checkpoints")
+    profile = smoke_profile()
+    device = "cpu"
+
+    schedule = NoiseSchedule(profile.schedule, device=device)
+    # 冒煙用的排程仍必須真的走到雜訊，否則排程索引寫錯也會通過。
+    assert float(schedule.sqrt_alphas_cumprod[-1]) < 0.01
+
+    split = Split(images=fake_train.images, labels=fake_train.labels)
+    null_index = profile.unet.num_classes
+
+    def model_factory() -> UNet:
+        return UNet(profile.unet)
+
+    def loss_fn(net, images, labels, generator):  # noqa: ANN001
+        mask = torch.rand(labels.shape, device=labels.device, generator=generator) < profile.train.p_uncond
+        dropped = torch.where(mask, torch.full_like(labels, null_index), labels)
+        return ddpm_loss(net, images, dropped, schedule, generator)
+
+    # --- 訓練 ---
+    summary = train(
+        model_factory=model_factory,
+        model_name="smoke_ddpm_unet_pixel",
+        train_seed=0,
+        split=split,
+        loss_fn=loss_fn,
+        config=profile.train,
+        device=device,
+    )
+    assert summary["steps"] == summary["expected_steps"] > 0
+    assert summary["final_loss"] is not None and summary["final_loss"] == summary["final_loss"]
+
+    # --- 取樣一定要用 EMA 權重（§4.5）---
+    model = load_ema_model(UNet(profile.unet), summary["checkpoint"], device)
+    assert model.training is False
+
+    cell = Cell("ddpm_unet_pixel", "ancestral", profile.evaluation.ancestral_steps, profile.evaluation.w_main, 0)
+
+    def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+        return ancestral_sample(
+            model, schedule, shape, labels, w=w, generator=generator, device=device
+        )
+
+    images, labels, seconds = generate_set(
+        sampler,
+        sample_shape=(profile.unet.in_channels, 28, 28),
+        n_per_class=profile.evaluation.images_per_class,
+        batch_size=profile.evaluation.generation_batch,
+        gen_seed=cell.gen_seed,
+        w=cell.w,
+        device=device,
+    )
+    assert images.shape == (10 * profile.evaluation.images_per_class, 1, 28, 28)
+    assert images.dtype == torch.uint8
+    assert torch.isfinite(images.float()).all(), "生成集合含 NaN，表示取樣過程發散"
+    assert seconds >= 0.0
+
+    # --- 儲存與讀回 ---
+    save_generated(
+        cell.cell_id, images, labels,
+        metadata=metadata_block(
+            start_timestamp=utc_timestamp(), config=profile,
+            seeds={"train": 0, "gen": cell.gen_seed, "tstr": cell.tstr_seed},
+            checkpoint=summary["checkpoint"], generation_batch=profile.evaluation.generation_batch,
+        ),
+        generation_seconds=seconds,
+        generation_batch=profile.evaluation.generation_batch,
+        root=tmp_path / "generated",
+    )
+    reloaded = load_generated(cell.cell_id, root=tmp_path / "generated")
+    assert len(reloaded) == images.shape[0]
+    assert torch.equal(reloaded.labels, labels)
+
+    # --- judge 與 TRTS 形狀的檢查 ---
+    judge, _ = train_classifier(
+        Split(images=fake_train.images, labels=fake_train.labels),
+        epochs=profile.judge.epochs, lr=profile.judge.lr, batch_size=profile.judge.batch_size,
+        seed=profile.judge.seed, device=device, cosine_decay=profile.judge.cosine_decay,
+        config=profile.classifier,
+    )
+    # smoke 的 judge 只跑 2 個 epoch，達不到 §4.5 的 99%，所以門檻必須是關的。
+    assert profile.judge.enforce_min_accuracy is False
+
+    trts = accuracy(predict(judge, reloaded.images), reloaded.labels)
+    assert 0.0 <= trts <= 1.0
+
+    tstr_model, _ = train_classifier(
+        reloaded, epochs=profile.evaluation.tstr_epochs, lr=profile.evaluation.tstr_lr,
+        batch_size=profile.evaluation.tstr_batch_size, seed=cell.tstr_seed, device=device,
+        config=profile.classifier,
+    )
+    tstr = evaluate_classifier(tstr_model, Split(images=fake_test.images, labels=fake_test.labels))
+    assert 0.0 <= tstr["accuracy"] <= 1.0
+    assert len(tstr["per_class"]) == 10
