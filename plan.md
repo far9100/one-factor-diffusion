@@ -9,6 +9,7 @@ Baseline DDPM plus four single-variable axes (DDIM sampler, Flow-Matching object
 3. Values marked "protocol constant" (collected in §4.9) are changed only by the author. If one looks wrong, say so with numbers and wait.
 4. Where the plan is silent, choose the simplest option that keeps the single-variable design intact and state the choice in the task's CHANGELOG line.
 5. Build nothing that is not listed here (§8). Produce no file, figure, script or document that no task asks for.
+6. `figures.md` is part of the plan; it governs records, figures and the viewing page.
 
 ## 1. Project summary
 
@@ -145,7 +146,7 @@ packages = ["src/genlab"]
 
 ### 3.3 Artifacts
 
-Tracked: `results/**/*.json`, `results/tables/*`, `figures/**/*.png`. Ignored: `checkpoints/`, `data/`, `samples/`, `generated/`, `*.pt`, `.venv/`.
+Tracked: `results/**/*.json`, `results/tables/*`, `figures/**/*.png`, `figures/index.html`, `figures/figures_log.json`. Ignored: `checkpoints/`, `data/`, `samples/`, `generated/`, `*.pt`, `.venv/`.
 
 Checkpoints: `checkpoints/{model}_s{train_seed}_last.pt` (overwritten every epoch; the resume point) and `checkpoints/{model}_s{train_seed}.pt` (written once at the end of the budget; used by sampling and evaluation), both holding `model`, `ema`, `optimizer`, `step`, `epoch`, `config`, `train_seed`; the autoencoder as `checkpoints/ae_s{train_seed}.pt` including `scale_factor`; the judge as `checkpoints/judge.pt`. Generated sets: `generated/{cell_id}.pt` (uint8 images, int64 labels) with `generated/{cell_id}.json` (metadata, generation seconds, batch size). Sample grids from `sample.py` go to `samples/` unless `--out` names a path under `figures/`.
 
