@@ -94,7 +94,7 @@ def _tiny_setup(fake_train, epochs: int):
     return split, config, model_factory, loss_fn
 
 
-def _run(tmp_path, monkeypatch, fake_train, *, epochs: int, resume: bool):
+def _run(tmp_path, monkeypatch, fake_train, *, epochs: int, resume: bool, **kwargs):
     import genlab.training as training_module
 
     monkeypatch.setattr(training_module, "CHECKPOINT_DIR", tmp_path)
@@ -108,6 +108,7 @@ def _run(tmp_path, monkeypatch, fake_train, *, epochs: int, resume: bool):
         config=config,
         device="cpu",
         resume=resume,
+        **kwargs,
     )
 
 
@@ -172,3 +173,153 @@ def test_ema_weights_differ_from_raw_weights_after_training(tmp_path, monkeypatc
         if payload["ema"][k].dtype.is_floating_point
     )
     assert differs, "EMA 權重與原始權重完全相同，代表 EMA 沒有真的在更新"
+
+
+# --------------------------------------------------------------------------------------
+# 訓練途中的取樣快照與損失曲線（figures.md §1、V9）
+# --------------------------------------------------------------------------------------
+
+
+def test_snapshot_hook_does_not_change_the_training_trajectory(
+    tmp_path, monkeypatch, fake_train
+) -> None:
+    """加了快照之後，訓練必須走出完全相同的一條軌跡。
+
+    這是 V9 的端到端性質：快照是在訓練途中插進去的一段取樣，若它讓後續每一步的
+    雜訊、時間步或標籤丟棄位移，訓練照樣會收斂，只是再也無法從種子重現——
+    沒有任何錯誤訊息，只會表現成「同一個種子跑兩次結果不一樣」。
+
+    這條性質目前由兩道機制共同保證：訓練迴圈本身只用顯式的 generator（`data_gen`
+    與 `noise_gen`），以及 `run_snapshot` 的全域 RNG 護欄。第一道就足以讓這個測試
+    通過，所以它**不是**護欄的測試——護欄另外由
+    `test_run_snapshot_restores_the_global_rng_state` 直接驗證。兩者都留著：
+    這裡守的是「不論將來怎麼改，快照都不准動到訓練」這個結果。
+    """
+    careless_calls: list[int] = []
+
+    def careless_snapshot(ema_model, epoch: int) -> None:
+        careless_calls.append(epoch)
+        # 沒有傳 generator，抽的就是全域 RNG——正是護欄要擋下的那種寫法。
+        torch.randn(64, 8)
+        torch.manual_seed(epoch * 1000 + 7)
+
+    baseline = _run(tmp_path / "a", monkeypatch, fake_train, epochs=2, resume=False)
+    with_snapshots = _run(
+        tmp_path / "b", monkeypatch, fake_train, epochs=2, resume=False,
+        snapshot_epochs=(1, 2), snapshot_fn=careless_snapshot,
+    )
+
+    assert careless_calls == [1, 2], "快照必須在指定的 epoch 被呼叫"
+    assert with_snapshots["steps"] == baseline["steps"]
+    assert with_snapshots["final_loss"] == pytest.approx(baseline["final_loss"], rel=1e-12)
+    assert with_snapshots["last_epoch_mean_loss"] == pytest.approx(
+        baseline["last_epoch_mean_loss"], rel=1e-12
+    )
+
+
+def test_snapshot_hook_only_fires_on_the_listed_epochs(tmp_path, monkeypatch, fake_train) -> None:
+    seen: list[int] = []
+    _run(
+        tmp_path, monkeypatch, fake_train, epochs=2, resume=False,
+        snapshot_epochs=(2,), snapshot_fn=lambda model, epoch: seen.append(epoch),
+    )
+    assert seen == [2]
+
+
+def test_snapshot_hook_receives_ema_weights_and_restores_train_mode(
+    tmp_path, monkeypatch, fake_train
+) -> None:
+    """§4.5 規定取樣一律用 EMA 權重；回呼結束後模型必須回到 train()。"""
+    observed: list[bool] = []
+
+    def snapshot(ema_model, epoch: int) -> None:
+        # EMA 的 shadow 建構時就是 eval()，這是它與正在訓練的那份權重的區別之一。
+        observed.append(ema_model.training)
+        ema_model.eval()
+
+    summary = _run(
+        tmp_path, monkeypatch, fake_train, epochs=1, resume=False,
+        snapshot_epochs=(1,), snapshot_fn=snapshot,
+    )
+    assert observed == [False], "傳進回呼的必須是 eval 模式的 EMA 權重"
+    assert summary["steps"] == 2
+
+
+def test_summary_carries_the_loss_curve_and_the_snapshot_epochs(
+    tmp_path, monkeypatch, fake_train
+) -> None:
+    summary = _run(
+        tmp_path, monkeypatch, fake_train, epochs=2, resume=False,
+        loss_curve_stride=2, snapshot_epochs=(1,), snapshot_fn=lambda m, e: None,
+    )
+    # 4 步、每 2 步一個桶 → 2 個點。
+    assert summary["loss_curve_stride"] == 2
+    assert len(summary["loss_curve"]) == 2
+    assert summary["snapshot_epochs"] == [1]
+    # CPU 上沒有顯存可量，欄位存在但是 None。
+    assert summary["peak_vram_bytes"] is None
+
+
+def test_loss_curve_survives_an_interrupted_run(tmp_path, monkeypatch, fake_train) -> None:
+    """續跑後的曲線必須與一路跑完相同。
+
+    前半段的逐步損失在續跑時已經不在記憶體裡；只累積當次執行的話曲線會從中間開始，
+    而那在圖上看起來像是「這個種子收斂得特別快」，不像是缺陷。
+    """
+    _run(tmp_path, monkeypatch, fake_train, epochs=1, resume=False, loss_curve_stride=1)
+    resumed = _run(tmp_path, monkeypatch, fake_train, epochs=2, resume=True, loss_curve_stride=1)
+    straight = _run(
+        tmp_path / "straight", monkeypatch, fake_train, epochs=2, resume=False, loss_curve_stride=1
+    )
+    assert len(resumed["loss_curve"]) == 4
+    assert resumed["loss_curve"] == pytest.approx(straight["loss_curve"], rel=1e-9)
+
+
+def test_run_snapshot_restores_the_global_rng_state() -> None:
+    """`run_snapshot` 的契約：回呼再怎麼亂用全域 RNG，出來時狀態必須原封不動。
+
+    目前的訓練迴圈只用顯式的 generator，所以全域 RNG 就算被動到也影響不了訓練。
+    護欄仍然留著，因為那件事是**現在**的模型碰巧成立的——U-Net 沒有 dropout、
+    用的是 GroupNorm 而不是 BatchNorm。之後接上的 DiT 或任何用到全域 RNG 的損失，
+    都會讓那個巧合失效。把性質做成結構性的，就不必每次加模型都重新確認一次。
+    """
+    from genlab.training import run_snapshot
+
+    model = nn.Linear(4, 3)
+    ema_model = nn.Linear(4, 3).eval()
+
+    torch.manual_seed(1234)
+    before = torch.get_rng_state()
+    expected = torch.randn(5)
+
+    torch.set_rng_state(before)
+    run_snapshot(
+        lambda m, e: (torch.randn(1000), torch.manual_seed(999)),  # 蓄意破壞全域狀態
+        ema_model,
+        epoch=1,
+        model=model,
+    )
+    assert torch.equal(torch.get_rng_state(), before), "全域 RNG 狀態沒有被還原"
+    assert torch.equal(torch.randn(5), expected), "還原後抽出的值必須與沒呼叫過一樣"
+    assert model.training is True, "回呼結束後模型必須回到 train()"
+
+
+def test_run_snapshot_restores_state_even_when_the_callback_raises() -> None:
+    """回呼丟例外時也要還原：否則一次失敗的快照會讓整個訓練從此不可重現。"""
+    from genlab.training import run_snapshot
+
+    model = nn.Linear(4, 3).eval()
+    # 兩個模型都要在取狀態之前建好：建構本身會抽全域 RNG，
+    # 寫在呼叫的引數裡就會在 run_snapshot 進場之前先動掉狀態。
+    ema_model = nn.Linear(4, 3)
+    torch.manual_seed(7)
+    before = torch.get_rng_state()
+
+    def boom(ema_model, epoch: int) -> None:
+        torch.randn(100)
+        raise RuntimeError("快照失敗")
+
+    with pytest.raises(RuntimeError):
+        run_snapshot(boom, ema_model, epoch=1, model=model)
+    assert torch.equal(torch.get_rng_state(), before)
+    assert model.training is True

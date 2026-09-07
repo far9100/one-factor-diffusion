@@ -18,14 +18,15 @@ import torch
 
 from genlab.config import get_profile
 from genlab.data import from_uint8, to_uint8
+from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.nn.unet import UNet
 from genlab.training import load_ema_model
-from genlab.utils import save_image_grid, setup_runtime, timed
+from genlab.utils import clip_stats, save_image_grid, setup_runtime, timed
 
 
-SAMPLERS = ("ancestral",)  # Phase 2 加入 ddim、Phase 4 加入 euler
+SAMPLERS = ("ancestral", "ddim")  # Phase 4 加入 euler
 SAMPLES_DIR = Path("samples")
 
 
@@ -34,7 +35,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="從 checkpoint 取樣並存成 10×8 類別網格")
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--sampler", default="ancestral", choices=list(SAMPLERS))
-    parser.add_argument("--steps", type=int, default=None, help="預設為協定的 T")
+    parser.add_argument("--steps", type=int, default=None, help="預設：ancestral 用協定的 T，ddim 用 50")
     parser.add_argument("--w", type=float, default=2.0)
     parser.add_argument("--per-class", type=int, default=8)
     parser.add_argument("--out", default=None, help="輸出路徑；未給則放在 samples/ 下")
@@ -44,7 +45,8 @@ def main() -> int:
     profile = get_profile(args.smoke)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     schedule = NoiseSchedule(profile.schedule, device=device)
-    steps = args.steps if args.steps is not None else schedule.num_timesteps
+    default_steps = schedule.num_timesteps if args.sampler == "ancestral" else 50
+    steps = args.steps if args.steps is not None else default_steps
 
     print("=== 設定 ===")
     print(f"argv       : {' '.join(sys.argv)}")
@@ -67,21 +69,22 @@ def main() -> int:
 
     print("\n=== 取樣 ===")
     with timed() as clock:
-        samples = ancestral_sample(
-            model,
-            schedule,
-            (labels.shape[0], profile.unet.in_channels, 28, 28),
-            labels,
-            w=args.w,
-            generator=generator,
-            device=device,
-        )
+        shape = (labels.shape[0], profile.unet.in_channels, 28, 28)
+        if args.sampler == "ancestral":
+            samples = ancestral_sample(
+                model, schedule, shape, labels, w=args.w, generator=generator, device=device
+            )
+        else:
+            samples = ddim_sample(
+                model, schedule, shape, labels,
+                steps=steps, w=args.w, generator=generator, device=device,
+            )
     print(f"{labels.shape[0]} 張，{clock['seconds']:.1f} 秒")
 
     # 走與生成集合完全相同的量化路徑，網格看到的才是評估實際會用到的影像。
     images = from_uint8(to_uint8(samples))
 
-    out = Path(args.out) if args.out else SAMPLES_DIR / f"grid_w{args.w:.1f}.png"
+    out = Path(args.out) if args.out else SAMPLES_DIR / f"grid_{args.sampler}{steps}_w{args.w:.1f}.png"
     save_image_grid(images, out, nrow=args.per_class)
     print(f"已寫入 {out}")
 
@@ -90,9 +93,11 @@ def main() -> int:
     # 那個數字會被背景主導，完全看不出截斷。
     # §4.6 規定取樣器不 clip，所以高 guidance 權重下的劣化會表現在這裡，
     # 而這個數字讓那個劣化可以歸因，而不是只能說「w=5 的樣本比較差」。
-    clipped = float(((samples < -1.0) | (samples > 1.0)).float().mean())
-    extreme = float(samples.abs().max())
-    print(f"量化時被截斷的像素比例：{clipped:.4f}（最大絕對值 {extreme:.2f}）")
+    stats = clip_stats(samples)
+    print(
+        f"量化時被截斷的像素比例：{stats['clip_fraction']:.4f}"
+        f"（最大絕對值 {stats['max_abs']:.2f}，非有限值 {stats['nonfinite_count']}）"
+    )
     return 0
 
 

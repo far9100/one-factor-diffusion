@@ -22,7 +22,7 @@ import torch
 from torch import Tensor
 
 from genlab.data import Split, from_uint8, to_uint8
-from genlab.utils import git_commit, read_json, to_plain, write_json
+from genlab.utils import ClipStats, git_commit, read_json, to_plain, write_json
 
 
 GENERATED_DIR = Path("generated")
@@ -66,11 +66,15 @@ def generate_set(
     w: float,
     device: torch.device | str,
     to_pixels: Callable[[Tensor], Tensor] | None = None,
-) -> tuple[Tensor, Tensor, float]:
-    """產生一整個生成集合，回傳 (uint8 影像, 標籤, 取樣秒數)。
+) -> tuple[Tensor, Tensor, dict]:
+    """產生一整個生成集合，回傳 (uint8 影像, 標籤, generation 區塊)。
 
     `sample_shape` 是**單張**樣本的形狀（像素是 (1, 28, 28)，潛空間是 (4, 7, 7)）。
     整批的形狀由這裡補上批次維。
+
+    generation 區塊（figures.md §1）記下量化前的截斷統計與峰值顯存。統計必須在
+    **clamp 前的像素張量**上取——也就是 `to_pixels`（軸向 C 是 unscale 加 decode）之後、
+    `to_uint8` 之前。取在潛碼上會量到與影像無關的東西，取在 uint8 之後則已經量不到了。
     """
     import time
 
@@ -78,7 +82,11 @@ def generate_set(
     labels = balanced_labels(n_per_class, device)
     generator = torch.Generator(device=device).manual_seed(int(gen_seed))
 
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+
     chunks: list[Tensor] = []
+    stats = ClipStats()
     seconds = 0.0
 
     for start in range(0, labels.shape[0], batch_size):
@@ -94,9 +102,19 @@ def generate_set(
         seconds += time.perf_counter() - t0
 
         pixels = samples if to_pixels is None else to_pixels(samples)
+        stats.update(pixels)
         chunks.append(to_uint8(pixels).cpu())
 
-    return torch.cat(chunks), labels.cpu(), seconds
+    generation = {
+        "generation_seconds": seconds,
+        "generation_seconds_per_image": seconds / max(int(labels.shape[0]), 1),
+        "generation_batch": int(batch_size),
+        **stats.as_dict(),
+        "peak_vram_bytes": (
+            int(torch.cuda.max_memory_allocated(device)) if device.type == "cuda" else None
+        ),
+    }
+    return torch.cat(chunks), labels.cpu(), generation
 
 
 def generated_paths(cell_id: str, root: Path | str = GENERATED_DIR) -> tuple[Path, Path]:
@@ -110,8 +128,7 @@ def save_generated(
     labels: Tensor,
     *,
     metadata: dict,
-    generation_seconds: float,
-    generation_batch: int,
+    generation: dict,
     root: Path | str = GENERATED_DIR,
 ) -> tuple[Path, Path]:
     """存下生成集合與它的 sidecar。
@@ -135,9 +152,7 @@ def save_generated(
             "cell_id": cell_id,
             "count": int(images.shape[0]),
             "per_class": torch.bincount(labels, minlength=10).tolist(),
-            "generation_seconds": generation_seconds,
-            "generation_seconds_per_image": generation_seconds / max(int(images.shape[0]), 1),
-            "generation_batch": generation_batch,
+            "generation": to_plain(generation),
             "git_commit": git_commit(),
             "metadata": to_plain(metadata),
         },

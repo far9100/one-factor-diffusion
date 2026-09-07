@@ -30,6 +30,9 @@ from genlab.utils import derive_seed, seed_everything
 
 CHECKPOINT_DIR = Path("checkpoints")
 TRAIN_RESULTS_DIR = Path("results/train")
+# 訓練途中的取樣快照（V9）。§3.3 忽略 samples/，所以這些 PNG 不入版控；
+# figures.py 之後把它們合成為一張圖。
+SAMPLES_DIR = Path("samples")
 
 
 # --------------------------------------------------------------------------------------
@@ -72,6 +75,43 @@ class EMA:
 # --------------------------------------------------------------------------------------
 
 
+class LossCurve:
+    """把逐步損失壓成每 `stride` 步一個均值（figures.md §1）。
+
+    逐步損失有 18,720 個點，直接畫是一團雜訊，而且進不了版控。每 100 步取一次均值
+    得到 188 個點，收斂的形狀看得清楚，檔案也小到可以放進結果 JSON。
+
+    做成可續跑的狀態，是因為中斷後續跑時前半段的逐步損失已經不在記憶體裡；
+    只累積當次執行的話，曲線會從中間才開始，而那種缺陷在圖上看起來像是
+    「這個種子收斂得特別快」。
+    """
+
+    def __init__(self, stride: int = 100) -> None:
+        self.stride = stride
+        self.sums: list[float] = []
+        self.counts: list[int] = []
+
+    def add(self, step: int, loss: float) -> None:
+        # step 由 1 起算，所以第 1..stride 步落在第 0 個桶。
+        bucket = (step - 1) // self.stride
+        while len(self.sums) <= bucket:
+            self.sums.append(0.0)
+            self.counts.append(0)
+        self.sums[bucket] += loss
+        self.counts[bucket] += 1
+
+    def values(self) -> list[float]:
+        return [total / count for total, count in zip(self.sums, self.counts) if count]
+
+    def state_dict(self) -> dict:
+        return {"stride": self.stride, "sums": self.sums, "counts": self.counts}
+
+    def load_state_dict(self, state: dict) -> None:
+        self.stride = int(state["stride"])
+        self.sums = list(state["sums"])
+        self.counts = list(state["counts"])
+
+
 @dataclass
 class TrainState:
     """可續跑所需的全部狀態。"""
@@ -79,6 +119,7 @@ class TrainState:
     step: int = 0
     epoch: int = 0
     total_seconds: float = 0.0
+    peak_vram_bytes: int | None = None
 
 
 LossFn = Callable[[nn.Module, Tensor, Tensor, torch.Generator], Tensor]
@@ -90,6 +131,37 @@ def data_generator_seed(model_name: str, train_seed: int) -> int:
 
 def noise_generator_seed(model_name: str, train_seed: int) -> int:
     return derive_seed(f"noise|{model_name}|s{train_seed}")
+
+
+def run_snapshot(
+    snapshot_fn: Callable[[nn.Module, int], None],
+    ema_model: nn.Module,
+    epoch: int,
+    model: nn.Module,
+) -> None:
+    """呼叫 V9 的快照回呼，並保證它不會改變它所觀察的那次訓練。
+
+    這三件事缺一不可（figures.md §1）：
+
+    1. 全域 RNG 狀態前後存還。回呼理應只用自己的 generator，但只要有一次
+       不小心用到全域 RNG，之後每一步的雜訊與標籤丟棄都會位移——訓練仍然會收斂，
+       只是再也無法從種子重現，而 §4.5 的「全部由訓練種子決定」就安靜失效了。
+       把護欄放在這裡而不是仰賴回呼守規矩，這件事才在結構上無法寫錯。
+    2. 用 EMA 權重取樣（§4.5 規定取樣一律用 EMA），所以傳進去的是 `ema.shadow`。
+    3. 回呼結束後把模型放回 train()：取樣過程可能把它切到 eval，
+       而 dropout 與 BatchNorm 在兩個模式下的行為不同。
+
+    計時的排除不在這裡做，而是靠呼叫點：快照發生在該 epoch 的碼錶停掉之後。
+    """
+    cpu_state = torch.get_rng_state()
+    cuda_states = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+    try:
+        snapshot_fn(ema_model, epoch)
+    finally:
+        torch.set_rng_state(cpu_state)
+        if cuda_states is not None:
+            torch.cuda.set_rng_state_all(cuda_states)
+        model.train()
 
 
 def checkpoint_paths(model_name: str, train_seed: int) -> tuple[Path, Path]:
@@ -112,6 +184,9 @@ def train(
     resume: bool = False,
     log_path: Path | None = None,
     extra_checkpoint_fields: dict | None = None,
+    loss_curve_stride: int = 100,
+    snapshot_epochs: tuple[int, ...] = (),
+    snapshot_fn: Callable[[nn.Module, int], None] | None = None,
 ) -> dict:
     """跑完 §4.5 的訓練預算，回傳摘要。
 
@@ -142,13 +217,24 @@ def train(
     data_gen = torch.Generator(device="cpu").manual_seed(data_generator_seed(model_name, train_seed))
     noise_gen = torch.Generator(device=device).manual_seed(noise_generator_seed(model_name, train_seed))
 
+    curve = LossCurve(loss_curve_stride)
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+
     state = TrainState()
     if resume and last_path.exists():
         payload = torch.load(last_path, map_location=device, weights_only=False)
         model.load_state_dict(payload["model"])
         ema.load_state_dict(payload["ema"])
         optimizer.load_state_dict(payload["optimizer"])
-        state = TrainState(payload["step"], payload["epoch"], payload.get("total_seconds", 0.0))
+        state = TrainState(
+            payload["step"],
+            payload["epoch"],
+            payload.get("total_seconds", 0.0),
+            payload.get("peak_vram_bytes"),
+        )
+        if "loss_curve_state" in payload:
+            curve.load_state_dict(payload["loss_curve_state"])
         data_gen.set_state(payload["data_generator_state"])
         noise_gen.set_state(payload["noise_generator_state"].to("cpu") if payload["noise_generator_state"].device.type != "cpu" else payload["noise_generator_state"])
         print(f"從 {last_path} 續跑：epoch {state.epoch}、step {state.step}")
@@ -183,6 +269,7 @@ def train(
             state.step += 1
             value = float(loss.detach())
             epoch_losses.append(value)
+            curve.add(state.step, value)
             log_rows.append((epoch, state.step, value))
 
         state.epoch = epoch + 1
@@ -190,6 +277,11 @@ def train(
         state.total_seconds += elapsed
         epoch_seconds.append(elapsed)
         last_epoch_losses = epoch_losses
+
+        if device.type == "cuda":
+            state.peak_vram_bytes = max(
+                state.peak_vram_bytes or 0, int(torch.cuda.max_memory_allocated(device))
+            )
 
         mean_loss = sum(epoch_losses) / max(len(epoch_losses), 1)
         # flush：訓練會跑數十分鐘，而 Python 在輸出不是終端機時會緩衝 stdout，
@@ -209,10 +301,18 @@ def train(
             "train_seed": train_seed,
             "data_generator_state": data_gen.get_state(),
             "noise_generator_state": noise_gen.get_state(),
+            "loss_curve_state": curve.state_dict(),
+            "peak_vram_bytes": state.peak_vram_bytes,
         }
         if extra_checkpoint_fields:
             payload.update(extra_checkpoint_fields)
         torch.save(payload, last_path)
+
+        # V9 的訓練途中快照。位置就是它的計時排除機制：這一段在 `elapsed` 算完之後，
+        # 所以不會進到 train_seconds——否則有快照的網路會顯得比沒有的慢，
+        # 而 §4.7 第 5 項的訓練時間本來是要拿來比較四個軸向的。
+        if snapshot_fn is not None and state.epoch in snapshot_epochs:
+            run_snapshot(snapshot_fn, ema.shadow, state.epoch, model)
 
     # 預算跑完才寫最終檔。取樣與評估只讀這一個，所以它的存在本身就代表
     # 「這個網路已經跑完完整預算」。
@@ -228,6 +328,10 @@ def train(
     if extra_checkpoint_fields:
         final_payload.update(extra_checkpoint_fields)
     torch.save(final_payload, final_path)
+
+    if device.type == "cuda":
+        peak = int(torch.cuda.max_memory_allocated(device))
+        state.peak_vram_bytes = max(state.peak_vram_bytes or 0, peak)
 
     if log_path is not None and log_rows:
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -250,6 +354,10 @@ def train(
         ),
         "total_seconds": state.total_seconds,
         "epoch_seconds": epoch_seconds,
+        "loss_curve": curve.values(),
+        "loss_curve_stride": curve.stride,
+        "peak_vram_bytes": state.peak_vram_bytes,
+        "snapshot_epochs": list(snapshot_epochs),
         "checkpoint": str(final_path),
     }
 
@@ -268,9 +376,12 @@ def load_ema_model(model: nn.Module, checkpoint: str | Path, device: torch.devic
 __all__ = [
     "CHECKPOINT_DIR",
     "EMA",
+    "LossCurve",
+    "SAMPLES_DIR",
     "TRAIN_RESULTS_DIR",
     "TrainState",
     "checkpoint_paths",
+    "run_snapshot",
     "data_generator_seed",
     "load_ema_model",
     "noise_generator_seed",

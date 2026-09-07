@@ -231,11 +231,42 @@ class EvalConfig:
     mem_percentile: float = 1.0
     mem_calibration_split: float = 0.5
 
+    # 記憶化距離直方圖的分箱（figures.md §1）。邊界定在這裡一次，之後不再更動：
+    # 換了邊界，跨格位的直方圖就不能再互相比較。
+    #
+    # 上界取 8 而不是 16，是量過真實資料的結果：測試集對訓練集的最近鄰 L2
+    # （[0,1] 尺度）落在 0.83 到 8.20，τ_mem（第 1 百分位）約 1.26。
+    # 0 到 16 會讓 64 個箱子有 35 個永遠是空的，校準區只剩約 5 個箱子；
+    # 0 到 8 用到 55 個，把解析度放在真正要看的地方。
+    # 超過上界的落進最後一個箱子——會落在那裡的輸出根本不像數字
+    # （純雜訊約 15、全白約 21），那本來就由 valid、max_abs 與 min_dist 抓。
+    mem_hist_bins: int = 64
+    mem_hist_max: float = 8.0
+
     # guidance 與步數網格（§4.7 結尾）
     w_grid: tuple[float, ...] = (1.0, 1.5, 2.0, 3.0, 5.0, 8.0)
     w_main: float = 2.0
     step_grid: tuple[int, ...] = (10, 20, 50, 100)
     ancestral_steps: int = 1000
+
+
+@dataclass(frozen=True)
+class FigureConfig:
+    """圖表的常數（figures.md §0 規則 3、§2 的 V9）。
+
+    這些不是評估協定的一部分——換掉它們不會動到任何一個指標，只會換掉圖長什麼樣子。
+    分開放是為了讓「哪些數字改了會讓結果失效」一眼看得出來。
+
+    `snapshot_epochs` 是訓練途中取樣的 epoch（V9）。鉤子不得干擾它所觀察的訓練：
+    用自己的 generator、前後存還全域 RNG 狀態、不計入 train_seconds。
+    否則 §4.5 的「全部由訓練種子決定」會安靜失效，三個種子也不再可比。
+    """
+
+    # ε 模型的視覺化取樣器固定 DDIM-50（Flow Matching 用 Euler-50），
+    # 除非那張圖本身就是在講取樣器（V5、V6）。
+    vis_steps: int = 50
+    vis_w: float = 2.0
+    snapshot_epochs: tuple[int, ...] = (1, 2, 5, 10, 20, 40)
 
 
 # --------------------------------------------------------------------------------------
@@ -258,6 +289,7 @@ class Profile:
     ae_train: AETrainConfig = field(default_factory=AETrainConfig)
     judge: JudgeConfig = field(default_factory=JudgeConfig)
     evaluation: EvalConfig = field(default_factory=EvalConfig)
+    figures: FigureConfig = field(default_factory=FigureConfig)
 
 
 def default_profile() -> Profile:
@@ -296,6 +328,8 @@ def smoke_profile() -> Profile:
             step_grid=(10,),
             ancestral_steps=10,
         ),
+        # smoke 只跑一個 epoch，所以只可能有第 1 個快照；視覺化步數也跟著縮小。
+        figures=FigureConfig(vis_steps=5, snapshot_epochs=(1,)),
     )
 
 

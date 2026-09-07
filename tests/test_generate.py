@@ -35,14 +35,14 @@ def test_balanced_labels_are_sorted_and_balanced() -> None:
 
 
 def test_generate_set_shape_and_dtype() -> None:
-    images, labels, seconds = generate_set(
+    images, labels, generation = generate_set(
         _NoiseSampler(), sample_shape=(1, 28, 28), n_per_class=4, batch_size=7,
         gen_seed=123, w=2.0, device="cpu",
     )
     assert images.shape == (40, 1, 28, 28)
     assert images.dtype == torch.uint8
     assert labels.shape == (40,)
-    assert seconds >= 0.0
+    assert generation["generation_seconds"] >= 0.0
 
 
 def test_generate_set_is_deterministic_for_the_same_seed() -> None:
@@ -99,14 +99,14 @@ def test_to_pixels_hook_is_applied() -> None:
 
 
 def test_save_and_load_round_trip(tmp_path) -> None:
-    images, labels, seconds = generate_set(
+    images, labels, generation = generate_set(
         _NoiseSampler(), sample_shape=(1, 28, 28), n_per_class=2, batch_size=20,
         gen_seed=5, w=2.0, device="cpu",
     )
     cell_id = "ddpm_unet_pixel-ancestral1000-w2.0-s0"
     pt_path, json_path = save_generated(
         cell_id, images, labels, metadata={"note": "test"},
-        generation_seconds=seconds, generation_batch=20, root=tmp_path,
+        generation=generation, root=tmp_path,
     )
     assert pt_path.exists() and json_path.exists()
 
@@ -133,14 +133,14 @@ def test_sidecar_records_provenance(tmp_path) -> None:
     cell_id = "fm_unet_pixel-euler50-w1.0-s2"
     _, json_path = save_generated(
         cell_id, images, labels, metadata={"k": 1},
-        generation_seconds=1.5, generation_batch=10, root=tmp_path,
+        generation={"generation_seconds": 1.5, "generation_batch": 10}, root=tmp_path,
     )
     payload = read_json(json_path)
     assert payload["cell_id"] == cell_id
     assert payload["count"] == 10
     assert payload["per_class"] == [1] * 10
-    assert payload["generation_batch"] == 10
-    assert payload["generation_seconds"] == 1.5
+    assert payload["generation"]["generation_batch"] == 10
+    assert payload["generation"]["generation_seconds"] == 1.5
     # git_commit 是 §2.4 第 3 條的第二道防線：只刪 JSON 卻留著舊影像時能被看出來。
     assert "git_commit" in payload
 
@@ -153,7 +153,7 @@ def test_save_rejects_non_uint8(tmp_path) -> None:
     with pytest.raises(TypeError):
         save_generated(
             "x-ancestral1000-w2.0-s0", torch.zeros(4, 1, 28, 28), torch.zeros(4, dtype=torch.int64),
-            metadata={}, generation_seconds=0.0, generation_batch=4, root=tmp_path,
+            metadata={}, generation={}, root=tmp_path,
         )
 
 
@@ -162,7 +162,7 @@ def test_save_rejects_mismatched_counts(tmp_path) -> None:
         save_generated(
             "x-ancestral1000-w2.0-s0", torch.zeros(4, 1, 28, 28, dtype=torch.uint8),
             torch.zeros(3, dtype=torch.int64),
-            metadata={}, generation_seconds=0.0, generation_batch=4, root=tmp_path,
+            metadata={}, generation={}, root=tmp_path,
         )
 
 
@@ -170,3 +170,60 @@ def test_generated_paths_follow_section_3_3(tmp_path) -> None:
     pt_path, json_path = generated_paths("ddpm_dit_pixel-ancestral1000-w5.0-s1", root=tmp_path)
     assert pt_path.name == "ddpm_dit_pixel-ancestral1000-w5.0-s1.pt"
     assert json_path.name == "ddpm_dit_pixel-ancestral1000-w5.0-s1.json"
+
+# --------------------------------------------------------------------------------------
+# 量化前的截斷統計（figures.md §1 的 generation 區塊）
+# --------------------------------------------------------------------------------------
+
+
+def test_clip_stats_matches_known_values_on_a_synthetic_tensor() -> None:
+    from genlab.utils import clip_stats
+
+    # 12 個值，其中 3 個嚴格落在 [-1, 1] 之外（-1.5、1.25、-2.0）。
+    # 邊界值 ±1.0 不算越界：它們量化後正好是 0 與 255，沒有任何資訊損失。
+    x = torch.tensor([-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.25, 0.25, -2.0, 0.1, -0.9, 0.99])
+    stats = clip_stats(x)
+    assert stats["clip_fraction"] == pytest.approx(3 / 12)
+    assert stats["max_abs"] == pytest.approx(2.0)
+    assert stats["nonfinite_count"] == 0
+
+
+def test_clip_stats_counts_nonfinite_and_keeps_them_out_of_max_abs() -> None:
+    from genlab.utils import clip_stats
+
+    # 一個 inf 若混進 max_abs，就會把其餘所有資訊蓋掉——非有限值必須單獨計數。
+    x = torch.tensor([0.5, float("nan"), 1.5, float("inf"), -0.25])
+    stats = clip_stats(x)
+    assert stats["nonfinite_count"] == 2
+    assert stats["max_abs"] == pytest.approx(1.5)
+
+
+def test_clip_stats_accumulate_across_batches() -> None:
+    """分批累積必須與一次算完相同：生成是分批的，只取最後一批會少算。"""
+    from genlab.utils import ClipStats, clip_stats
+
+    torch.manual_seed(0)
+    whole = torch.randn(97, 3) * 0.8
+    acc = ClipStats()
+    for start in range(0, whole.shape[0], 10):
+        acc.update(whole[start : start + 10])
+    assert acc.as_dict() == pytest.approx(clip_stats(whole))
+
+
+def test_generation_block_has_every_field_of_the_addendum() -> None:
+    _, _, generation = generate_set(
+        _NoiseSampler(), sample_shape=(1, 28, 28), n_per_class=1, batch_size=4,
+        gen_seed=0, w=1.0, device="cpu",
+    )
+    assert set(generation) == {
+        "generation_seconds",
+        "generation_seconds_per_image",
+        "generation_batch",
+        "clip_fraction",
+        "max_abs",
+        "nonfinite_count",
+        "peak_vram_bytes",
+    }
+    # CPU 上沒有顯存可量，欄位存在但是 None——不是 0，那會被誤讀成「量到了 0 位元組」。
+    assert generation["peak_vram_bytes"] is None
+    assert generation["generation_batch"] == 4

@@ -148,7 +148,6 @@ METADATA_KEYS = (
     "seeds",
     "checkpoint",
     "generated_file",
-    "generation_batch",
 )
 
 SEED_KEYS = ("train", "gen", "tstr")
@@ -161,7 +160,6 @@ def metadata_block(
     seeds: dict[str, int | None] | None = None,
     checkpoint: str | Path | None = None,
     generated_file: str | Path | None = None,
-    generation_batch: int | None = None,
     end_timestamp: str | None = None,
 ) -> dict[str, Any]:
     """組出 §4.8 的 metadata 區塊。
@@ -201,7 +199,6 @@ def metadata_block(
         "seeds": seed_block,
         "checkpoint": str(checkpoint) if checkpoint is not None else None,
         "generated_file": str(generated_file) if generated_file is not None else None,
-        "generation_batch": generation_batch,
     }
 
 
@@ -227,6 +224,58 @@ def write_json(path: str | Path, payload: Any, *, overwrite: bool = False) -> Pa
 
 def read_json(path: str | Path) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+# --------------------------------------------------------------------------------------
+# 生成的截斷統計（figures.md §1 的 generation 區塊）
+# --------------------------------------------------------------------------------------
+
+
+class ClipStats:
+    """累積取樣器輸出在量化前的越界統計。
+
+    為什麼要量這個：§4.6 規定取樣器不 clamp 自己的輸出，clamp 與 uint8 量化只在
+    `generate.py` 對像素張量發生一次。那一次 clamp 會丟掉多少資訊，是唯一能事後
+    判斷「這個 cell 的影像有沒有在量化時被截掉一塊」的依據——沒有它，一個
+    guidance 過大而開始發散的設定，看起來只會像是「分數比較低」。
+
+    做成累積器而不是單一函式，是因為生成是分批進行的（§4.6 的 generation_batch），
+    統計必須跨批次合併；只取最後一批會少算，逐批取平均在最後一批較小時會失準。
+
+    `max_abs` 只在有限值上取：非有限值另外用 `nonfinite_count` 記，
+    混在一起的話一個 inf 就會把 max_abs 變成 inf，掩蓋掉其餘所有資訊。
+    """
+
+    def __init__(self) -> None:
+        self.outside = 0
+        self.total = 0
+        self.nonfinite_count = 0
+        self.max_abs = 0.0
+
+    def update(self, pixels: "Any") -> "ClipStats":
+        import torch
+
+        finite = torch.isfinite(pixels)
+        self.nonfinite_count += int((~finite).sum())
+        self.total += int(pixels.numel())
+
+        values = pixels[finite]
+        if values.numel():
+            self.outside += int(((values < -1.0) | (values > 1.0)).sum())
+            self.max_abs = max(self.max_abs, float(values.abs().max()))
+        return self
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "clip_fraction": self.outside / self.total if self.total else 0.0,
+            "max_abs": self.max_abs,
+            "nonfinite_count": self.nonfinite_count,
+        }
+
+
+def clip_stats(pixels: "Any") -> dict[str, Any]:
+    """單一張量的截斷統計。分批的情況用 `ClipStats` 累積。"""
+    return ClipStats().update(pixels).as_dict()
 
 
 # --------------------------------------------------------------------------------------
@@ -288,8 +337,10 @@ def timed(label: str = "") -> Iterator[dict[str, float]]:
 
 
 __all__ = [
+    "ClipStats",
     "METADATA_KEYS",
     "SEED_KEYS",
+    "clip_stats",
     "derive_seed",
     "force_utf8_console",
     "git_commit",

@@ -17,13 +17,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import torch
 
 from genlab.config import get_profile
-from genlab.data import load_split, per_class_subset
+from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
+from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ddpm_loss
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.matrix import MODELS
 from genlab.nn.unet import UNet
-from genlab.training import TRAIN_RESULTS_DIR, train
-from genlab.utils import metadata_block, setup_runtime, utc_timestamp, write_json
+from genlab.training import SAMPLES_DIR, TRAIN_RESULTS_DIR, train
+from genlab.utils import (
+    derive_seed,
+    metadata_block,
+    save_image_grid,
+    setup_runtime,
+    utc_timestamp,
+    write_json,
+)
 
 
 IMPLEMENTED = ("ddpm_unet_pixel",)
@@ -86,8 +94,38 @@ def main() -> int:
         dropped = torch.where(mask, torch.full_like(labels, null_index), labels)
         return ddpm_loss(net, images, dropped, schedule, generator)
 
+    # V9 的訓練途中快照。噪音只抽一次、每個 epoch 重複使用：每次換一批噪音的話，
+    # 圖上看到的變化會混著「模型進步了」與「這批噪音本來就比較好畫」兩件事，
+    # 而前者正是這張圖唯一想回答的問題。
+    snapshot_dir = SAMPLES_DIR / f"{run_name}_s{args.train_seed}"
+    snapshot_labels = torch.arange(10, device=device).repeat_interleave(4)
+    snapshot_noise = torch.randn(
+        (snapshot_labels.shape[0], profile.unet.in_channels, 28, 28),
+        generator=torch.Generator(device=device).manual_seed(derive_seed("figure|V9")),
+        device=device,
+    )
+
+    def snapshot_fn(ema_model, epoch: int) -> None:  # noqa: ANN001
+        # ε 模型的視覺化取樣器固定是 DDIM（figures.md §0 規則 3）。Flow Matching 在
+        # Phase 4 接上時改用 Euler，潛空間在 Phase 3 於這裡多一層 decode。
+        images = ddim_sample(
+            ema_model,
+            schedule,
+            tuple(snapshot_noise.shape),
+            snapshot_labels,
+            steps=profile.figures.vis_steps,
+            w=profile.figures.vis_w,
+            generator=torch.Generator(device=device).manual_seed(0),
+            device=device,
+            x_init=snapshot_noise,
+        )
+        # 走與生成集合相同的量化路徑，快照看到的才是評估實際會用到的那種影像。
+        save_image_grid(from_uint8(to_uint8(images)), snapshot_dir / f"epoch_{epoch}.png", nrow=4)
+
     print("\n=== 訓練 ===")
     summary = train(
+        snapshot_epochs=profile.figures.snapshot_epochs,
+        snapshot_fn=snapshot_fn,
         model_factory=model_factory,
         model_name=run_name,
         train_seed=args.train_seed,
@@ -104,7 +142,11 @@ def main() -> int:
     print(f"steps        : {summary['steps']} (預期 {summary['expected_steps']})")
     print(f"final loss   : {summary['final_loss']:.5f}")
     print(f"last epoch   : {summary['last_epoch_mean_loss']:.5f}")
-    print(f"total seconds: {summary['total_seconds']:.1f}")
+    print(f"total seconds: {summary['total_seconds']:.1f}（不含快照取樣）")
+    print(f"loss curve   : {len(summary['loss_curve'])} 點，每 {summary['loss_curve_stride']} 步一點")
+    if summary["peak_vram_bytes"] is not None:
+        print(f"peak vram    : {summary['peak_vram_bytes'] / 2**30:.2f} GiB")
+    print(f"snapshots    : epochs {list(summary['snapshot_epochs'])} → {snapshot_dir}")
     print(f"checkpoint   : {summary['checkpoint']}")
 
     if args.smoke:

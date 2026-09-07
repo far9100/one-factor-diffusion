@@ -78,7 +78,7 @@ def test_end_to_end_train_generate_evaluate(tmp_path, monkeypatch, fake_train, f
             model, schedule, shape, labels, w=w, generator=generator, device=device
         )
 
-    images, labels, seconds = generate_set(
+    images, labels, generation = generate_set(
         sampler,
         sample_shape=(profile.unet.in_channels, 28, 28),
         n_per_class=profile.evaluation.images_per_class,
@@ -90,7 +90,10 @@ def test_end_to_end_train_generate_evaluate(tmp_path, monkeypatch, fake_train, f
     assert images.shape == (10 * profile.evaluation.images_per_class, 1, 28, 28)
     assert images.dtype == torch.uint8
     assert torch.isfinite(images.float()).all(), "生成集合含 NaN，表示取樣過程發散"
-    assert seconds >= 0.0
+    assert generation["generation_seconds"] >= 0.0
+    # 量化前的截斷統計會一路走進 cell JSON（figures.md §1）。
+    assert generation["nonfinite_count"] == 0
+    assert 0.0 <= generation["clip_fraction"] <= 1.0
 
     # --- 儲存與讀回 ---
     save_generated(
@@ -98,10 +101,9 @@ def test_end_to_end_train_generate_evaluate(tmp_path, monkeypatch, fake_train, f
         metadata=metadata_block(
             start_timestamp=utc_timestamp(), config=profile,
             seeds={"train": 0, "gen": cell.gen_seed, "tstr": cell.tstr_seed},
-            checkpoint=summary["checkpoint"], generation_batch=profile.evaluation.generation_batch,
+            checkpoint=summary["checkpoint"],
         ),
-        generation_seconds=seconds,
-        generation_batch=profile.evaluation.generation_batch,
+        generation=generation,
         root=tmp_path / "generated",
     )
     reloaded = load_generated(cell.cell_id, root=tmp_path / "generated")
