@@ -179,13 +179,36 @@ def test_generated_paths_follow_section_3_3(tmp_path) -> None:
 def test_clip_stats_matches_known_values_on_a_synthetic_tensor() -> None:
     from genlab.utils import clip_stats
 
-    # 12 個值，其中 3 個嚴格落在 [-1, 1] 之外（-1.5、1.25、-2.0）。
-    # 邊界值 ±1.0 不算越界：它們量化後正好是 0 與 255，沒有任何資訊損失。
+    # 12 個值，其中 3 個越界超過一個 uint8 階（-1.5、1.25、-2.0）。
+    # 邊界值 ±1.0 不算：它們量化後正好是 0 與 255，沒有任何資訊損失。
     x = torch.tensor([-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.25, 0.25, -2.0, 0.1, -0.9, 0.99])
     stats = clip_stats(x)
     assert stats["clip_fraction"] == pytest.approx(3 / 12)
     assert stats["max_abs"] == pytest.approx(2.0)
     assert stats["nonfinite_count"] == 0
+
+
+def test_clip_stats_ignores_excursions_smaller_than_one_uint8_step() -> None:
+    """門檻是「越界超過一個 uint8 階」，不是「越界」（§4.8）。
+
+    這條測試是那個定義唯一的守門人。MNIST 的黑色背景正好坐在 −1.0 上，模型輸出在它
+    附近抖動，用 |v| > 1 當門檻的話，這裡的 -1.002 會被算成「截斷」——但它量化後
+    與 -1.0 是同一個 uint8 值，clamp 什麼也沒丟。實測整張圖有 43–66% 的像素屬於
+    這一類，足以把真正的截斷完全淹沒。
+    """
+    from genlab.utils import ClipStats, clip_stats
+
+    step = ClipStats.UINT8_STEP  # 2/255 ≈ 0.00784
+    x = torch.tensor([
+        -1.0 - step / 4,   # 遠小於一階：量化後不變，不算
+        1.0 + step / 2,    # 仍在一階之內，不算
+        -1.0 - step * 0.99,  # 就差一點點，不算
+        1.0 + step * 2,    # 超過一階，算
+    ])
+    stats = clip_stats(x)
+    assert stats["clip_fraction"] == pytest.approx(1 / 4)
+    # 這四個值全部都「落在 [-1, 1] 之外」，舊定義會給 4/4。
+    assert float(((x.abs() > 1.0).float().mean())) == pytest.approx(1.0)
 
 
 def test_clip_stats_counts_nonfinite_and_keeps_them_out_of_max_abs() -> None:

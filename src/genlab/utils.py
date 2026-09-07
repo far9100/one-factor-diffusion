@@ -242,9 +242,23 @@ class ClipStats:
     做成累積器而不是單一函式，是因為生成是分批進行的（§4.6 的 generation_batch），
     統計必須跨批次合併；只取最後一批會少算，逐批取平均在最後一批較小時會失準。
 
+    **門檻是「越界超過一個 uint8 階」而不是「越界」**（§4.8）。原本用 |v| > 1 量過，
+    在四個設定上都是 43–66%，健康與劣化之間差不到兩倍——因為 MNIST 的黑色背景正好
+    坐在 −1.0 這個邊界上，模型輸出在它附近抖動，越界像素有 97–99% 是背景而不是筆畫，
+    而越界量的中位數只有 2e-3，是一個量化階（2/255 ≈ 7.8e-3）的四分之一：那些像素
+    不論截不截斷都量化到同一個值，clamp 其實什麼也沒丟。改成只數「越界超過一個階」
+    之後，同樣四個設定給出 0.012 到 0.140，差 11 倍，而且意思變成可以直接讀的
+    「截斷真的改變了儲存值的像素比例」。
+
+    這是同一個陷阱的第二次修正：Phase 1 任務 7 原本數「uint8 為 0 或 255 的像素」，
+    也被黑色背景主導（約 75%）。背景在邊界上，任何以邊界為門檻的統計都會被它淹沒。
+
     `max_abs` 只在有限值上取：非有限值另外用 `nonfinite_count` 記，
     混在一起的話一個 inf 就會把 max_abs 變成 inf，掩蓋掉其餘所有資訊。
     """
+
+    # [-1, 1] 對應 256 個 uint8 階，所以一階是 2/255。
+    UINT8_STEP = 2.0 / 255.0
 
     def __init__(self) -> None:
         self.outside = 0
@@ -261,7 +275,8 @@ class ClipStats:
 
         values = pixels[finite]
         if values.numel():
-            self.outside += int(((values < -1.0) | (values > 1.0)).sum())
+            excess = values.abs() - 1.0
+            self.outside += int((excess > self.UINT8_STEP).sum())
             self.max_abs = max(self.max_abs, float(values.abs().max()))
         return self
 
