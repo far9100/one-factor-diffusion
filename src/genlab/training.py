@@ -192,7 +192,12 @@ def train(
         last_epoch_losses = epoch_losses
 
         mean_loss = sum(epoch_losses) / max(len(epoch_losses), 1)
-        print(f"epoch {state.epoch}/{config.epochs}  loss {mean_loss:.5f}  {elapsed:.1f}s  step {state.step}")
+        # flush：訓練會跑數十分鐘，而 Python 在輸出不是終端機時會緩衝 stdout，
+        # 導向檔案或背景執行時就完全看不到進度，也無從判斷是在跑還是卡住了。
+        print(
+            f"epoch {state.epoch}/{config.epochs}  loss {mean_loss:.5f}  {elapsed:.1f}s  step {state.step}",
+            flush=True,
+        )
 
         payload = {
             "model": model.state_dict(),

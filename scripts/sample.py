@@ -1,0 +1,94 @@
+# 從一個 checkpoint 取樣並存成類別網格（plan.md §3.4、§5 Phase 1 任務 5）。
+"""肉眼檢查用的取樣腳本。
+
+指標會告訴你數字是多少，但不會告訴你「模型其實在畫別的類別」或「樣本全是雜訊」。
+每列固定是同一個類別，所以一眼就能看出條件生成是否真的在起作用——
+如果第 3 列畫的不是 3，那不是指標的問題，是標籤接錯了。
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+import torch
+
+from genlab.config import get_profile
+from genlab.data import from_uint8, to_uint8
+from genlab.diffusion.ddpm import ancestral_sample
+from genlab.diffusion.schedule import NoiseSchedule
+from genlab.nn.unet import UNet
+from genlab.training import load_ema_model
+from genlab.utils import save_image_grid, setup_runtime, timed
+
+
+SAMPLERS = ("ancestral",)  # Phase 2 加入 ddim、Phase 4 加入 euler
+SAMPLES_DIR = Path("samples")
+
+
+def main() -> int:
+    setup_runtime()
+    parser = argparse.ArgumentParser(description="從 checkpoint 取樣並存成 10×8 類別網格")
+    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--sampler", default="ancestral", choices=list(SAMPLERS))
+    parser.add_argument("--steps", type=int, default=None, help="預設為協定的 T")
+    parser.add_argument("--w", type=float, default=2.0)
+    parser.add_argument("--per-class", type=int, default=8)
+    parser.add_argument("--out", default=None, help="輸出路徑；未給則放在 samples/ 下")
+    parser.add_argument("--smoke", action="store_true")
+    args = parser.parse_args()
+
+    profile = get_profile(args.smoke)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    schedule = NoiseSchedule(profile.schedule, device=device)
+    steps = args.steps if args.steps is not None else schedule.num_timesteps
+
+    print("=== 設定 ===")
+    print(f"argv       : {' '.join(sys.argv)}")
+    print(f"checkpoint : {args.checkpoint}")
+    print(f"sampler    : {args.sampler}  steps {steps}")
+    print(f"w          : {args.w}")
+    print(f"per class  : {args.per_class}")
+    print(f"device     : {device}")
+
+    if args.sampler == "ancestral" and steps != schedule.num_timesteps:
+        raise ValueError(
+            f"祖先取樣會走完全部 T = {schedule.num_timesteps} 步（§4.6），不接受 --steps {steps}"
+        )
+
+    model = load_ema_model(UNet(profile.unet), args.checkpoint, device)
+
+    # 每列一個類別：labels 依類別排序，網格的 nrow 設為每類張數。
+    labels = torch.arange(10, dtype=torch.int64, device=device).repeat_interleave(args.per_class)
+    generator = torch.Generator(device=device).manual_seed(0)
+
+    print("\n=== 取樣 ===")
+    with timed() as clock:
+        samples = ancestral_sample(
+            model,
+            schedule,
+            (labels.shape[0], profile.unet.in_channels, 28, 28),
+            labels,
+            w=args.w,
+            generator=generator,
+            device=device,
+        )
+    print(f"{labels.shape[0]} 張，{clock['seconds']:.1f} 秒")
+
+    # 走與生成集合完全相同的量化路徑，網格看到的才是評估實際會用到的影像。
+    images = from_uint8(to_uint8(samples))
+
+    out = Path(args.out) if args.out else SAMPLES_DIR / f"grid_w{args.w:.1f}.png"
+    save_image_grid(images, out, nrow=args.per_class)
+    print(f"已寫入 {out}")
+
+    saturated = float((to_uint8(samples).flatten().float() % 255 == 0).float().mean())
+    print(f"飽和像素比例（0 或 255）：{saturated:.3f}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

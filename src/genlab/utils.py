@@ -230,6 +230,30 @@ def read_json(path: str | Path) -> Any:
 
 
 # --------------------------------------------------------------------------------------
+# 影像網格
+# --------------------------------------------------------------------------------------
+
+
+def save_image_grid(images, path, *, nrow: int) -> "Path":
+    """把一批 [-1, 1] 的影像存成網格 PNG。
+
+    用 torchvision 的 `make_grid` / `save_image`（§2.1 允許的兩個函式）。
+    影像先線性映回 [0, 1]，且**不再** clamp：到這一步影像已經是 uint8 往返過的
+    像素，值域本來就在範圍內；若在這裡再 clamp 一次，網格看到的就與寫進
+    生成集合的不是同一份資料，肉眼檢查也就失去了它該有的診斷力。
+    """
+    from pathlib import Path as _Path
+
+    from torchvision.utils import make_grid, save_image
+
+    path = _Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    grid = make_grid(images.detach().cpu().float().add(1.0).div(2.0), nrow=nrow, padding=2)
+    save_image(grid, str(path))
+    return path
+
+
+# --------------------------------------------------------------------------------------
 # 計時
 # --------------------------------------------------------------------------------------
 
@@ -271,6 +295,7 @@ __all__ = [
     "git_commit",
     "metadata_block",
     "read_json",
+    "save_image_grid",
     "seed_everything",
     "setup_numerics",
     "setup_runtime",
