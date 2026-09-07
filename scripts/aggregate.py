@@ -67,6 +67,21 @@ def esc(value: object) -> str:
     return html.escape(str(value))
 
 
+def num(value: object, spec: str = ".4f") -> str:
+    """格式化一個可能不存在的數字。
+
+    `dict.get(key, default)` 擋不住「鍵存在但值是 null」——而那正是常見的情形
+    （例如 CPU 上的 `peak_vram_bytes`、還沒跑完的 `final_loss`）。
+    直接對 None 套 `:.5f` 會丟 TypeError，一份有缺值的 JSON 就會讓整頁生不出來。
+    """
+    if value is None or isinstance(value, bool):
+        return "—"
+    try:
+        return format(float(value), spec)
+    except (TypeError, ValueError):
+        return "—"
+
+
 def load_figure_log() -> dict:
     path = FIGURES_DIR / "figures_log.json"
     if not path.exists():
@@ -131,15 +146,15 @@ def training_section() -> list[str]:
     for path in runs:
         data = read_json(path)
         peak = data.get("peak_vram_bytes")
-        peak_cell = f"{peak / 2**30:.2f}" if peak else "—"
+        peak_cell = num(peak / 2**30 if peak else None, ".2f")
         rows.append(
             "<tr>"
             f"<td>{esc(data.get('model'))}</td>"
             f"<td>{esc(data.get('train_seed'))}</td>"
             f"<td>{esc(data.get('steps'))}</td>"
-            f"<td>{data.get('final_loss', float('nan')):.5f}</td>"
-            f"<td>{data.get('last_epoch_mean_loss', float('nan')):.5f}</td>"
-            f"<td>{data.get('total_seconds', 0):.0f}</td>"
+            f"<td>{num(data.get('final_loss'), '.5f')}</td>"
+            f"<td>{num(data.get('last_epoch_mean_loss'), '.5f')}</td>"
+            f"<td>{num(data.get('total_seconds'), '.0f')}</td>"
             f"<td>{peak_cell}</td>"
             f"<td>{len(data.get('loss_curve') or [])}</td>"
             f"<td>{esc(data.get('snapshot_epochs') or '—')}</td></tr>"
@@ -156,7 +171,7 @@ def reference_section() -> list[str]:
     if judge.exists():
         data = read_json(judge)
         out.append(
-            f"<p>judge 測試準確率 <strong>{data.get('test_accuracy', float('nan')):.4f}</strong>"
+            f"<p>judge 測試準確率 <strong>{num(data.get('test_accuracy'))}</strong>"
             f"（門檻 {data.get('min_test_accuracy', 0.99)}）。"
             "TSTR 的每一格都用同一份配方另訓一個分類器，所以這個數字是所有分類指標的上界參考。</p>"
         )
@@ -164,7 +179,7 @@ def reference_section() -> list[str]:
         data = read_json(params)
         out.append(
             f"<p>基準 U-Net {data.get('params', 0):,} 參數、"
-            f"每次前向 {data.get('gflops_forward', float('nan')):.3f} GFLOPs。</p>"
+            f"每次前向 {num(data.get('gflops_forward'), '.3f')} GFLOPs。</p>"
         )
     out.append(
         '<p class="empty">真實天花板與 metric sanity（含 <code>fd_floor</code>）屬 Phase 2。</p>'
