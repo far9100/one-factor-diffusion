@@ -1,0 +1,29 @@
+[project]
+name = "genlab"
+version = "0.1.0"
+description = "MNIST 上的生成模型實作：DDPM 基準與四個單一變因軸向（DDIM／Flow Matching／LDM／DiT）及共用評估流程"
+requires-python = ">=3.12"
+dependencies = ["torch>=2.7", "torchvision>=0.22", "numpy", "tqdm", "matplotlib>=3.9"]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128" }]
+torchvision = [{ index = "pytorch-cu128" }]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/genlab"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["smoke: 端到端冒煙測試，比單元測試慢"]

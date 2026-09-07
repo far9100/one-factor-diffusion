@@ -1,0 +1,4 @@
+# 全部以 LF 儲存。shell 腳本強制簽出為 LF，否則 Windows 的 CRLF 會讓 bash 報 "\r: command not found"。
+* text=auto eol=lf
+*.sh text eol=lf
+*.pt binary

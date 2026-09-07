@@ -1,0 +1,12 @@
+# 產生的權重、資料與影像一律不入版控（plan.md §3.3）。
+checkpoints/
+data/
+samples/
+generated/
+*.pt
+
+# 環境
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
