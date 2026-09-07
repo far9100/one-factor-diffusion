@@ -1,0 +1,56 @@
+# 測試共用的 fixture。核心目的：單元測試永遠不下載資料。
+"""合成的 MNIST 樣資料。
+
+為什麼不用真的 MNIST：單元測試要能在沒有網路、沒有 `data/` 的全新 clone 上跑完
+（`data/` 被 gitignore，而 §5 Phase 7 的驗收就是「全新 clone 通過 pytest」）。
+下載一旦進了測試路徑，測試就會因為鏡像站故障而變紅，跟程式對錯無關。
+
+這份 fixture 只保證形狀、數值範圍、類別平衡與決定性和真資料一致——
+這些正是被測程式碼會依賴的性質。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import pytest
+
+
+@dataclass(frozen=True)
+class FakeMNIST:
+    """形狀與 §4.1 相同的合成資料集：影像 (N, 1, 28, 28) 落在 [-1, 1]，標籤 int64。"""
+
+    images: "object"  # torch.Tensor，這裡不在模組層 import torch
+    labels: "object"
+
+    def __len__(self) -> int:
+        return int(self.images.shape[0])
+
+
+def _make_split(n_per_class: int, seed: int) -> FakeMNIST:
+    import torch
+
+    generator = torch.Generator().manual_seed(seed)
+    num_classes = 10
+    labels = torch.arange(num_classes, dtype=torch.int64).repeat_interleave(n_per_class)
+
+    # 讓每個類別有各自的樣貌，否則以類別為條件的測試（TSTR、TRTS、逐類 PRDC）
+    # 就算實作把標籤接錯也分不出來。這裡用「每類一個固定的隨機模板加上雜訊」，
+    # 是能造出可分辨類別的最簡構造。
+    templates = torch.randn(num_classes, 1, 28, 28, generator=generator)
+    noise = torch.randn(labels.shape[0], 1, 28, 28, generator=generator)
+    images = templates[labels] + 0.3 * noise
+    images = images.clamp(-1.0, 1.0)
+    return FakeMNIST(images=images, labels=labels)
+
+
+@pytest.fixture(scope="session")
+def fake_train() -> FakeMNIST:
+    """合成的訓練 split：每類 32 張，共 320 張。"""
+    return _make_split(n_per_class=32, seed=0)
+
+
+@pytest.fixture(scope="session")
+def fake_test() -> FakeMNIST:
+    """合成的測試 split：每類 16 張，共 160 張。與訓練 split 用不同種子。"""
+    return _make_split(n_per_class=16, seed=1)
