@@ -10,3 +10,6 @@ generated/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# 訓練的逐步損失日誌是診斷用的，不是結果（§3.3 只追蹤 results 下的 json 與 tables）。
+results/train/*.csv
