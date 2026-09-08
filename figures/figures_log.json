@@ -327,7 +327,25 @@
         "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
         "requires": "checkpoints/ddpm_unet_pixel_s0.pt"
       }
+    ],
+    "V8": [
+      {
+        "figure_id": "V8",
+        "file": "ae_reconstruction.png",
+        "inputs": [
+          "checkpoints\\ae_s0.pt",
+          "data/MNIST"
+        ],
+        "sampler": "none",
+        "caption": "V8 自編碼器的重建（每類一張真實測試影像）。欄位依序是原圖、重建、絕對誤差（共用色階）、以及四個潛碼通道（7×7，最近鄰放大，逐通道 min–max）。重建走的是**後驗取樣**而不是均值，與取樣時解碼器實際會拿到的東西一致。這張圖回答閘門的數字回答不了的問題：閘門說重建後的 TSTR 只低 0.03 pp，但那是總量，看不出丟掉的是什麼。誤差集中在筆畫邊緣代表只丟了高頻細節，而誤差若出現在筆畫中央或背景，那是結構性的損失——分類器對輕微模糊很寬容，未必抓得到。四個通道逐通道正規化，是因為它們的尺度不同；共用色階會讓對比弱的那幾個整片變灰。",
+        "seed_key": "figure|V8",
+        "seed": 2222620918,
+        "seconds": 1.3123890000133542,
+        "profile": "default",
+        "git_commit": "ffe07ad300742d36f8d8cca71a02f6ae730f39af",
+        "requires": "checkpoints/ae_s0.pt"
+      }
     ]
   },
-  "generated_at": "2026-09-08T09:53:50"
+  "generated_at": "2026-09-08T14:07:04"
 }

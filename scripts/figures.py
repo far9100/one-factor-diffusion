@@ -28,12 +28,15 @@ matplotlib.use("Agg")  # 無視窗環境；必須在 pyplot 之前設定
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from genlab.config import Profile, get_profile
 from genlab.data import from_uint8, load_split, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample
+from genlab.diffusion.latent import load_latent_wrapper
 from genlab.diffusion.schedule import NoiseSchedule
+from genlab.nn.autoencoder import Autoencoder
 from genlab.nn.unet import UNet
 from genlab.training import CHECKPOINT_DIR, load_ema_model
 from genlab.generate import generated_paths, load_generated
@@ -610,6 +613,77 @@ def make_v12(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     return records
 
 
+def make_v8(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
+    """V8：自編碼器的重建與潛碼通道。
+
+    這張圖回答重建閘門的數字回答不了的問題。閘門說「重建後的 TSTR 只低 0.03 pp」，
+    但那是一個總量——它不會告訴你**丟掉的是什麼**。誤差圖會：如果誤差集中在筆畫邊緣，
+    那是高頻細節的損失，對類別沒有影響；如果誤差在筆畫中央或整片背景，
+    那就是結構性的問題，而 TSTR 未必抓得到（分類器對輕微模糊很寬容）。
+
+    四個潛碼通道逐通道做 min–max 正規化再放大：它們的尺度各不相同，
+    共用一個色階的話對比最弱的那幾個會整片變灰，看不出它們在編碼什麼。
+    """
+    name = "smoke_ae_s0" if smoke else "ae_s0"
+    path_ae = CHECKPOINT_DIR / f"{name}.pt"
+    if not path_ae.exists():
+        return []
+
+    wrapper = load_latent_wrapper(path_ae, profile.ae, device)
+    test = load_split("test", device=device)
+
+    # 每個類別取第一張，順序固定所以圖可重現。
+    picks = [int((test.labels == c).nonzero(as_tuple=True)[0][0]) for c in range(10)]
+    originals = test.images[picks]
+
+    with torch.no_grad():
+        mu, logvar = wrapper.autoencoder.encode(originals)
+        latents = Autoencoder.reparameterise(
+            mu, logvar, torch.Generator(device=device).manual_seed(derive_seed("figure|V8"))
+        )
+        reconstruction = wrapper.autoencoder.decode(latents)
+
+    error = (reconstruction - originals).abs()
+    # 誤差用共用色階（§4.10 的 V8）：逐張正規化會讓「哪一類重建得比較差」消失。
+    error_scaled = (error / error.max().clamp_min(1e-8)) * 2.0 - 1.0
+
+    # 潛碼通道：7×7 用最近鄰放大到 28×28，逐通道 min–max。
+    channels = []
+    for c in range(latents.shape[1]):
+        plane = latents[:, c : c + 1]
+        lo = plane.amin(dim=(1, 2, 3), keepdim=True)
+        hi = plane.amax(dim=(1, 2, 3), keepdim=True)
+        normalised = (plane - lo) / (hi - lo).clamp_min(1e-8) * 2.0 - 1.0
+        channels.append(F.interpolate(normalised, size=(28, 28), mode="nearest"))
+
+    columns = [quantised(originals), quantised(reconstruction), error_scaled, *channels]
+    stacked = torch.stack([c.cpu() for c in columns], dim=1).reshape(-1, 1, 28, 28)
+
+    path = FIGURES_DIR / "ae_reconstruction.png"
+    labelled_grid(
+        stacked, path, rows=10, cols=len(columns),
+        col_labels=["original", "recon", "|error|", "z0", "z1", "z2", "z3"],
+        row_labels=[str(c) for c in range(10)],
+        col_title="autoencoder reconstruction and latent channels (7x7, nearest upscale)",
+        row_title="class",
+    )
+    return [{
+        "figure_id": "V8",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "inputs": [str(path_ae), "data/MNIST"],
+        "sampler": "none",
+        "caption": (
+            "V8 自編碼器的重建（每類一張真實測試影像）。欄位依序是原圖、重建、絕對誤差（共用色階）、"
+            "以及四個潛碼通道（7×7，最近鄰放大，逐通道 min–max）。"
+            "重建走的是**後驗取樣**而不是均值，與取樣時解碼器實際會拿到的東西一致。"
+            "這張圖回答閘門的數字回答不了的問題：閘門說重建後的 TSTR 只低 0.03 pp，"
+            "但那是總量，看不出丟掉的是什麼。誤差集中在筆畫邊緣代表只丟了高頻細節，"
+            "而誤差若出現在筆畫中央或背景，那是結構性的損失——分類器對輕微模糊很寬容，未必抓得到。"
+            "四個通道逐通道正規化，是因為它們的尺度不同；共用色階會讓對比弱的那幾個整片變灰。"
+        ),
+    }]
+
+
 # figure id → (產生函式, 需要的輸入的說明)
 REGISTRY = {
     "V4": (make_v4, "checkpoints/ddpm_unet_pixel_s0.pt"),
@@ -620,6 +694,7 @@ REGISTRY = {
     "V3": (make_v3, "generated/ 與真實測試集"),
     "V11": (make_v11, "results/cells/ 的 trts.errors"),
     "V5": (make_v5, "checkpoints/ddpm_unet_pixel_s0.pt"),
+    "V8": (make_v8, "checkpoints/ae_s0.pt"),
     "V12": (make_v12, "results/cells/ 的 memorization.nearest"),
 }
 
