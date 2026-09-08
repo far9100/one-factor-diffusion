@@ -23,8 +23,8 @@ th:first-child, td:first-child { text-align: left; }
 th { background: #f4f4f2; }
 </style></head><body>
 <h1>genlab：MNIST 上的生成模型實作</h1>
-<p class="meta">commit <code>8c053c848f6c9b0fdf9e59263a77a0ef309e094d</code>．產生於 2026-09-07T15:31:19+00:00．本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>
-<p>這是本地檢視頁（figures.md §2.3）：只用相對路徑、不連任何外部資源。圖上的中文說明都在這裡，PNG 內只有 ASCII 標籤——matplotlib 的預設字型沒有中文字符，燒進圖裡會讓它在別台機器上變成空框。</p>
+<p class="meta">commit <code>8b2a4bdf5ffeeb33ce550bc5413f619879147973</code>．產生於 2026-09-08T00:21:38+00:00．本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>
+<p>這是本地檢視頁（plan.md §4.10 的檢視頁）：只用相對路徑、不連任何外部資源。圖上的中文說明都在這裡，PNG 內只有 ASCII 標籤——matplotlib 的預設字型沒有中文字符，燒進圖裡會讓它在別台機器上變成空框。</p>
 <p><strong>目前進度：</strong>Phase 1F。基準 DDPM 已訓練，V4／V6／V10 已產生；表格、F 系列圖與格位瀏覽器要等 Phase 2 的評估流程。</p>
 <h2>訓練</h2>
 <table><tr><th>模型</th><th>種子</th><th>步數</th><th>最終損失</th><th>最後一個 epoch 均值</th><th>秒數</th><th>峰值顯存 (GiB)</th><th>損失曲線點數</th><th>快照 epoch</th></tr>
@@ -44,7 +44,7 @@ th { background: #f4f4f2; }
 <h3>軸向 D：DiT 骨幹</h3>
 <p class="empty">尚未產生。</p>
 <h2>格位</h2>
-<p class="empty">尚無格位結果。評估流程屬 Phase 2，屆時這裡會列出 §6 的 108 格，含有效性與各自的 V2 縮圖連結。</p>
+<p>共 3 格，其中有效 3 格。</p>
 <h2>參考數值</h2>
 <p>judge 測試準確率 <strong>0.9948</strong>（門檻 0.99）。TSTR 的每一格都用同一份配方另訓一個分類器，所以這個數字是所有分類指標的上界參考。</p>
 <p>基準 U-Net 12,517,761 參數、每次前向 2.824 GFLOPs。</p>

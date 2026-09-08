@@ -16,18 +16,21 @@ plan.md §5 在 Phase 2 之後隨著 cell JSON 出現而長出來。
 from __future__ import annotations
 
 import argparse
+import csv
 import html
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from genlab.config import get_profile
 from genlab.utils import git_commit, read_json, setup_runtime, utc_timestamp
 
 RESULTS_DIR = Path("results")
 CELLS_DIR = RESULTS_DIR / "cells"
 TRAIN_DIR = RESULTS_DIR / "train"
 REFERENCE_DIR = RESULTS_DIR / "reference"
+TABLES_DIR = RESULTS_DIR / "tables"
 FIGURES_DIR = Path("figures")
 INDEX_PATH = FIGURES_DIR / "index.html"
 
@@ -80,6 +83,205 @@ def num(value: object, spec: str = ".4f") -> str:
         return format(float(value), spec)
     except (TypeError, ValueError):
         return "—"
+
+
+# --------------------------------------------------------------------------------------
+# 表格（plan.md §2.3 第 4 條：表格永遠由這支腳本產生，不手動編輯）
+# --------------------------------------------------------------------------------------
+
+# `all_cells.csv` 的欄位。(標題, 取值路徑) —— 路徑用點分隔，None 會印成空字串。
+CELL_COLUMNS = [
+    ("cell_id", "cell_id"),
+    ("model", "model"),
+    ("axis", "axis"),
+    ("sampler", "sampler"),
+    ("steps", "steps"),
+    ("w", "w"),
+    ("train_seed", "train_seed"),
+    ("valid", "valid"),
+    ("tstr", "tstr.accuracy"),
+    ("tstr_train", "tstr.train_accuracy"),
+    ("trts", "trts.accuracy"),
+    ("fd", "features.fd"),
+    ("precision", "features.prdc.precision"),
+    ("recall", "features.prdc.recall"),
+    ("density", "features.prdc.density"),
+    ("coverage", "features.prdc.coverage"),
+    ("mem_rate", "memorization.mem_rate"),
+    ("min_dist", "memorization.min_dist"),
+    ("median_dist", "memorization.median_dist"),
+    ("tau", "memorization.tau"),
+    ("clip_fraction", "generation.clip_fraction"),
+    ("max_abs", "generation.max_abs"),
+    ("nonfinite_count", "generation.nonfinite_count"),
+    ("peak_vram_bytes", "generation.peak_vram_bytes"),
+    ("params", "efficiency.params"),
+    ("gflops_forward", "efficiency.gflops_forward"),
+    ("nfe", "efficiency.nfe"),
+    ("train_seconds", "efficiency.train_seconds"),
+    ("gen_seconds", "efficiency.gen_seconds"),
+    ("gen_seconds_per_image", "efficiency.gen_seconds_per_image"),
+]
+
+# 主表比較的五個設定（§4.7 結尾、§4.10 的 F1）。順序固定，這樣表格逐次可比。
+MAIN_CONFIGURATIONS = [
+    ("baseline", "ddpm_unet_pixel", "ancestral", 1000),
+    ("A: ddim50", "ddpm_unet_pixel", "ddim", 50),
+    ("B: euler50", "fm_unet_pixel", "euler", 50),
+    ("C: latent", "ddpm_unet_latent", "ancestral", 1000),
+    ("D: DiT", "ddpm_dit_pixel", "ancestral", 1000),
+]
+
+
+def dig(data: dict, path: str):
+    """依點分隔的路徑取值；中途缺鍵就回 None。"""
+    node = data
+    for part in path.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
+def load_cells() -> list[dict]:
+    """讀回所有 cell JSON，依 cell_id 排序。"""
+    if not CELLS_DIR.exists():
+        return []
+    return [read_json(p) for p in sorted(CELLS_DIR.glob("*.json"))]
+
+
+def write_all_cells_csv(cells: list[dict]) -> Path:
+    """每個格位一列，**含無效的格位**。
+
+    這份是完整紀錄，所以 `valid = false` 的也留著並用該欄標示；主表與圖才排除它們。
+    兩者的分工是刻意的：排除掉的東西必須仍然查得到，否則「為什麼少了一格」
+    就沒有地方可以回答。
+    """
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    path = TABLES_DIR / "all_cells.csv"
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow([title for title, _ in CELL_COLUMNS])
+        for cell in cells:
+            writer.writerow(["" if (v := dig(cell, p)) is None else v for _, p in CELL_COLUMNS])
+    return path
+
+
+def mean_std(values: list[float]) -> tuple[float | None, float | None]:
+    """回傳 (平均, 樣本標準差)。只有一個值時標準差是 None 而不是 0。
+
+    0 會被讀成「三個種子完全一致」，而實際上是「只有一個種子」。§4.7 要求主表
+    以 mean ± std 呈現三個種子，在種子還沒跑齊的階段就必須看得出差別。
+    """
+    if not values:
+        return None, None
+    mean = sum(values) / len(values)
+    if len(values) < 2:
+        return mean, None
+    variance = sum((v - mean) ** 2 for v in values) / (len(values) - 1)
+    return mean, variance**0.5
+
+
+def format_pm(mean: float | None, std: float | None, spec: str = ".4f") -> str:
+    if mean is None:
+        return "—"
+    if std is None:
+        return format(mean, spec)
+    return f"{format(mean, spec)} ± {format(std, spec)}"
+
+
+def write_main_table(cells: list[dict], w_main: float) -> Path:
+    """五個主設定在 `w_main` 上的比較，數字是三個種子的 mean ± std（§4.7）。
+
+    只納入 `valid` 的格位。參考列（真實天花板、judge、real-vs-real）附在最後——
+    沒有它們，TSTR 的絕對數字沒有刻度。
+    """
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    columns = [
+        ("TSTR", "tstr.accuracy", ".4f"),
+        ("TRTS", "trts.accuracy", ".4f"),
+        ("FD", "features.fd", ".2f"),
+        ("density", "features.prdc.density", ".3f"),
+        ("coverage", "features.prdc.coverage", ".3f"),
+        ("mem_rate", "memorization.mem_rate", ".4f"),
+    ]
+    single = [
+        ("參數", "efficiency.params", "{:,}"),
+        ("GFLOPs/張", None, "{:.1f}"),
+        ("NFE", "efficiency.nfe", "{}"),
+        ("訓練秒數", "efficiency.train_seconds", "{:.0f}"),
+        ("生成秒數", "efficiency.gen_seconds", "{:.0f}"),
+    ]
+
+    lines = [
+        f"# 主表（w = {w_main:g}）",
+        "",
+        "數字為三個訓練種子的 mean ± std；只有一個種子時不顯示 ±。",
+        "",
+        "指標的注意事項（plan.md §4.7 第 3 項）：FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的",
+        "256 維特徵空間裡，只在本專案內部可比，**不能**與論文的 Inception-FID 或 DINO 數字比較。",
+        "`mem_rate` 稱為 train-set proximity rate：CFG 的 w 越大，樣本越靠近訓練集的密集區，",
+        "所以它會隨 w 上升，原因與抄襲無關（§4.7 第 4 項）。",
+        "",
+        "| 設定 | " + " | ".join(t for t, _, _ in columns) + " | " + " | ".join(t for t, _, _ in single) + " |",
+        "|---" * (1 + len(columns) + len(single)) + "|",
+    ]
+
+    for label, model, sampler, steps in MAIN_CONFIGURATIONS:
+        group = [
+            c for c in cells
+            if c.get("valid", True)
+            and c["model"] == model and c["sampler"] == sampler and c["steps"] == steps
+            and c["w"] == w_main
+        ]
+        if not group:
+            lines.append(f"| {label} | " + " | ".join(["—"] * (len(columns) + len(single))) + " |")
+            continue
+        row = [f"{label} (n={len(group)})"]
+        for _, path, spec in columns:
+            row.append(format_pm(*mean_std([dig(c, path) for c in group if dig(c, path) is not None]), spec))
+        first = group[0]
+        for title, path, fmt in single:
+            if title == "GFLOPs/張":
+                gflops = dig(first, "efficiency.gflops_forward")
+                nfe = dig(first, "efficiency.nfe")
+                row.append(fmt.format(gflops * nfe) if gflops and nfe else "—")
+            else:
+                value = dig(first, path)
+                row.append(fmt.format(value) if value is not None else "—")
+        lines.append("| " + " | ".join(row) + " |")
+
+    lines += ["", "## 參考列", ""]
+    ceiling_path = REFERENCE_DIR / "real_ceiling.json"
+    if ceiling_path.exists():
+        ref = read_json(ceiling_path)
+        lines.append(
+            f"- 真實天花板（同一套 TSTR 配方跑在真實訓練子集上，索引 0/1/2）："
+            f"**{format_pm(ref.get('accuracy_mean'), ref.get('accuracy_std'))}**"
+        )
+        lines.append(f"- judge 在真實測試集上：**{num(ref.get('judge_test_accuracy'))}**")
+        rvr = ref.get("real_vs_real") or {}
+        if rvr:
+            lines.append(
+                f"- real-vs-real（{rvr.get('n_per_side')} 對真實測試集）：FD **{num(rvr.get('fd'), '.2f')}**、"
+                f"density {num(dig(rvr, 'prdc.density'), '.3f')}、coverage {num(dig(rvr, 'prdc.coverage'), '.3f')}"
+                f" —— 這是與格位同規模的有限樣本地板"
+            )
+    else:
+        lines.append("- 尚未產生（`reference.py --ceiling`）。")
+
+    sanity_path = REFERENCE_DIR / "metric_sanity.json"
+    if sanity_path.exists():
+        s = read_json(sanity_path)
+        lines.append(
+            f"- metric sanity：測試集兩半的 FD {num(s.get('fd_real_vs_real_halves'), '.2f')}、"
+            f"雜訊對真實 {num(s.get('fd_noise_vs_real'), '.1f')}、"
+            f"τ_mem {num(s.get('tau'), '.4f')}、null rate {num(s.get('null_rate'), '.4f')}"
+        )
+
+    path = TABLES_DIR / "main_table.md"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
 
 
 def load_figure_log() -> dict:
@@ -221,6 +423,14 @@ def main() -> int:
     print("=== 設定 ===")
     print(f"argv    : {' '.join(sys.argv)}")
     print(f"results : {RESULTS_DIR.resolve()}")
+
+    cells = load_cells()
+    valid_count = sum(1 for c in cells if c.get("valid", True))
+    print(f"cells   : {len(cells)} 格（有效 {valid_count}）")
+    csv_path = write_all_cells_csv(cells)
+    table_path = write_main_table(cells, get_profile(args.smoke).evaluation.w_main)
+    print(f"已寫入 {csv_path}")
+    print(f"已寫入 {table_path}")
 
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     # figures/ 底下是衍生檔，允許覆寫（plan.md §4.10 規則 7）。
