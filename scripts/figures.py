@@ -30,7 +30,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from genlab.config import Profile, get_profile
+from genlab.config import Profile, get_profile, replace
 from genlab.data import from_uint8, load_split, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample
@@ -161,13 +161,42 @@ def figure_noise(
     return torch.randn(shape, generator=generator, device=device)
 
 
-def load_baseline(profile: Profile, device: torch.device, smoke: bool) -> tuple[UNet, NoiseSchedule]:
-    name = "smoke_ddpm_unet_pixel" if smoke else "ddpm_unet_pixel"
-    path = CHECKPOINT_DIR / f"{name}_s0.pt"
+def load_trained(
+    model_name: str, profile: Profile, device: torch.device, smoke: bool
+) -> tuple[UNet, NoiseSchedule, object]:
+    """載入某個模型的 EMA 權重，回傳 (模型, 排程, 潛空間包裝或 None)。
+
+    回傳三元組而不是兩元組，是因為 V4 與 V6 是「每個模型一張」（§4.10），
+    而軸向 C 的取樣器輸出是潛碼——畫圖前必須先解碼。包裝跟著模型一起交出來，
+    呼叫端就不必自己判斷「這個模型要不要解碼」。
+
+    找不到 checkpoint 時回 `None`（由呼叫端處理），而不是丟例外：
+    圖錄是隨階段長出來的，尚未訓練的模型跳過就好，不該讓整批圖產不出來。
+    """
+    prefix = "smoke_" if smoke else ""
+    path = CHECKPOINT_DIR / f"{prefix}{model_name}_s0.pt"
     if not path.exists():
-        raise FileNotFoundError(f"缺少 {path}；V4／V6／V10 需要基準模型的 checkpoint")
-    model = load_ema_model(UNet(profile.unet), path, device)
-    return model, NoiseSchedule(profile.schedule, device=device)
+        return None, None, None
+
+    schedule = NoiseSchedule(profile.schedule, device=device)
+    if model_name == "ddpm_unet_latent":
+        ae_path = CHECKPOINT_DIR / f"{prefix}ae_s0.pt"
+        if not ae_path.exists():
+            return None, None, None
+        wrapper = load_latent_wrapper(ae_path, profile.ae, device)
+        z_ch = profile.ae.z_channels
+        config = replace(profile.unet, in_channels=z_ch, out_channels=z_ch)
+        return load_ema_model(UNet(config), path, device), schedule, wrapper
+
+    return load_ema_model(UNet(profile.unet), path, device), schedule, None
+
+
+def load_baseline(profile: Profile, device: torch.device, smoke: bool) -> tuple[UNet, NoiseSchedule]:
+    """基準模型（V5 與 V10 只畫基準，所以留這個薄包裝）。"""
+    model, schedule, _ = load_trained("ddpm_unet_pixel", profile, device, smoke)
+    if model is None:
+        raise FileNotFoundError("缺少基準模型的 checkpoint；V5／V10 需要它")
+    return model, schedule
 
 
 def throwaway_generator(device: torch.device) -> torch.Generator:
@@ -183,55 +212,82 @@ def throwaway_generator(device: torch.device) -> torch.Generator:
 V4_WEIGHTS = (0.0, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0)
 
 
-def make_v4(profile: Profile, device: torch.device, smoke: bool) -> dict:
-    """V4：guidance 的視覺掃描。十列各一個固定 x_T，七欄是不同的 w。"""
-    model, schedule = load_baseline(profile, device, smoke)
+def make_v4(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
+    """V4：guidance 的視覺掃描，每個模型一張。十列各一個固定 x_T，七欄是不同的 w。"""
+    records = []
+    for model_name in PROTOCOL_CELLS:
+        model, schedule, wrapper = load_trained(model_name, profile, device, smoke)
+        if model is None:
+            continue
+        records.append(_guidance_sweep(model_name, model, schedule, wrapper, profile, device))
+    return records
+
+
+def _guidance_sweep(model_name, model, schedule, wrapper, profile: Profile, device) -> dict:
     steps = profile.figures.vis_steps
-    shape = (10, profile.unet.in_channels, 28, 28)
+    # 潛空間的取樣在 (4, 7, 7) 上進行；同一個圖用種子在兩個空間會抽出不同形狀的噪音，
+    # caption 依 §4.10 規則 3 要說明這件事。
+    sample_shape = wrapper.latent_shape if wrapper else (profile.unet.in_channels, 28, 28)
+    shape = (10, *sample_shape)
 
     noise = figure_noise("V4", shape, device)
     labels = torch.arange(10, device=device)
 
     columns = []
     for w in V4_WEIGHTS:
-        columns.append(
-            quantised(
-                ddim_sample(
-                    model, schedule, shape, labels, steps=steps, w=w,
-                    generator=throwaway_generator(device), device=device, x_init=noise,
-                )
-            ).cpu()
+        out = ddim_sample(
+            model, schedule, shape, labels, steps=steps, w=w,
+            generator=throwaway_generator(device), device=device, x_init=noise,
         )
+        if wrapper is not None:
+            out = wrapper.decode(out)
+        columns.append(quantised(out).cpu())
     # 列 = 類別、欄 = w，所以要沿著列把七個結果交錯起來。
-    stacked = torch.stack(columns, dim=1).reshape(-1, *shape[1:])
+    stacked = torch.stack(columns, dim=1).reshape(-1, 1, 28, 28)
 
-    path = FIGURES_DIR / "guidance_visual_ddpm_unet_pixel.png"
+    path = FIGURES_DIR / f"guidance_visual_{model_name}.png"
     labelled_grid(
         stacked, path, rows=10, cols=len(V4_WEIGHTS),
         col_labels=[f"w={w:g}" for w in V4_WEIGHTS],
         row_labels=[str(c) for c in range(10)],
-        col_title=f"guidance weight (DDIM-{steps})", row_title="class",
+        col_title=f"guidance weight (DDIM-{steps}, {model_name})", row_title="class",
+    )
+    latent_note = (
+        "潛空間模型的噪音形狀與像素模型不同（(4, 7, 7) 對 (1, 28, 28)），"
+        "所以它用的是同一個種子抽出的**另一個**張量（§4.10 規則 3）。"
+        if wrapper is not None else ""
     )
     return {
+        "figure_id": "V4",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
-        "inputs": [str(CHECKPOINT_DIR / "ddpm_unet_pixel_s0.pt")],
+        "inputs": [str(CHECKPOINT_DIR / f"{model_name}_s0.pt")],
         "sampler": f"ddim{steps}",
         "caption": (
-            f"V4 guidance 視覺掃描（基準 DDPM，種子 0，DDIM-{steps}）。"
+            f"V4 guidance 視覺掃描（{model_name}，種子 0，DDIM-{steps}）。"
             "每一列是同一個 x_T，只有 guidance 權重不同，所以看到的差異全部來自 w。"
             "w = 0 是無條件分支——那一欄畫出什麼都不奇怪，因為它根本沒有收到類別；"
             "w = 1 是純條件生成（本專案的慣例：w = 1 表示不加 guidance）。"
             "w 往上，筆畫變粗、字形往該類別的典型樣貌靠攏，多樣性同時下降，"
-            "這個取捨就是 §6 要掃 w 的原因。"
+            "這個取捨就是 §6 要掃 w 的原因。" + latent_note
         ),
     }
 
 
-def make_v6(profile: Profile, device: torch.device, smoke: bool) -> dict:
-    """V6：去噪軌跡。祖先取樣走完 T 步，沿路取 11 個快照。"""
-    model, schedule = load_baseline(profile, device, smoke)
+def make_v6(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
+    """V6：去噪軌跡，每個模型一張。祖先取樣走完 T 步，沿路取 11 個快照。"""
+    records = []
+    for model_name in PROTOCOL_CELLS:
+        model, schedule, wrapper = load_trained(model_name, profile, device, smoke)
+        if model is None:
+            continue
+        records.append(_trajectory(model_name, model, schedule, wrapper, profile, device))
+    return records
+
+
+def _trajectory(model_name, model, schedule, wrapper, profile: Profile, device) -> dict:
     total = schedule.num_timesteps
-    shape = (10, profile.unet.in_channels, 28, 28)
+    sample_shape = wrapper.latent_shape if wrapper else (profile.unet.in_channels, 28, 28)
+    shape = (10, *sample_shape)
 
     noise = figure_noise("V6", shape, device)
     labels = torch.arange(10, device=device)
@@ -251,10 +307,13 @@ def make_v6(profile: Profile, device: torch.device, smoke: bool) -> dict:
         generator=throwaway_generator(device), device=device, x_init=noise, on_step=on_step,
     )
 
-    columns = [quantised(captured[t]).cpu() for t in wanted]
-    stacked = torch.stack(columns, dim=1).reshape(-1, *shape[1:])
+    # 潛空間的每一個快照都要先解碼才看得懂——§4.10 的 V6 明寫「每個快照解碼」。
+    columns = [
+        quantised(wrapper.decode(captured[t]) if wrapper else captured[t]).cpu() for t in wanted
+    ]
+    stacked = torch.stack(columns, dim=1).reshape(-1, 1, 28, 28)
 
-    path = FIGURES_DIR / "trajectory_ddpm_unet_pixel.png"
+    path = FIGURES_DIR / f"trajectory_{model_name}.png"
     labelled_grid(
         stacked, path, rows=10, cols=len(wanted),
         col_labels=[f"t={t}" for t in wanted],
@@ -262,12 +321,14 @@ def make_v6(profile: Profile, device: torch.device, smoke: bool) -> dict:
         col_title=f"denoising step (ancestral-{total})",
         row_title="class",
     )
+    space = "潛空間（每個快照都已解碼）" if wrapper else "像素空間"
     return {
+        "figure_id": "V6",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
-        "inputs": [str(CHECKPOINT_DIR / "ddpm_unet_pixel_s0.pt")],
+        "inputs": [str(CHECKPOINT_DIR / f"{model_name}_s0.pt")],
         "sampler": f"ancestral{total}",
         "caption": (
-            f"V6 去噪軌跡（基準 DDPM，種子 0，ancestral-{total}，w = {profile.figures.vis_w:g}）。"
+            f"V6 去噪軌跡（{model_name}，{space}，種子 0，ancestral-{total}，w = {profile.figures.vis_w:g}）。"
             "每一列是同一次取樣的同一張影像，欄位是沿著反向過程取的快照，由純雜訊走到 x_0。"
             "這張圖是關於取樣器本身，所以用的是協定取樣器而不是視覺化用的 DDIM（規則 3）。"
             "數字的輪廓在後半段才浮現，前半段看起來仍是雜訊——這正是 §4.6 不對 x̂_0 做 clip 的地方："
