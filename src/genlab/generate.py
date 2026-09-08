@@ -66,6 +66,7 @@ def generate_set(
     w: float,
     device: torch.device | str,
     to_pixels: Callable[[Tensor], Tensor] | None = None,
+    on_batch: Callable[[int, int, float], None] | None = None,
 ) -> tuple[Tensor, Tensor, dict]:
     """產生一整個生成集合，回傳 (uint8 影像, 標籤, generation 區塊)。
 
@@ -75,6 +76,10 @@ def generate_set(
     generation 區塊（plan.md §4.8）記下量化前的截斷統計與峰值顯存。統計必須在
     **clamp 前的像素張量**上取——也就是 `to_pixels`（軸向 C 是 unscale 加 decode）之後、
     `to_uint8` 之前。取在潛碼上會量到與影像無關的東西，取在 uint8 之後則已經量不到了。
+
+    `on_batch(done, total, seconds)` 是可選的進度回呼。這一層不自己印東西——
+    測試與冒煙都會呼叫它，噪音會蓋掉真正的失敗訊息；由呼叫端決定要不要印。
+    軸向 D 的 ancestral-1000 要跑一個多小時，沒有它就完全看不出進度。
     """
     import time
 
@@ -104,6 +109,8 @@ def generate_set(
         pixels = samples if to_pixels is None else to_pixels(samples)
         stats.update(pixels)
         chunks.append(to_uint8(pixels).cpu())
+        if on_batch is not None:
+            on_batch(start + chunk_labels.shape[0], int(labels.shape[0]), seconds)
 
     generation = {
         "generation_seconds": seconds,

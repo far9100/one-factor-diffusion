@@ -10,7 +10,8 @@ Caption 一律是繁體中文，寫進 `figures_log.json` 與 `index.html`，**�
 （規則 2）：matplotlib 的預設字型沒有中文字符，而這台機器上僅有的中文字型是
 Windows 系統字型，燒進去會讓圖在別台機器上變成豆腐框。PNG 裡只留數字與 ASCII 標籤。
 
-Phase 1F 只有基準模型的 V4、V6、V10；其餘依 plan.md §5 隨各軸向接上。
+每個產生器只畫得出它的輸入已經存在的圖：缺 checkpoint 就跳過該模型，
+缺格位就跳過該格，所以同一支腳本在任何一個階段都跑得完。
 """
 
 from __future__ import annotations

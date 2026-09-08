@@ -41,7 +41,7 @@ from genlab.generate import (
     load_generated,
     save_generated,
 )
-from genlab.matrix import MODELS, Cell, parse_cell_id
+from genlab.matrix import Cell, parse_cell_id
 from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
 from genlab.training import CHECKPOINT_DIR, load_ema_model
@@ -49,7 +49,6 @@ from genlab.utils import metadata_block, read_json, setup_runtime, utc_timestamp
 
 CELLS_DIR = Path("results/cells")
 TRAIN_RESULTS_DIR = Path("results/train")
-IMPLEMENTED_MODELS = MODELS  # 四個模型全部接上
 
 
 def build_sampler(cell: Cell, model, schedule: NoiseSchedule):
@@ -108,9 +107,18 @@ def ensure_generated(cell: Cell, model, schedule, profile, device, wrapper=None)
     if pt_path.exists():
         print(f"{pt_path} 的 git_commit 與現況不符，重新生成")
 
-    print(f"生成 {profile.evaluation.images_per_class * 10} 張……")
+    total = profile.evaluation.images_per_class * 10
+    print(f"生成 {total} 張……")
+
+    def report(done: int, count: int, seconds: float) -> None:
+        # 逐批回報：軸向 D 的 ancestral-1000 要跑一個多小時，
+        # 中途沒有輸出的話沒辦法分辨「還在跑」與「卡住了」。
+        rate = seconds / max(done, 1)
+        print(f"  {done}/{count}　{seconds:.0f} 秒　預估總計 {rate * count:.0f} 秒")
+
     images, labels, generation = generate_set(
         build_sampler(cell, model, schedule),
+        on_batch=report,
         # 潛空間的取樣器在 (4, 7, 7) 上跑，`to_pixels` 負責 unscale 加 decode；
         # clamp 與 uint8 量化仍然只在 `generate_set` 對**解碼後的像素**做一次（§4.6）。
         sample_shape=wrapper.latent_shape if wrapper else (profile.unet.in_channels, 28, 28),

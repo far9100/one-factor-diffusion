@@ -26,16 +26,21 @@ from typing import Any, Iterator
 
 
 def force_utf8_console() -> None:
-    """把 stdout / stderr 固定為 UTF-8。
+    """把 stdout / stderr 固定為 UTF-8，並改成逐行輸出。
 
     Windows 上 Python 3.12 的標準輸出跟隨系統 locale（本機是 cp950），
     而 §2.2 規定所有散文用繁體中文，於是每支腳本印出的設定會變亂碼，
     重導到檔案時還可能丟出 UnicodeEncodeError。
+
+    `line_buffering` 是另一件事：輸出不是終端機時 Python 會整塊緩衝，
+    於是一個跑一小時的生成階段在檔案裡**完全沒有輸出**——「正在跑」與「卡死了」
+    看起來一模一樣。`training.py` 早就逐行 flush 過（見 `-10`），
+    但那是一處局部的修法；設在這裡，每一支腳本一次修好。
     """
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
-            reconfigure(encoding="utf-8")
+            reconfigure(encoding="utf-8", line_buffering=True)
 
 
 def setup_numerics() -> str:

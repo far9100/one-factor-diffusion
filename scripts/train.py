@@ -41,8 +41,6 @@ from genlab.utils import (
 )
 
 
-IMPLEMENTED = MODELS  # 四個模型全部接上
-
 
 def main() -> int:
     setup_runtime()

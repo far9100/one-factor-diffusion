@@ -250,3 +250,45 @@ def test_generation_block_has_every_field_of_the_addendum() -> None:
     # CPU 上沒有顯存可量，欄位存在但是 None——不是 0，那會被誤讀成「量到了 0 位元組」。
     assert generation["peak_vram_bytes"] is None
     assert generation["generation_batch"] == 4
+def test_on_batch_reports_progress_up_to_the_total() -> None:
+    """進度回呼逐批回報，最後一次必須剛好是總數。
+
+    軸向 D 的 ancestral-1000 生成要跑一個多小時；沒有這個回呼，輸出檔在整段期間
+    是空的，「還在跑」與「卡死了」看起來一模一樣（見 `-58`）。
+    回報的數字要能直接拿來估總時間，所以它必須是**累計**的張數而不是批次序號。
+    """
+    seen: list[tuple[int, int, float]] = []
+
+    def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+        return torch.zeros(shape)
+
+    n_per_class, batch_size = 3, 7
+    images, _, _ = generate_set(
+        sampler,
+        sample_shape=(1, 28, 28),
+        n_per_class=n_per_class,
+        batch_size=batch_size,
+        gen_seed=0,
+        w=1.0,
+        device="cpu",
+        on_batch=lambda done, total, seconds: seen.append((done, total, seconds)),
+    )
+
+    total = n_per_class * 10
+    assert [done for done, _, _ in seen] == list(range(batch_size, total, batch_size)) + [total]
+    assert all(reported == total for _, reported, _ in seen)
+    # 秒數是累計的，所以不遞減。
+    assert seen == sorted(seen, key=lambda row: row[2])
+    assert images.shape[0] == total
+
+
+def test_on_batch_is_optional() -> None:
+    # 預設不回報：測試與冒煙都會呼叫 generate_set，噪音會蓋掉真正的失敗訊息。
+    def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+        return torch.zeros(shape)
+
+    images, _, _ = generate_set(
+        sampler, sample_shape=(1, 28, 28), n_per_class=1, batch_size=4,
+        gen_seed=0, w=1.0, device="cpu",
+    )
+    assert images.shape[0] == 10

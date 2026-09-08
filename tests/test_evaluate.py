@@ -78,12 +78,3 @@ def test_ancestral_refuses_a_step_count_that_is_not_T() -> None:
     with pytest.raises(ValueError, match="祖先取樣"):
         evaluate.build_sampler(cell, _Spy(), schedule)
 
-
-def test_implemented_models_matches_what_train_can_produce() -> None:
-    """`evaluate.py` 與 `train.py` 的已實作清單必須一致。
-
-    兩邊各有一份手寫清單，分開來看都是對的；不一致的後果是「訓練得出來卻評估不了」
-    或反過來，而那要等到跑到一半才會發現。
-    """
-    train = load_script("train")
-    assert set(evaluate.IMPLEMENTED_MODELS) == set(train.IMPLEMENTED)

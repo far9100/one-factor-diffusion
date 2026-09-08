@@ -90,8 +90,10 @@ class UNetConfig:
 class DiTConfig:
     """軸向 D 的 Transformer 骨幹。
 
-    起點是 d = 256、heads = 4、N = 10；Phase 5 會調整 N 直到參數量落在實測 U-Net 的
-    ±10% 內。每個 block 約 18·d² 個參數，所以 N 是最直接的調節旋鈕。
+    這裡的 N 是 §5 Phase 5 任務 2 選出來的：d、heads、p 固定，掃 N 直到參數量落在
+    實測 U-Net 的 ±10% 內。每個 block 的參數量是固定的（約 18·d²），所以 N 與參數量
+    成一條直線，是最直接的調節旋鈕。候選清單、各自的參數量與 FLOPs、以及選中的理由
+    都記在 `results/reference/dit_matching.json`，由 `model_report.py --match-unet` 產生。
     """
 
     image_size: int = 28
