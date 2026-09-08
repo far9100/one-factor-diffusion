@@ -53,7 +53,7 @@ def log_path() -> Path:
 # V 圖依軸向分組（plan.md §4.10 的檢視頁）。Phase 1F 只有基準這一組是實際存在的。
 AXIS_GROUPS = [
     ("baseline", "基準 DDPM", ["V1", "V3", "V4", "V6", "V10", "V11"]),
-    ("A", "軸向 A：DDIM 取樣器", ["V2", "V12"]),
+    ("A", "軸向 A：DDIM 取樣器", ["V2", "V5", "V12"]),
     ("B", "軸向 B：Flow Matching 目標", []),
     ("C", "軸向 C：潛空間", []),
     ("D", "軸向 D：DiT 骨幹", []),

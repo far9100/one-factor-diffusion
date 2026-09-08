@@ -39,9 +39,9 @@ aggregate = _load_script("aggregate")
 
 
 def test_registry_covers_what_phase_2_promises() -> None:
-    # plan.md §5：Phase 1F 交付 V4、V6、V10；Phase 2 再加上 V1、V2、V3、V11、V12。
-    # V5（步數視覺掃描）也屬 Phase 2，但它的 Euler 列要等 Phase 4，所以整張延後。
-    assert set(figures.REGISTRY) == {"V1", "V2", "V3", "V4", "V6", "V10", "V11", "V12"}
+    # plan.md §5：Phase 1F 交付 V4、V6、V10；Phase 2 再加上 V1、V2、V3、V5、V11、V12。
+    # V5 的 Euler 列要等 Phase 4，但 DDIM 列屬 Phase 2，所以這張圖現在就要有。
+    assert set(figures.REGISTRY) == {"V1", "V2", "V3", "V4", "V5", "V6", "V10", "V11", "V12"}
 
 
 def test_v4_columns_are_the_protocol_w_grid_plus_zero() -> None:

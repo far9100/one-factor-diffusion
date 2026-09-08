@@ -273,6 +273,59 @@ def make_v6(profile: Profile, device: torch.device, smoke: bool) -> dict:
     }
 
 
+def make_v5(profile: Profile, device: torch.device, smoke: bool) -> dict:
+    """V5：同一個 x_T 在不同步數下的 DDIM 結果，五個類別 × 四個步數。
+
+    這張圖是 F2 的視覺版，回答 F2 回答不了的問題：F2 說「TSTR 在 20 步就飽和」，
+    但飽和的是**指標**，影像本身是否也停止變化？兩者不必然一致——分類器早就分得出來，
+    不代表人眼看不出差別。
+
+    每一列共用同一個 x_T（η = 0 的 DDIM 是確定性的，所以同一個起點在不同步數下
+    走的是同一條軌跡的不同離散化）。Flow Matching 的 Euler 列依 §5 在 Phase 4 補上，
+    屆時兩者在相同步數下並排，caption 會註明共用的張量對 DDIM 是 x_T、對 Euler 是 x_0。
+    """
+    model, schedule = load_baseline(profile, device, smoke)
+    steps_grid = list(profile.evaluation.step_grid)
+    rows = 5
+    shape = (rows, profile.unet.in_channels, 28, 28)
+
+    noise = figure_noise("V5", shape, device)
+    labels = torch.arange(rows, device=device)
+
+    columns = []
+    for steps in steps_grid:
+        columns.append(
+            quantised(
+                ddim_sample(
+                    model, schedule, shape, labels, steps=steps, w=profile.figures.vis_w,
+                    generator=throwaway_generator(device), device=device, x_init=noise,
+                )
+            ).cpu()
+        )
+    stacked = torch.stack(columns, dim=1).reshape(-1, *shape[1:])
+
+    path = FIGURES_DIR / "steps_visual.png"
+    labelled_grid(
+        stacked, path, rows=rows, cols=len(steps_grid),
+        col_labels=[f"{s} steps" for s in steps_grid],
+        row_labels=[str(c) for c in range(rows)],
+        col_title=f"DDIM on the baseline weights (w = {profile.figures.vis_w:g})",
+        row_title="class",
+    )
+    return {
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "inputs": [str(CHECKPOINT_DIR / "ddpm_unet_pixel_s0.pt")],
+        "sampler": "ddim" + "/".join(str(s) for s in steps_grid),
+        "caption": (
+            f"V5 步數視覺掃描（基準 DDPM，種子 0，DDIM，w = {profile.figures.vis_w:g}）。"
+            "每一列共用同一個 x_T，欄位是不同的取樣步數——η = 0 的 DDIM 是確定性的，"
+            "所以這四欄是同一條軌跡的四種離散化，而不是四次獨立取樣。"
+            "這是 F2 的視覺版：F2 說 TSTR 在 20 步就飽和，這裡看得出影像本身是否也停止變化。"
+            "Flow Matching 的 Euler 列依 §5 在 Phase 4 補上。"
+        ),
+    }
+
+
 def make_v10(profile: Profile, device: torch.device, smoke: bool) -> dict:
     """V10：兩個 x_T 之間的球面內插，八欄。"""
     model, schedule = load_baseline(profile, device, smoke)
@@ -566,6 +619,7 @@ REGISTRY = {
     "V2": (make_v2, "generated/ 的每個已評估格位"),
     "V3": (make_v3, "generated/ 與真實測試集"),
     "V11": (make_v11, "results/cells/ 的 trts.errors"),
+    "V5": (make_v5, "checkpoints/ddpm_unet_pixel_s0.pt"),
     "V12": (make_v12, "results/cells/ 的 memorization.nearest"),
 }
 

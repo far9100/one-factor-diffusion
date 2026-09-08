@@ -1,51 +1,72 @@
 {
   "figures": {
-    "V4": {
-      "file": "guidance_visual_ddpm_unet_pixel.png",
-      "inputs": [
-        "checkpoints\\ddpm_unet_pixel_s0.pt"
-      ],
-      "sampler": "ddim50",
-      "caption": "V4 guidance 視覺掃描（基準 DDPM，種子 0，DDIM-50）。每一列是同一個 x_T，只有 guidance 權重不同，所以看到的差異全部來自 w。w = 0 是無條件分支——那一欄畫出什麼都不奇怪，因為它根本沒有收到類別；w = 1 是純條件生成（本專案的慣例：w = 1 表示不加 guidance）。w 往上，筆畫變粗、字形往該類別的典型樣貌靠攏，多樣性同時下降，這個取捨就是 §6 要掃 w 的原因。",
-      "figure_id": "V4",
-      "seed_key": "figure|V4",
-      "seed": 2114067379,
-      "seconds": 2.551678899999388,
-      "profile": "default",
-      "git_commit": "8c053c848f6c9b0fdf9e59263a77a0ef309e094d",
-      "requires": "checkpoints/ddpm_unet_pixel_s0.pt"
-    },
-    "V6": {
-      "file": "trajectory_ddpm_unet_pixel.png",
-      "inputs": [
-        "checkpoints\\ddpm_unet_pixel_s0.pt"
-      ],
-      "sampler": "ancestral1000",
-      "caption": "V6 去噪軌跡（基準 DDPM，種子 0，ancestral-1000，w = 2）。每一列是同一次取樣的同一張影像，欄位是沿著反向過程取的快照，由純雜訊走到 x_0。這張圖是關於取樣器本身，所以用的是協定取樣器而不是視覺化用的 DDIM（規則 3）。數字的輪廓在後半段才浮現，前半段看起來仍是雜訊——這正是 §4.6 不對 x̂_0 做 clip 的地方：1/√ᾱ_t 在 t 接近 T 時高達約 158，早期的 x̂_0 估計本來就極不穩定。",
-      "figure_id": "V6",
-      "seed_key": "figure|V6",
-      "seed": 3902816811,
-      "seconds": 5.955294800001866,
-      "profile": "default",
-      "git_commit": "8c053c848f6c9b0fdf9e59263a77a0ef309e094d",
-      "requires": "checkpoints/ddpm_unet_pixel_s0.pt"
-    },
-    "V10": {
-      "file": "interpolation.png",
-      "inputs": [
-        "checkpoints\\ddpm_unet_pixel_s0.pt"
-      ],
-      "sampler": "ddim50",
-      "caption": "V10 噪音內插（基準 DDPM，種子 0，DDIM-50，w = 2）。兩端是兩個獨立抽出的 x_T，中間各欄是它們的球面內插；每一列用同一組 x_T、只有類別不同。用球面而不是直線內插，是因為高維高斯的質量集中在半徑 √d 的薄殼上，直線內插的中點範數會縮小約 √2 倍，落到模型訓練時沒見過的區域。影像沿著欄位連續變形而不是跳變，說明 η = 0 的 DDIM 確實把噪音連續地映到影像；祖先取樣做不出這張圖，因為它每一步都會另外注入雜訊。兩端的差異之所以不大，是 guidance 在 w = 2 下把樣本拉向類別的典型樣貌——同一件事在 V4 裡表現為 w 變大時多樣性下降。這裡用 w_main 而不是 w = 1，是為了與其餘每一張圖比較的對象一致。Flow Matching 的第二個區塊在 Phase 4 補上。",
-      "figure_id": "V10",
-      "seed_key": "figure|V10",
-      "seed": 3703243925,
-      "seconds": 2.183161700002529,
-      "profile": "default",
-      "git_commit": "8c053c848f6c9b0fdf9e59263a77a0ef309e094d",
-      "requires": "checkpoints/ddpm_unet_pixel_s0.pt"
-    },
+    "V4": [
+      {
+        "file": "guidance_visual_ddpm_unet_pixel.png",
+        "inputs": [
+          "checkpoints\\ddpm_unet_pixel_s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V4 guidance 視覺掃描（基準 DDPM，種子 0，DDIM-50）。每一列是同一個 x_T，只有 guidance 權重不同，所以看到的差異全部來自 w。w = 0 是無條件分支——那一欄畫出什麼都不奇怪，因為它根本沒有收到類別；w = 1 是純條件生成（本專案的慣例：w = 1 表示不加 guidance）。w 往上，筆畫變粗、字形往該類別的典型樣貌靠攏，多樣性同時下降，這個取捨就是 §6 要掃 w 的原因。",
+        "figure_id": "V4",
+        "seed_key": "figure|V4",
+        "seed": 2114067379,
+        "seconds": 2.584285800003272,
+        "profile": "default",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
+        "requires": "checkpoints/ddpm_unet_pixel_s0.pt"
+      }
+    ],
+    "V6": [
+      {
+        "file": "trajectory_ddpm_unet_pixel.png",
+        "inputs": [
+          "checkpoints\\ddpm_unet_pixel_s0.pt"
+        ],
+        "sampler": "ancestral1000",
+        "caption": "V6 去噪軌跡（基準 DDPM，種子 0，ancestral-1000，w = 2）。每一列是同一次取樣的同一張影像，欄位是沿著反向過程取的快照，由純雜訊走到 x_0。這張圖是關於取樣器本身，所以用的是協定取樣器而不是視覺化用的 DDIM（規則 3）。數字的輪廓在後半段才浮現，前半段看起來仍是雜訊——這正是 §4.6 不對 x̂_0 做 clip 的地方：1/√ᾱ_t 在 t 接近 T 時高達約 158，早期的 x̂_0 估計本來就極不穩定。",
+        "figure_id": "V6",
+        "seed_key": "figure|V6",
+        "seed": 3902816811,
+        "seconds": 5.962045799999032,
+        "profile": "default",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
+        "requires": "checkpoints/ddpm_unet_pixel_s0.pt"
+      }
+    ],
+    "V10": [
+      {
+        "file": "interpolation.png",
+        "inputs": [
+          "checkpoints\\ddpm_unet_pixel_s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V10 噪音內插（基準 DDPM，種子 0，DDIM-50，w = 2）。兩端是兩個獨立抽出的 x_T，中間各欄是它們的球面內插；每一列用同一組 x_T、只有類別不同。用球面而不是直線內插，是因為高維高斯的質量集中在半徑 √d 的薄殼上，直線內插的中點範數會縮小約 √2 倍，落到模型訓練時沒見過的區域。影像沿著欄位連續變形而不是跳變，說明 η = 0 的 DDIM 確實把噪音連續地映到影像；祖先取樣做不出這張圖，因為它每一步都會另外注入雜訊。兩端的差異之所以不大，是 guidance 在 w = 2 下把樣本拉向類別的典型樣貌——同一件事在 V4 裡表現為 w 變大時多樣性下降。這裡用 w_main 而不是 w = 1，是為了與其餘每一張圖比較的對象一致。Flow Matching 的第二個區塊在 Phase 4 補上。",
+        "figure_id": "V10",
+        "seed_key": "figure|V10",
+        "seed": 3703243925,
+        "seconds": 2.383998600002087,
+        "profile": "default",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
+        "requires": "checkpoints/ddpm_unet_pixel_s0.pt"
+      }
+    ],
     "V2": [
+      {
+        "figure_id": "V2",
+        "file": "cells/ddpm_unet_pixel-ancestral1000-w2.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_unet_pixel-ancestral1000-w2.0-s0.pt"
+        ],
+        "sampler": "ancestral1000",
+        "caption": "V2 格位縮圖（ddpm_unet_pixel-ancestral1000-w2.0-s0）。每列一個類別、六張，TSTR 0.9727、FD 29.77。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.009306699999433477,
+        "profile": "default",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
+        "requires": "generated/ 的每個已評估格位"
+      },
       {
         "figure_id": "V2",
         "file": "cells/ddpm_unet_pixel-ddim10-w2.0-s0.png",
@@ -56,9 +77,24 @@
         "caption": "V2 格位縮圖（ddpm_unet_pixel-ddim10-w2.0-s0）。每列一個類別、六張，TSTR 0.9653、FD 35.66。",
         "seed_key": "figure|V2",
         "seed": 2321889254,
-        "seconds": 0.2655755000014324,
+        "seconds": 0.009306699999433477,
         "profile": "default",
-        "git_commit": "ce9d504b24e07fb278318cbb7f6ce11fee13bb95",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "file": "cells/ddpm_unet_pixel-ddim100-w2.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_unet_pixel-ddim100-w2.0-s0.pt"
+        ],
+        "sampler": "ddim100",
+        "caption": "V2 格位縮圖（ddpm_unet_pixel-ddim100-w2.0-s0）。每列一個類別、六張，TSTR 0.9716、FD 32.07。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.009306699999433477,
+        "profile": "default",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
         "requires": "generated/ 的每個已評估格位"
       },
       {
@@ -71,9 +107,9 @@
         "caption": "V2 格位縮圖（ddpm_unet_pixel-ddim20-w2.0-s0）。每列一個類別、六張，TSTR 0.9714、FD 35.55。",
         "seed_key": "figure|V2",
         "seed": 2321889254,
-        "seconds": 0.2655755000014324,
+        "seconds": 0.009306699999433477,
         "profile": "default",
-        "git_commit": "ce9d504b24e07fb278318cbb7f6ce11fee13bb95",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
         "requires": "generated/ 的每個已評估格位"
       },
       {
@@ -86,13 +122,29 @@
         "caption": "V2 格位縮圖（ddpm_unet_pixel-ddim50-w2.0-s0）。每列一個類別、六張，TSTR 0.9715、FD 33.15。",
         "seed_key": "figure|V2",
         "seed": 2321889254,
-        "seconds": 0.2655755000014324,
+        "seconds": 0.009306699999433477,
         "profile": "default",
-        "git_commit": "ce9d504b24e07fb278318cbb7f6ce11fee13bb95",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
         "requires": "generated/ 的每個已評估格位"
       }
     ],
     "V12": [
+      {
+        "figure_id": "V12",
+        "file": "memorization/ddpm_unet_pixel-ancestral1000-w2.0-s0.png",
+        "inputs": [
+          "results/cells/ddpm_unet_pixel-ancestral1000-w2.0-s0.json",
+          "data/MNIST"
+        ],
+        "sampler": "ancestral1000",
+        "caption": "V12 最接近訓練集的 16 對（ddpm_unet_pixel-ancestral1000-w2.0-s0）。上排是生成影像、下排是它在 60,000 張訓練影像裡的最近鄰，欄標是 [0,1] 尺度的 L2 距離。τ_mem = 1.2848，這一格的 mem_rate = 0.0046。兩排幾乎一樣才是近似複製；只是同一個數字的不同寫法則不是——比例本身分不出這兩種情形。",
+        "seed_key": "figure|V12",
+        "seed": 580367540,
+        "seconds": 0.07669185999984621,
+        "profile": "default",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
+        "requires": "results/cells/ 的 memorization.nearest"
+      },
       {
         "figure_id": "V12",
         "file": "memorization/ddpm_unet_pixel-ddim10-w2.0-s0.png",
@@ -104,9 +156,25 @@
         "caption": "V12 最接近訓練集的 16 對（ddpm_unet_pixel-ddim10-w2.0-s0）。上排是生成影像、下排是它在 60,000 張訓練影像裡的最近鄰，欄標是 [0,1] 尺度的 L2 距離。τ_mem = 1.2848，這一格的 mem_rate = 0.0188。兩排幾乎一樣才是近似複製；只是同一個數字的不同寫法則不是——比例本身分不出這兩種情形。",
         "seed_key": "figure|V12",
         "seed": 580367540,
-        "seconds": 0.33531770000020816,
+        "seconds": 0.07669185999984621,
         "profile": "default",
-        "git_commit": "ce9d504b24e07fb278318cbb7f6ce11fee13bb95",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
+        "requires": "results/cells/ 的 memorization.nearest"
+      },
+      {
+        "figure_id": "V12",
+        "file": "memorization/ddpm_unet_pixel-ddim100-w2.0-s0.png",
+        "inputs": [
+          "results/cells/ddpm_unet_pixel-ddim100-w2.0-s0.json",
+          "data/MNIST"
+        ],
+        "sampler": "ddim100",
+        "caption": "V12 最接近訓練集的 16 對（ddpm_unet_pixel-ddim100-w2.0-s0）。上排是生成影像、下排是它在 60,000 張訓練影像裡的最近鄰，欄標是 [0,1] 尺度的 L2 距離。τ_mem = 1.2848，這一格的 mem_rate = 0.0060。兩排幾乎一樣才是近似複製；只是同一個數字的不同寫法則不是——比例本身分不出這兩種情形。",
+        "seed_key": "figure|V12",
+        "seed": 580367540,
+        "seconds": 0.07669185999984621,
+        "profile": "default",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
         "requires": "results/cells/ 的 memorization.nearest"
       },
       {
@@ -120,9 +188,9 @@
         "caption": "V12 最接近訓練集的 16 對（ddpm_unet_pixel-ddim20-w2.0-s0）。上排是生成影像、下排是它在 60,000 張訓練影像裡的最近鄰，欄標是 [0,1] 尺度的 L2 距離。τ_mem = 1.2848，這一格的 mem_rate = 0.0105。兩排幾乎一樣才是近似複製；只是同一個數字的不同寫法則不是——比例本身分不出這兩種情形。",
         "seed_key": "figure|V12",
         "seed": 580367540,
-        "seconds": 0.33531770000020816,
+        "seconds": 0.07669185999984621,
         "profile": "default",
-        "git_commit": "ce9d504b24e07fb278318cbb7f6ce11fee13bb95",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
         "requires": "results/cells/ 的 memorization.nearest"
       },
       {
@@ -136,9 +204,9 @@
         "caption": "V12 最接近訓練集的 16 對（ddpm_unet_pixel-ddim50-w2.0-s0）。上排是生成影像、下排是它在 60,000 張訓練影像裡的最近鄰，欄標是 [0,1] 尺度的 L2 距離。τ_mem = 1.2848，這一格的 mem_rate = 0.0075。兩排幾乎一樣才是近似複製；只是同一個數字的不同寫法則不是——比例本身分不出這兩種情形。",
         "seed_key": "figure|V12",
         "seed": 580367540,
-        "seconds": 0.33531770000020816,
+        "seconds": 0.07669185999984621,
         "profile": "default",
-        "git_commit": "ce9d504b24e07fb278318cbb7f6ce11fee13bb95",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
         "requires": "results/cells/ 的 memorization.nearest"
       }
     ],
@@ -190,7 +258,76 @@
         "file": "fd_floor.png",
         "caption": "F8 FD 的有限樣本地板。黑線是兩批**同分布**的真實測試影像之間的 FD——它不是 0，而且 n 越小越高，這是 FD 的系統性正偏差。紅星是實際的操作點（n = 10,000，訓練子集對測試集），格位的 FD 就在那個規模上量的；§4.7 第 3 項指定的地板是這一點，不是 5,000 那一列（後者的偏差約為兩倍）。虛線是各設定的 FD：只有明顯高出地板的差距才代表分布真的不同。FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的 256 維特徵空間裡，只在本專案內部可比，不能與論文的 Inception-FID 或 DINO 數字比較（§4.7 第 3 項）。"
       }
+    ],
+    "V1": [
+      {
+        "figure_id": "V1",
+        "file": "samples_ddpm_unet_pixel_w2.0.png",
+        "inputs": [
+          "generated\\ddpm_unet_pixel-ancestral1000-w2.0-s0.pt"
+        ],
+        "sampler": "ancestral1000",
+        "caption": "V1 主格位樣本（ddpm_unet_pixel，ancestral1000，w = 2，種子 0）。每列一個類別、八張。這些就是評估實際打分的那批影像，直接從已儲存的生成集合取出——重新取樣會得到另一批沒有任何指標對應的影像。",
+        "seed_key": "figure|V1",
+        "seed": 379708147,
+        "seconds": 0.8028651000058744,
+        "profile": "default",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
+        "requires": "generated/ 的主格位"
+      }
+    ],
+    "V3": [
+      {
+        "figure_id": "V3",
+        "file": "real_vs_generated.png",
+        "inputs": [
+          "data/MNIST",
+          "generated/"
+        ],
+        "sampler": "stored",
+        "caption": "V3 真實對生成。由上而下依序是：真實測試影像、ddpm_unet_pixel ancestral1000。每兩列一個區塊，欄位由左到右是類別 0 到 9。把真實影像放進同一張圖，是因為判斷「生成得好不好」需要一個參照——單獨看生成的 MNIST，人會對筆畫粗細與背景雜訊這些真實資料本來就有的特徵過度苛責。",
+        "seed_key": "figure|V3",
+        "seed": 625426139,
+        "seconds": 0.015749600002891384,
+        "profile": "default",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
+        "requires": "generated/ 與真實測試集"
+      }
+    ],
+    "V11": [
+      {
+        "figure_id": "V11",
+        "file": "failure_gallery_ddpm_unet_pixel.png",
+        "inputs": [
+          "results/cells/ddpm_unet_pixel-ancestral1000-w2.0-s0.json"
+        ],
+        "sampler": "ancestral1000",
+        "caption": "V11 失敗圖廊（ddpm_unet_pixel-ancestral1000-w2.0-s0）。judge 判錯的 0 張，標題是「要求的類別 → judge 的判斷」。TRTS 為 1.0000。看圖才分得出「模型畫錯了類別」與「這張本來就寫得模稜兩可」。",
+        "seed_key": "figure|V11",
+        "seed": 151834099,
+        "seconds": 0.019191999999748077,
+        "profile": "default",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
+        "requires": "results/cells/ 的 trts.errors"
+      }
+    ],
+    "V5": [
+      {
+        "file": "steps_visual.png",
+        "inputs": [
+          "checkpoints\\ddpm_unet_pixel_s0.pt"
+        ],
+        "sampler": "ddim10/20/50/100",
+        "caption": "V5 步數視覺掃描（基準 DDPM，種子 0，DDIM，w = 2）。每一列共用同一個 x_T，欄位是不同的取樣步數——η = 0 的 DDIM 是確定性的，所以這四欄是同一條軌跡的四種離散化，而不是四次獨立取樣。這是 F2 的視覺版：F2 說 TSTR 在 20 步就飽和，這裡看得出影像本身是否也停止變化。Flow Matching 的 Euler 列依 §5 在 Phase 4 補上。",
+        "figure_id": "V5",
+        "seed_key": "figure|V5",
+        "seed": 3322150525,
+        "seconds": 1.1885943000015686,
+        "profile": "default",
+        "git_commit": "831add559b3387a2ce5c47bc62ea1fbb5f902241",
+        "requires": "checkpoints/ddpm_unet_pixel_s0.pt"
+      }
     ]
   },
-  "generated_at": "2026-09-08T08:25:29"
+  "generated_at": "2026-09-08T09:53:50"
 }
