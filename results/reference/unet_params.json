@@ -9,14 +9,14 @@
   "params": 12517761,
   "gflops_forward": 2.823590912,
   "metadata": {
-    "start_timestamp": "2026-09-07T12:10:01+00:00",
-    "end_timestamp": "2026-09-07T12:10:02+00:00",
+    "start_timestamp": "2026-09-08T00:07:35+00:00",
+    "end_timestamp": "2026-09-08T00:07:35+00:00",
     "argv": [
       "scripts/model_report.py",
       "--model",
       "ddpm_unet_pixel"
     ],
-    "git_commit": "b1a3b90d4fc8429f3db787f8f48bf8e51eb6309c",
+    "git_commit": "6ad72907a8386b47dd9fc53268d4807a16f8e7ee",
     "torch": "2.11.0+cu128",
     "cuda": "12.8",
     "cudnn": 91900,
@@ -27,7 +27,8 @@
       "schedule": {
         "num_timesteps": 1000,
         "beta_start": 0.0001,
-        "beta_end": 0.02
+        "beta_end": 0.02,
+        "MAX_BETA": 0.999
       },
       "unet": {
         "in_channels": 1,
@@ -126,6 +127,8 @@
         "fd_ridge": 1e-06,
         "mem_percentile": 1.0,
         "mem_calibration_split": 0.5,
+        "mem_hist_bins": 64,
+        "mem_hist_max": 8.0,
         "w_grid": [
           1.0,
           1.5,
@@ -142,6 +145,18 @@
           100
         ],
         "ancestral_steps": 1000
+      },
+      "figures": {
+        "vis_steps": 50,
+        "vis_w": 2.0,
+        "snapshot_epochs": [
+          1,
+          2,
+          5,
+          10,
+          20,
+          40
+        ]
       }
     },
     "seeds": {
@@ -150,7 +165,6 @@
       "tstr": null
     },
     "checkpoint": null,
-    "generated_file": null,
-    "generation_batch": null
+    "generated_file": null
   }
 }

@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import torch
 
 from genlab.config import UNetConfig, get_profile
+from genlab.eval.efficiency import forward_gflops
 from genlab.matrix import MODELS
 from genlab.nn.unet import UNet
 from genlab.utils import metadata_block, setup_runtime, utc_timestamp, write_json
@@ -45,21 +46,6 @@ def build_model(model_name: str, profile) -> tuple[torch.nn.Module, tuple[int, i
             "DiT 在 §5 Phase 5 才實作；屆時本腳本會加上 --match-unet 的搜尋並寫出 dit_matching.json"
         )
     raise ValueError(f"未知模型 {model_name!r}；§4.8 定義的是 {MODELS}")
-
-
-def forward_gflops(model: torch.nn.Module, shape: tuple[int, int, int]) -> float:
-    """單張影像一次前向的 GFLOPs。"""
-    from torch.utils.flop_counter import FlopCounterMode
-
-    model.eval()
-    x = torch.zeros(1, *shape)
-    t = torch.zeros(1, dtype=torch.int64)
-    y = torch.zeros(1, dtype=torch.int64)
-
-    counter = FlopCounterMode(display=False)
-    with counter, torch.no_grad():
-        model(x, t, y)
-    return counter.get_total_flops() / 1e9
 
 
 def main() -> int:
