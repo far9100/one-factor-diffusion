@@ -1,8 +1,8 @@
 # 訓練一個擴散網路（plan.md §4.5、§5 Phase 1 任務 4）。
 """四個模型共用這一支腳本。
 
-目前有基準 `ddpm_unet_pixel`、Flow Matching 的 `fm_unet_pixel` 與潛空間的
-`ddpm_unet_latent`；`ddpm_dit_pixel` 在 Phase 5 接上。
+四個模型都在：基準 `ddpm_unet_pixel`、Flow Matching 的 `fm_unet_pixel`、
+潛空間的 `ddpm_unet_latent`、DiT 骨幹的 `ddpm_dit_pixel`。
 
 軸向 B 與 C 的接法本身就是「單一變因」的示範：`training.train()` 一行都沒改。
 軸向 B 只換掉損失那一行（ε 預測換成速度回歸）與訓練途中快照的取樣器；
@@ -28,6 +28,7 @@ from genlab.diffusion.flow import euler_sample, flow_loss
 from genlab.diffusion.latent import latent_loss_fn, load_latent_wrapper
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.matrix import MODELS
+from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
 from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR, TRAIN_RESULTS_DIR, train
 from genlab.utils import (
@@ -40,7 +41,7 @@ from genlab.utils import (
 )
 
 
-IMPLEMENTED = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent")
+IMPLEMENTED = MODELS  # 四個模型全部接上
 
 
 def main() -> int:
@@ -51,12 +52,6 @@ def main() -> int:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
-
-    if args.model not in IMPLEMENTED:
-        raise NotImplementedError(
-            f"{args.model} 尚未實作；目前有 {IMPLEMENTED}，"
-            "其餘依 §5 在 Phase 5（DiT）接上"
-        )
 
     start = utc_timestamp()
     profile = get_profile(args.smoke)
@@ -71,6 +66,9 @@ def main() -> int:
     # （建了但不進損失，代價只是一次極小的建構），設定輸出因此也不印排程那一行——
     # 印出一組不影響任何結果的 β 只會讓紀錄看起來像是它有作用。
     is_flow = args.model == "fm_unet_pixel"
+    # 軸向 D：骨幹換成 Transformer。目標、取樣器、操作空間全部不動，
+    # 所以下面的損失、快照、訓練迴圈一行都不必為它分支。
+    is_dit = args.model == "ddpm_dit_pixel"
 
     print("=== 設定 ===")
     print(f"argv       : {' '.join(sys.argv)}")
@@ -82,6 +80,7 @@ def main() -> int:
         print("objective  : flow matching（線性路徑，t ~ U[0,1)，回歸速度 x_1 − x_0，無雜訊排程）")
     else:
         print(f"schedule   : T={profile.schedule.num_timesteps} β∈[{profile.schedule.beta_start:.3g}, {profile.schedule.beta_end:.3g}]")
+    print(f"backbone   : {'DiT d=' + str(profile.dit.hidden_size) + ' N=' + str(profile.dit.depth) if is_dit else 'U-Net'}")
     print(f"budget     : {profile.train.epochs} epochs, batch {profile.train.batch_size}, lr {profile.train.lr}")
     print(f"ema decay  : {profile.train.ema_decay}, p_uncond {profile.train.p_uncond}")
 
@@ -109,8 +108,9 @@ def main() -> int:
         unet_config = replace(profile.unet, in_channels=z_ch, out_channels=z_ch)
         print(f"latent     : {ae_path}，scale_factor {wrapper.scale_factor:.4f}，潛碼 {wrapper.latent_shape}")
 
-    def model_factory() -> UNet:
-        return UNet(unet_config)
+    def model_factory() -> torch.nn.Module:
+        # §4.5 要求模型在 train() 內部播種之後才建構，所以這裡只是工廠。
+        return DiT(profile.dit) if is_dit else UNet(unet_config)
 
     p_uncond = profile.train.p_uncond
     # null token 的索引只看設定，不需要先建一個模型出來問它——

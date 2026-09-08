@@ -20,11 +20,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import torch
 
-from genlab.config import UNetConfig, get_profile
+from genlab.config import UNetConfig, get_profile, replace
 from genlab.eval.efficiency import forward_gflops
 from genlab.matrix import MODELS
+from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
-from genlab.utils import metadata_block, setup_runtime, utc_timestamp, write_json
+from genlab.utils import metadata_block, read_json, setup_runtime, utc_timestamp, write_json
 
 
 REFERENCE_DIR = Path("results/reference")
@@ -42,10 +43,54 @@ def build_model(model_name: str, profile) -> tuple[torch.nn.Module, tuple[int, i
         cfg = UNetConfig(**{**profile.unet.__dict__, "in_channels": z, "out_channels": z})
         return UNet(cfg), (z, 7, 7)
     if model_name == "ddpm_dit_pixel":
-        raise NotImplementedError(
-            "DiT 在 §5 Phase 5 才實作；屆時本腳本會加上 --match-unet 的搜尋並寫出 dit_matching.json"
-        )
+        return DiT(profile.dit), PIXEL_SHAPE
     raise ValueError(f"未知模型 {model_name!r}；§4.8 定義的是 {MODELS}")
+
+
+# §5 Phase 5 任務 2 的配對規則：d、heads、p 固定，只動 N。
+DIT_TOLERANCE = 0.10
+DIT_DEPTH_CANDIDATES = tuple(range(6, 16))
+
+
+def match_dit(profile, target: int) -> dict:
+    """掃 N，找出參數量最接近實測 U-Net 的 DiT 設定（§5 Phase 5 任務 2）。
+
+    只動深度是刻意的。軸向 D 要問的是「換一個骨幹」，而不是「換一個調過的骨幹」：
+    d、heads、p 一旦跟著一起調，配平就變成一次小型的架構搜尋，
+    而 U-Net 那邊並沒有得到同樣的待遇，比較就不公平了。
+    §5 只在**沒有任何 N 落進容差**時才允許動 d，而且要說出來。
+
+    每個 block 的參數量是固定的（約 18·d²），所以 N 與參數量是一條直線，
+    掃描一定會跨過目標值；`tests/test_dit.py` 有一條測試釘住這個線性關係。
+    """
+    candidates = []
+    for depth in DIT_DEPTH_CANDIDATES:
+        config = replace(profile.dit, depth=depth)
+        model = DiT(config)
+        params = sum(p.numel() for p in model.parameters())
+        deviation = (params - target) / target
+        candidates.append({
+            "depth": depth,
+            "params": params,
+            "deviation": deviation,
+            "within_tolerance": abs(deviation) <= DIT_TOLERANCE,
+            "gflops_forward": forward_gflops(model, PIXEL_SHAPE),
+        })
+
+    inside = [c for c in candidates if c["within_tolerance"]]
+    chosen = min(inside, key=lambda c: abs(c["deviation"])) if inside else None
+    return {
+        "target_params": target,
+        "target_source": "results/reference/unet_params.json",
+        "tolerance": DIT_TOLERANCE,
+        "fixed": {
+            "hidden_size": profile.dit.hidden_size,
+            "num_heads": profile.dit.num_heads,
+            "patch_size": profile.dit.patch_size,
+        },
+        "candidates": candidates,
+        "chosen": chosen,
+    }
 
 
 def main() -> int:
@@ -65,8 +110,41 @@ def main() -> int:
     print(f"profile : {profile.name}")
     print(f"match   : {args.match_unet}")
 
+    matching = None
     if args.match_unet:
-        raise NotImplementedError("--match-unet 屬於 §5 Phase 5，DiT 尚未實作")
+        if args.model != "ddpm_dit_pixel":
+            raise ValueError("--match-unet 只對 ddpm_dit_pixel 有意義（§5 Phase 5 任務 2）")
+        unet_json = REFERENCE_DIR / "unet_params.json"
+        if not unet_json.exists():
+            raise FileNotFoundError(
+                f"缺少 {unet_json}；配對的目標必須是**實測**的 U-Net 參數量，"
+                "請先跑 scripts/model_report.py --model ddpm_unet_pixel"
+            )
+        target = read_json(unet_json)["params"]
+        matching = match_dit(profile, target)
+
+        print()
+        print("=== 配對（d、heads、p 固定，只掃 N）===")
+        print(f"目標（實測 U-Net）: {target:,}")
+        for candidate in matching["candidates"]:
+            mark = "  <= 選中" if candidate is matching["chosen"] else ""
+            inside = "在容差內" if candidate["within_tolerance"] else "超出容差"
+            print(
+                f"  N={candidate['depth']:<3} {candidate['params']:>12,}"
+                f"  偏差 {candidate['deviation'] * 100:+6.2f} %  {inside}"
+                f"  {candidate['gflops_forward']:.3f} GFLOPs{mark}"
+            )
+        if matching["chosen"] is None:
+            print(
+                "\n沒有任何 N 落在 ±10% 內。§5 Phase 5 任務 2 允許此時調整 d，"
+                "但那是一個要說明的決定，不由本腳本自行做。"
+            )
+            return 1
+        if matching["chosen"]["depth"] != profile.dit.depth:
+            print(
+                f"\n選中的 N={matching['chosen']['depth']} 與目前的預設 "
+                f"DiTConfig.depth={profile.dit.depth} 不同；§5 要求把選中的設定寫回預設值。"
+            )
 
     model, shape = build_model(args.model, profile)
     params = sum(p.numel() for p in model.parameters())
@@ -85,6 +163,8 @@ def main() -> int:
         "gflops_forward": gflops,
         "metadata": metadata_block(start_timestamp=start, config=profile),
     }
+    if matching is not None:
+        payload["matching"] = matching
 
     # §4.8 只列舉五個參考 JSON，本腳本負責其中兩個：基準 U-Net 的規模，
     # 以及 Phase 5 的 DiT 配對記錄。其他模型可以量測但不寫檔——§8 禁止產出

@@ -40,17 +40,22 @@ class TimestepEmbedding(nn.Module):
     """正弦嵌入接一個 MLP。
 
     只有正弦嵌入是固定的、沒有學習能力；後面接兩層 MLP 讓網路能自己決定要如何
-    使用時間資訊。輸出維度就是 §4.4 的 256。
+    使用時間資訊。U-Net 的輸出維度就是 §4.4 的 256。
+
+    `sin_dim` 讓正弦嵌入的維度與輸出維度分開：§4.4 規定 DiT 是「sinusoidal 256-d
+    followed by an MLP to d」，而 Phase 5 可能為了配參數量而動 d。預設兩者相同，
+    所以 U-Net 那條路徑一個位元都沒變。
     """
 
-    def __init__(self, dim: int, hidden: int | None = None) -> None:
+    def __init__(self, dim: int, hidden: int | None = None, sin_dim: int | None = None) -> None:
         super().__init__()
         hidden = hidden if hidden is not None else dim
         self.dim = dim
-        self.mlp = nn.Sequential(nn.Linear(dim, hidden), nn.SiLU(), nn.Linear(hidden, dim))
+        self.sin_dim = sin_dim if sin_dim is not None else dim
+        self.mlp = nn.Sequential(nn.Linear(self.sin_dim, hidden), nn.SiLU(), nn.Linear(hidden, dim))
 
     def forward(self, timesteps: Tensor) -> Tensor:
-        return self.mlp(sinusoidal_embedding(timesteps, self.dim))
+        return self.mlp(sinusoidal_embedding(timesteps, self.sin_dim))
 
 
 class ClassEmbedding(nn.Module):
@@ -93,9 +98,9 @@ class ConditioningEmbedding(nn.Module):
     hidden state 上即可，不必為每一層準備兩套投影。DDPM 與 DiT 都是這樣做的。
     """
 
-    def __init__(self, dim: int, num_classes: int) -> None:
+    def __init__(self, dim: int, num_classes: int, sin_dim: int | None = None) -> None:
         super().__init__()
-        self.time = TimestepEmbedding(dim)
+        self.time = TimestepEmbedding(dim, sin_dim=sin_dim)
         self.label = ClassEmbedding(num_classes, dim)
         self.dim = dim
 
@@ -103,9 +108,42 @@ class ConditioningEmbedding(nn.Module):
         return self.time(timesteps) + self.label(labels)
 
 
+def sincos_2d_embedding(height: int, width: int, dim: int, device=None) -> Tensor:
+    """固定的 2-D sin-cos 位置嵌入，形狀 (height·width, dim)（§4.4 的 DiT）。
+
+    Transformer 對 token 的順序一無所知：把 196 個 patch 洗牌，自注意力算出來的東西
+    完全一樣。位置嵌入就是把「這個 patch 在圖上的哪裡」重新告訴它。
+
+    做法是把維度切一半，前半編碼列座標、後半編碼行座標，兩半各自走與時間步同一個
+    `sinusoidal_embedding`（§2.2 第 4 條：一個概念只留一份實作）。因此 `dim` 必須
+    是 4 的倍數——切一半之後每一半還要再分給 sin 與 cos。
+
+    **固定而非可學**：位置的幾何關係本來就是已知的，讓網路從資料裡重新學一次
+    只是多了一批參數與一個可能學壞的東西。DiT 原文也用固定的。
+
+    token 的順序是**列優先**，必須與 `dit.patchify` 的攤平順序一致；
+    兩邊不一致不會報錯，只會讓每個 patch 拿到別人的位置。
+    """
+    if dim % 4 != 0:
+        raise ValueError(f"維度必須是 4 的倍數（兩軸各半、每半再分 sin 與 cos），收到 {dim}")
+
+    half = dim // 2
+    rows = sinusoidal_embedding(torch.arange(height, dtype=torch.float32, device=device), half)
+    cols = sinusoidal_embedding(torch.arange(width, dtype=torch.float32, device=device), half)
+    grid = torch.cat(
+        [
+            rows.unsqueeze(1).expand(height, width, half),
+            cols.unsqueeze(0).expand(height, width, half),
+        ],
+        dim=-1,
+    )
+    return grid.reshape(height * width, dim)
+
+
 __all__ = [
     "ClassEmbedding",
     "ConditioningEmbedding",
     "TimestepEmbedding",
+    "sincos_2d_embedding",
     "sinusoidal_embedding",
 ]

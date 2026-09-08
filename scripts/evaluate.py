@@ -41,14 +41,15 @@ from genlab.generate import (
     load_generated,
     save_generated,
 )
-from genlab.matrix import Cell, parse_cell_id
+from genlab.matrix import MODELS, Cell, parse_cell_id
+from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
 from genlab.training import CHECKPOINT_DIR, load_ema_model
 from genlab.utils import metadata_block, read_json, setup_runtime, utc_timestamp, write_json
 
 CELLS_DIR = Path("results/cells")
 TRAIN_RESULTS_DIR = Path("results/train")
-IMPLEMENTED_MODELS = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent")
+IMPLEMENTED_MODELS = MODELS  # 四個模型全部接上
 
 
 def build_sampler(cell: Cell, model, schedule: NoiseSchedule):
@@ -148,10 +149,6 @@ def main() -> int:
     args = parser.parse_args()
 
     cell = parse_cell_id(args.cell)
-    if cell.model not in IMPLEMENTED_MODELS:
-        raise NotImplementedError(
-            f"{cell.model} 尚未實作；目前有 {IMPLEMENTED_MODELS}，其餘依 §5 在 Phase 5 接上"
-        )
 
     start = utc_timestamp()
     profile = get_profile(args.smoke)
@@ -183,7 +180,9 @@ def main() -> int:
         unet_config = replace(profile.unet, in_channels=z_ch, out_channels=z_ch)
         print(f"latent    : {ae_path}，scale_factor {wrapper.scale_factor:.4f}")
 
-    model = load_ema_model(UNet(unet_config), checkpoint, device)
+    # 軸向 D 換的只有骨幹：同一個 checkpoint 格式、同一個 EMA、同一個介面。
+    network = DiT(profile.dit) if cell.model == "ddpm_dit_pixel" else UNet(unet_config)
+    model = load_ema_model(network, checkpoint, device)
 
     print("\n=== 生成 ===")
     generated, generation = ensure_generated(cell, model, schedule, profile, device, wrapper)

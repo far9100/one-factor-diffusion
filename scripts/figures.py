@@ -39,6 +39,7 @@ from genlab.diffusion.latent import load_latent_wrapper
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.matrix import AXIS_BY_MODEL_SAMPLER
 from genlab.nn.autoencoder import Autoencoder
+from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
 from genlab.training import CHECKPOINT_DIR, load_ema_model
 from genlab.generate import generated_paths, load_generated
@@ -199,6 +200,9 @@ def load_trained(
         z_ch = profile.ae.z_channels
         config = replace(profile.unet, in_channels=z_ch, out_channels=z_ch)
         return load_ema_model(UNet(config), path, device), schedule, wrapper
+
+    if model_name == "ddpm_dit_pixel":
+        return load_ema_model(DiT(profile.dit), path, device), schedule, None
 
     return load_ema_model(UNet(profile.unet), path, device), schedule, None
 

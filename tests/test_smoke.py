@@ -20,6 +20,7 @@ from genlab.data import Split, from_uint8, iter_batches
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.latent import LatentWrapper, latent_loss_fn
 from genlab.diffusion.ddpm import ancestral_sample, ddpm_loss
+from genlab.diffusion.cfg import guided_prediction
 from genlab.diffusion.flow import euler_sample, flow_loss
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.eval.classifier_metrics import evaluate_classifier, train_classifier
@@ -29,6 +30,7 @@ from genlab.generate import generate_set, load_generated, save_generated
 from genlab.matrix import Cell
 from genlab.nn.autoencoder import Autoencoder, ae_loss
 from genlab.nn.classifier import accuracy, predict
+from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
 from genlab.training import load_ema_model, train
 from genlab.utils import metadata_block, seed_everything, utc_timestamp
@@ -437,3 +439,131 @@ def test_flow_matching_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) 
     assert report["axis"] == "B"
     # w = 2 所以每一步都要條件與無條件各一次（§4.6）。
     assert report["efficiency"]["nfe"] == cell.steps * 2
+def test_dit_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) -> None:
+    """軸向 D 的整條鏈：DiT 訓練 → 祖先取樣 → 評估（§5 Phase 5 任務 5）。
+
+    這條要獨立測的理由與前兩個軸向都不同。軸向 D 換的是**骨幹內部**，
+    對外的介面（`forward(x, t, y)`、`null_label_index`、ε 目標、祖先取樣）
+    一個字都沒變——所以它反而最容易在「介面看起來都對」的情況下壞掉：
+    patch 的攤平順序、位置嵌入的對應、注意力在哪個維度上混合，
+    這三件事錯了形狀全對、損失照樣下降。前兩件由 `tests/test_dit.py` 的單元測試釘住，
+    第三件只有在**真的走一次 guidance** 時才看得出來，所以放在這裡。
+    """
+    import genlab.training as training_module
+
+    monkeypatch.setattr(training_module, "CHECKPOINT_DIR", tmp_path / "checkpoints")
+    profile = smoke_profile()
+    device = "cpu"
+
+    train_split = Split(images=fake_train.images, labels=fake_train.labels)
+    schedule = NoiseSchedule(profile.schedule, device=device)
+    null_index = profile.dit.num_classes
+
+    # --- 訓練：與基準逐字相同的損失 ---
+    def loss_fn(net, images, labels, generator):  # noqa: ANN001
+        mask = torch.rand(labels.shape, device=labels.device, generator=generator) < profile.train.p_uncond
+        dropped = torch.where(mask, torch.full_like(labels, null_index), labels)
+        return ddpm_loss(net, images, dropped, schedule, generator)
+
+    summary = train(
+        model_factory=lambda: DiT(profile.dit),
+        model_name="smoke_ddpm_dit_pixel",
+        train_seed=0,
+        split=train_split,
+        loss_fn=loss_fn,
+        config=profile.train,
+        device=device,
+    )
+    assert summary["steps"] == summary["expected_steps"] > 0
+    assert summary["final_loss"] == summary["final_loss"], "損失是 NaN"
+
+    model = load_ema_model(DiT(profile.dit), summary["checkpoint"], device)
+    cell = Cell("ddpm_dit_pixel", "ancestral", profile.evaluation.ancestral_steps,
+                profile.evaluation.w_main, 0)
+    assert cell.axis == "D"
+
+    # --- 注意力不能跨 batch 混合 ---
+    # 注意力是整個網路裡唯一會在某個維度上「讓一個位置看見另一個位置」的運算。
+    # 混錯維度（把 (B, L) 攤成一條 B·L 的序列）不會有任何徵兆：形狀對、損失照樣下降、
+    # 樣本照樣像數字。但 `guided_prediction` 在 w ≠ 1 時把條件與無條件沿 batch 維
+    # 串接成**一次**前向，於是無條件那一半會看見條件那一半，guidance 就失去意義了。
+    #
+    # 直接測「批次獨立」而不是測 guidance 的算式：後者的洩漏項會在
+    # `out_u + w·(out_c − out_u)` 裡大量抵銷，抵銷完剩下的量比浮點雜訊還小。
+    x = torch.randn(6, 1, 28, 28)
+    t = torch.full((6,), 7, dtype=torch.int64)
+    y = torch.arange(6) % 10
+    with torch.no_grad():
+        whole = model(x, t, y)
+        first_half = model(x[:3], t[:3], y[:3])
+    scale = float(whole.abs().max().clamp_min(1e-8))
+    assert float((whole[:3] - first_half).abs().max()) / scale < 1e-4, (
+        "同一批影像在不同批次大小下算出不同結果；注意力混到了 batch 維"
+    )
+
+    # guidance 的算式本身在 `tests/test_diffusion.py` 已經釘住，這裡只確認它接得上。
+    with torch.no_grad():
+        fused = guided_prediction(model, x[:3], t[:3], y[:3], w=2.0)
+    assert fused.shape == x[:3].shape
+
+    # --- 取樣與評估：與基準走完全相同的介面 ---
+    def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+        return ancestral_sample(
+            model, schedule, shape, labels, w=w, generator=generator, device=device
+        )
+
+    images, labels, generation = generate_set(
+        sampler,
+        sample_shape=(profile.dit.in_channels, 28, 28),
+        n_per_class=profile.evaluation.images_per_class,
+        batch_size=profile.evaluation.generation_batch,
+        gen_seed=cell.gen_seed,
+        w=cell.w,
+        device=device,
+    )
+    assert images.shape == (10 * profile.evaluation.images_per_class, 1, 28, 28)
+    assert generation["nonfinite_count"] == 0
+
+    judge, _ = train_classifier(
+        train_split, epochs=profile.judge.epochs, lr=profile.judge.lr,
+        batch_size=profile.judge.batch_size, seed=profile.judge.seed, device=device,
+        cosine_decay=profile.judge.cosine_decay, config=profile.classifier,
+    )
+    report = evaluate_generated_set(
+        cell,
+        Split(images=from_uint8(images), labels=labels),
+        generation=generation,
+        judge=judge,
+        real_train=train_split,
+        real_test=Split(images=fake_test.images, labels=fake_test.labels),
+        profile=profile,
+        efficiency=efficiency_report(
+            params=parameter_count(model),
+            gflops_forward=forward_gflops(model, (profile.dit.in_channels, 28, 28)),
+            nfe=cell.nfe,
+            train_seconds=summary["total_seconds"],
+            gen_seconds=generation["generation_seconds"],
+            gen_seconds_per_image=generation["generation_seconds_per_image"],
+        ),
+        metadata=metadata_block(start_timestamp=utc_timestamp(), config=profile),
+    )
+    assert set(report) == set(CELL_KEYS)
+    assert report["axis"] == "D"
+
+
+def test_dit_parameter_count_matches_the_unet_within_tolerance() -> None:
+    """§4.4 與 §5 Phase 5 任務 2 的配對條件，用**協定**設定（不是 smoke）驗一次。
+
+    這是軸向 D 唯一的公平性前提：兩個骨幹的參數預算相同，比較的才是架構本身。
+    放在冒煙測試裡而不是只放在 `model_report.py`，是因為腳本要人去跑，
+    而任何一次改動 `DiTConfig` 或 `UNetConfig` 都可能默默破壞這個條件。
+    """
+    from genlab.config import default_profile
+    from genlab.nn.unet import UNet
+
+    profile = default_profile()
+    dit = sum(p.numel() for p in DiT(profile.dit).parameters())
+    unet = sum(p.numel() for p in UNet(profile.unet).parameters())
+    assert abs(dit - unet) / unet <= 0.10, (
+        f"DiT {dit:,} 與 U-Net {unet:,} 的參數量相差 {abs(dit - unet) / unet:.1%}，超過 §4.4 的 ±10%"
+    )
