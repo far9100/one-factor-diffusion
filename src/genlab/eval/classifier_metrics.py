@@ -162,4 +162,18 @@ def trts(judge: Classifier, generated: Split, *, max_errors: int = 48) -> dict:
     }
 
 
-__all__ = ["evaluate_classifier", "train_classifier", "trts", "tstr"]
+def load_judge(config: ClassifierConfig, path, device: torch.device | str) -> Classifier:
+    """載入 §4.7 的 judge：真實資料訓練、所有分類指標與特徵空間都靠它。
+
+    集中在這裡而不是各腳本自己 `torch.load`，是為了讓「judge 一定要在 eval 模式」
+    這件事只需要正確一次。BatchNorm 在 train 模式下會用當批統計量，
+    特徵就會隨批次組成而變——FD 與 PRDC 於是變成不可重現的數字。
+    """
+    payload = torch.load(path, map_location=device, weights_only=False)
+    model = Classifier(config).to(device)
+    model.load_state_dict(payload["model"])
+    model.eval()
+    return model
+
+
+__all__ = ["evaluate_classifier", "load_judge", "train_classifier", "trts", "tstr"]

@@ -48,9 +48,11 @@ def forward_gflops(model: nn.Module, shape: tuple[int, int, int]) -> float:
     也不會被批次大小的選擇污染。
     """
     model.eval()
-    x = torch.zeros(1, *shape)
-    t = torch.zeros(1, dtype=torch.int64)
-    y = torch.zeros(1, dtype=torch.int64)
+    # 輸入建在模型所在的裝置上：模型在 GPU 而輸入在 CPU 會直接丟裝置不符的錯誤。
+    device = next(model.parameters()).device
+    x = torch.zeros(1, *shape, device=device)
+    t = torch.zeros(1, dtype=torch.int64, device=device)
+    y = torch.zeros(1, dtype=torch.int64, device=device)
     return count_gflops(lambda: model(x, t, y))
 
 

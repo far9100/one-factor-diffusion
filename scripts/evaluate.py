@@ -1,0 +1,215 @@
+# 評估一個矩陣格位：缺就生成 → 評估 → 寫 cell JSON（plan.md §3.4、§4.7、§5 Phase 2 任務 2）。
+"""一個 cell id 進去，一份 §4.8 的結果 JSON 出來。
+
+生成與評估合在同一支腳本，是因為兩者共用同一組推導種子：`gen_seed` 決定那批噪音、
+`tstr_seed` 決定 TSTR 分類器的初始化，兩者都由 cell id 推得（§4.8）。分成兩支的話，
+「這份結果對應哪一批影像」就得靠人去對，而 §2.3 第 1 條要求每個數字都能追溯回它的參數。
+
+生成集合會留在 `generated/`（不入版控）：同一批影像要同時餵給 TSTR、TRTS、特徵空間
+與記憶化四個指標，重生成一次不只浪費時間，還會讓四個指標看的不是同一批影像。
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+import torch
+
+from genlab.config import get_profile
+from genlab.data import load_split
+from genlab.diffusion.ddim import ddim_sample
+from genlab.diffusion.ddpm import ancestral_sample
+from genlab.diffusion.schedule import NoiseSchedule
+from genlab.eval.classifier_metrics import load_judge
+from genlab.eval.efficiency import efficiency_report, forward_gflops, parameter_count
+from genlab.eval.report import evaluate_generated_set
+from genlab.generate import (
+    generate_set,
+    generated_is_stale,
+    generated_paths,
+    load_generated,
+    save_generated,
+)
+from genlab.matrix import Cell, parse_cell_id
+from genlab.nn.unet import UNet
+from genlab.training import CHECKPOINT_DIR, load_ema_model
+from genlab.utils import metadata_block, read_json, setup_runtime, utc_timestamp, write_json
+
+CELLS_DIR = Path("results/cells")
+TRAIN_RESULTS_DIR = Path("results/train")
+IMPLEMENTED_MODELS = ("ddpm_unet_pixel",)
+
+
+def build_sampler(cell: Cell, model, schedule: NoiseSchedule):
+    """把取樣器包成 `generate.SamplerFn` 的形狀。
+
+    `ancestral_sample` 與 `ddim_sample` 都多了 `model` 與 `schedule` 兩個位置引數，
+    DDIM 還多一個必填的 `steps`，所以都不能直接當 `SamplerFn` 用。閉包把它們補上。
+
+    **`steps` 一定要從 cell 傳進來**：漏掉的話 DDIM 會沿用預設值，
+    `ddim{10,20,50,100}` 四格就全部變成同一個設定，而四份結果看起來都很正常。
+    """
+    if cell.sampler == "ancestral":
+        if cell.steps != schedule.num_timesteps:
+            raise ValueError(
+                f"祖先取樣會走完全部 T = {schedule.num_timesteps} 步（§4.6），"
+                f"但 cell 指定 {cell.steps} 步"
+            )
+
+        def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+            return ancestral_sample(
+                model, schedule, shape, labels, w=w, generator=generator, device=device
+            )
+
+    elif cell.sampler == "ddim":
+
+        def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+            return ddim_sample(
+                model, schedule, shape, labels,
+                steps=cell.steps, w=w, generator=generator, device=device,
+            )
+
+    else:
+        raise NotImplementedError(
+            f"取樣器 {cell.sampler} 尚未實作；euler 依 §5 在 Phase 4 接上"
+        )
+    return sampler
+
+
+def ensure_generated(cell: Cell, model, schedule, profile, device) -> tuple:
+    """生成集合缺了或過期就重生成，否則直接讀回（§2.4 第 3 條）。"""
+    pt_path, json_path = generated_paths(cell.cell_id)
+    if pt_path.exists() and json_path.exists() and not generated_is_stale(cell.cell_id):
+        print(f"沿用既有的生成集合 {pt_path}")
+        sidecar = read_json(json_path)
+        return load_generated(cell.cell_id), sidecar["generation"]
+
+    if pt_path.exists():
+        print(f"{pt_path} 的 git_commit 與現況不符，重新生成")
+
+    print(f"生成 {profile.evaluation.images_per_class * 10} 張……")
+    images, labels, generation = generate_set(
+        build_sampler(cell, model, schedule),
+        sample_shape=(profile.unet.in_channels, 28, 28),
+        n_per_class=profile.evaluation.images_per_class,
+        batch_size=profile.evaluation.generation_batch,
+        gen_seed=cell.gen_seed,
+        w=cell.w,
+        device=device,
+    )
+    print(
+        f"  {generation['generation_seconds']:.1f} 秒"
+        f"（每張 {generation['generation_seconds_per_image'] * 1000:.2f} ms）"
+        f"，截斷比例 {generation['clip_fraction']:.4f}，最大絕對值 {generation['max_abs']:.3f}"
+    )
+    save_generated(
+        cell.cell_id,
+        images,
+        labels,
+        metadata=metadata_block(
+            start_timestamp=utc_timestamp(),
+            config=profile,
+            seeds={"train": cell.train_seed, "gen": cell.gen_seed, "tstr": cell.tstr_seed},
+            checkpoint=str(CHECKPOINT_DIR / f"{cell.model}_s{cell.train_seed}.pt"),
+        ),
+        generation=generation,
+    )
+    return load_generated(cell.cell_id), generation
+
+
+def main() -> int:
+    setup_runtime()
+    parser = argparse.ArgumentParser(description="評估一個矩陣格位")
+    parser.add_argument("--cell", required=True, help="例如 ddpm_unet_pixel-ddim50-w2.0-s0")
+    parser.add_argument("--smoke", action="store_true")
+    args = parser.parse_args()
+
+    cell = parse_cell_id(args.cell)
+    if cell.model not in IMPLEMENTED_MODELS:
+        raise NotImplementedError(
+            f"{cell.model} 尚未實作；Phase 2 只有 {IMPLEMENTED_MODELS}，其餘依 §5 分別在 Phase 3–5 接上"
+        )
+
+    start = utc_timestamp()
+    profile = get_profile(args.smoke)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    schedule = NoiseSchedule(profile.schedule, device=device)
+
+    print("=== 設定 ===")
+    print(f"argv    : {' '.join(sys.argv)}")
+    print(f"cell    : {cell.cell_id}  （軸向 {cell.axis}，NFE {cell.nfe}）")
+    print(f"seeds   : train {cell.train_seed}, gen {cell.gen_seed}, tstr {cell.tstr_seed}")
+    print(f"profile : {profile.name}")
+    print(f"device  : {device}")
+
+    # smoke 的 checkpoint 與正式訓練分開存（見 `scripts/train.py`），這裡跟著同一個慣例。
+    prefix = "smoke_" if args.smoke else ""
+    checkpoint = CHECKPOINT_DIR / f"{prefix}{cell.model}_s{cell.train_seed}.pt"
+    if not checkpoint.exists():
+        raise FileNotFoundError(f"缺少 {checkpoint}；請先訓練該模型")
+    model = load_ema_model(UNet(profile.unet), checkpoint, device)
+
+    print("\n=== 生成 ===")
+    generated, generation = ensure_generated(cell, model, schedule, profile, device)
+
+    print("\n=== 評估 ===")
+    judge = load_judge(profile.classifier, CHECKPOINT_DIR / "judge.pt", device)
+    real_train = load_split("train", device=device)
+    real_test = load_split("test", device=device)
+
+    train_json = TRAIN_RESULTS_DIR / f"{cell.model}_s{cell.train_seed}.json"
+    train_seconds = read_json(train_json)["total_seconds"] if train_json.exists() else None
+
+    efficiency = efficiency_report(
+        params=parameter_count(model),
+        gflops_forward=forward_gflops(model, (profile.unet.in_channels, 28, 28)),
+        nfe=cell.nfe,
+        train_seconds=train_seconds,
+        gen_seconds=generation["generation_seconds"],
+        gen_seconds_per_image=generation["generation_seconds_per_image"],
+    )
+
+    report = evaluate_generated_set(
+        cell,
+        generated,
+        generation=generation,
+        judge=judge,
+        real_train=real_train,
+        real_test=real_test,
+        profile=profile,
+        efficiency=efficiency,
+        metadata=metadata_block(
+            start_timestamp=start,
+            config=profile,
+            seeds={"train": cell.train_seed, "gen": cell.gen_seed, "tstr": cell.tstr_seed},
+            checkpoint=str(checkpoint),
+            generated_file=str(generated_paths(cell.cell_id)[0]),
+        ),
+    )
+
+    print("\n=== 結果 ===")
+    print(f"valid     : {report['valid']}")
+    print(f"TSTR      : {report['tstr']['accuracy']:.4f}  （訓練集上 {report['tstr']['train_accuracy']:.4f}）")
+    print(f"TRTS      : {report['trts']['accuracy']:.4f}  （{len(report['trts']['errors'])} 筆錯誤記錄）")
+    print(f"FD        : {report['features']['fd']:.4f}")
+    print(f"density   : {report['features']['prdc']['density']:.4f}")
+    print(f"coverage  : {report['features']['prdc']['coverage']:.4f}")
+    print(f"mem_rate  : {report['memorization']['mem_rate']:.4f}  （τ = {report['memorization']['tau']:.4f}）")
+    print(f"gen 秒數  : {efficiency['gen_seconds']:.1f}")
+
+    if args.smoke:
+        print("\nsmoke 模式：不寫入結果 JSON")
+        return 0
+
+    out = CELLS_DIR / f"{cell.cell_id}.json"
+    write_json(out, report)
+    print(f"\n已寫入 {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

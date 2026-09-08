@@ -16,10 +16,13 @@ import pytest
 import torch
 
 from genlab.config import smoke_profile
-from genlab.data import Split
+from genlab.data import Split, from_uint8
+from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample, ddpm_loss
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.eval.classifier_metrics import evaluate_classifier, train_classifier
+from genlab.eval.efficiency import efficiency_report, forward_gflops, parameter_count
+from genlab.eval.report import CELL_KEYS, evaluate_generated_set
 from genlab.generate import generate_set, load_generated, save_generated
 from genlab.matrix import Cell
 from genlab.nn.classifier import accuracy, predict
@@ -131,3 +134,75 @@ def test_end_to_end_train_generate_evaluate(tmp_path, monkeypatch, fake_train, f
     tstr = evaluate_classifier(tstr_model, Split(images=fake_test.images, labels=fake_test.labels))
     assert 0.0 <= tstr["accuracy"] <= 1.0
     assert len(tstr["per_class"]) == 10
+
+    # --- DDIM 取樣與完整評估（§4.7）---
+    # 用 DDIM 另外生成一批：軸向 A 走的是同一組權重、不同的取樣器，
+    # 而 §4.7 的四個指標對兩者一視同仁，所以整條鏈必須在這裡就跑通。
+    ddim_cell = Cell("ddpm_unet_pixel", "ddim", profile.evaluation.step_grid[0], profile.evaluation.w_main, 0)
+
+    def ddim_sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+        return ddim_sample(
+            model, schedule, shape, labels,
+            steps=ddim_cell.steps, w=w, generator=generator, device=device,
+        )
+
+    ddim_images, ddim_labels, ddim_generation = generate_set(
+        ddim_sampler,
+        sample_shape=(profile.unet.in_channels, 28, 28),
+        n_per_class=profile.evaluation.images_per_class,
+        batch_size=profile.evaluation.generation_batch,
+        gen_seed=ddim_cell.gen_seed,
+        w=ddim_cell.w,
+        device=device,
+    )
+    assert ddim_images.shape == images.shape
+    # 步數少了兩個數量級，生成時間必須跟著掉——這是軸向 A 存在的理由。
+    assert ddim_generation["generation_seconds"] < generation["generation_seconds"]
+
+    ddim_set = Split(images=from_uint8(ddim_images), labels=ddim_labels)
+    efficiency = efficiency_report(
+        params=parameter_count(model),
+        gflops_forward=forward_gflops(model, (profile.unet.in_channels, 28, 28)),
+        nfe=ddim_cell.nfe,
+        train_seconds=summary["total_seconds"],
+        gen_seconds=ddim_generation["generation_seconds"],
+        gen_seconds_per_image=ddim_generation["generation_seconds_per_image"],
+    )
+
+    report = evaluate_generated_set(
+        ddim_cell,
+        ddim_set,
+        generation=ddim_generation,
+        judge=judge,
+        real_train=Split(images=fake_train.images, labels=fake_train.labels),
+        real_test=Split(images=fake_test.images, labels=fake_test.labels),
+        profile=profile,
+        efficiency=efficiency,
+        metadata=metadata_block(start_timestamp=utc_timestamp(), config=profile),
+    )
+
+    # §4.8 的 schema 是一份契約：少一個鍵就代表某個軸向之後會漏掉一段結果。
+    assert set(report) == set(CELL_KEYS)
+    assert report["valid"] is True
+    assert report["cell_id"] == ddim_cell.cell_id and report["axis"] == "A"
+
+    # smoke 只有 100 張生成影像，在 256 維的特徵空間裡最多張出 99 維——
+    # 這正是 §4.7 第 3 項要求把特徵值夾到 0 的情境，沒夾就會得到 NaN。
+    fd = report["features"]["fd"]
+    assert fd == fd and fd >= 0.0, "FD 是 NaN 或負值，代表秩虧的共變異沒有被處理"
+
+    prdc = report["features"]["prdc"]
+    assert prdc["k"] == profile.evaluation.prdc_k
+    assert len(prdc["per_class"]["density"]) == 10
+    for name in ("precision", "recall", "density", "coverage"):
+        assert 0.0 <= prdc[name] <= (1.0 + 1.0 / profile.evaluation.prdc_k) + 1e-9
+
+    memorization = report["memorization"]
+    assert sum(memorization["hist"]) == len(ddim_set)
+    assert 0.0 <= memorization["mem_rate"] <= 1.0
+    # w_main 且 seed 0 的格位要記下最近的 16 對，供 V12 使用（§4.7 第 4 項）。
+    assert len(memorization["nearest"]) == 16
+
+    assert 0.0 <= report["tstr"]["accuracy"] <= 1.0
+    assert len(report["trts"]["confusion"]) == 10
+    assert report["efficiency"]["nfe"] == ddim_cell.nfe
