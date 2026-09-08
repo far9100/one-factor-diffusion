@@ -19,13 +19,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import torch
 
-from genlab.config import get_profile
+from genlab.config import get_profile, replace
 from genlab.data import load_split
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample
+from genlab.diffusion.latent import load_latent_wrapper
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.eval.classifier_metrics import load_judge
-from genlab.eval.efficiency import efficiency_report, forward_gflops, parameter_count
+from genlab.eval.efficiency import (
+    count_gflops,
+    efficiency_report,
+    forward_gflops,
+    parameter_count,
+)
 from genlab.eval.report import evaluate_generated_set
 from genlab.generate import (
     generate_set,
@@ -41,7 +47,7 @@ from genlab.utils import metadata_block, read_json, setup_runtime, utc_timestamp
 
 CELLS_DIR = Path("results/cells")
 TRAIN_RESULTS_DIR = Path("results/train")
-IMPLEMENTED_MODELS = ("ddpm_unet_pixel",)
+IMPLEMENTED_MODELS = ("ddpm_unet_pixel", "ddpm_unet_latent")
 
 
 def build_sampler(cell: Cell, model, schedule: NoiseSchedule):
@@ -80,7 +86,7 @@ def build_sampler(cell: Cell, model, schedule: NoiseSchedule):
     return sampler
 
 
-def ensure_generated(cell: Cell, model, schedule, profile, device) -> tuple:
+def ensure_generated(cell: Cell, model, schedule, profile, device, wrapper=None) -> tuple:
     """生成集合缺了或過期就重生成，否則直接讀回（§2.4 第 3 條）。"""
     pt_path, json_path = generated_paths(cell.cell_id)
     if pt_path.exists() and json_path.exists() and not generated_is_stale(cell.cell_id):
@@ -94,7 +100,10 @@ def ensure_generated(cell: Cell, model, schedule, profile, device) -> tuple:
     print(f"生成 {profile.evaluation.images_per_class * 10} 張……")
     images, labels, generation = generate_set(
         build_sampler(cell, model, schedule),
-        sample_shape=(profile.unet.in_channels, 28, 28),
+        # 潛空間的取樣器在 (4, 7, 7) 上跑，`to_pixels` 負責 unscale 加 decode；
+        # clamp 與 uint8 量化仍然只在 `generate_set` 對**解碼後的像素**做一次（§4.6）。
+        sample_shape=wrapper.latent_shape if wrapper else (profile.unet.in_channels, 28, 28),
+        to_pixels=wrapper.decode if wrapper else None,
         n_per_class=profile.evaluation.images_per_class,
         batch_size=profile.evaluation.generation_batch,
         gen_seed=cell.gen_seed,
@@ -131,7 +140,7 @@ def main() -> int:
     cell = parse_cell_id(args.cell)
     if cell.model not in IMPLEMENTED_MODELS:
         raise NotImplementedError(
-            f"{cell.model} 尚未實作；Phase 2 只有 {IMPLEMENTED_MODELS}，其餘依 §5 分別在 Phase 3–5 接上"
+            f"{cell.model} 尚未實作；目前有 {IMPLEMENTED_MODELS}，其餘依 §5 分別在 Phase 4–5 接上"
         )
 
     start = utc_timestamp()
@@ -151,10 +160,23 @@ def main() -> int:
     checkpoint = CHECKPOINT_DIR / f"{prefix}{cell.model}_s{cell.train_seed}.pt"
     if not checkpoint.exists():
         raise FileNotFoundError(f"缺少 {checkpoint}；請先訓練該模型")
-    model = load_ema_model(UNet(profile.unet), checkpoint, device)
+    # 軸向 C：先載入自編碼器，擴散網路的進出通道換成 z_ch（§4.4）。
+    # §4.8：三個 axis C 種子共用同一個 ae_s0。
+    wrapper = None
+    unet_config = profile.unet
+    if cell.model == "ddpm_unet_latent":
+        ae_path = CHECKPOINT_DIR / f"{prefix}ae_s0.pt"
+        if not ae_path.exists():
+            raise FileNotFoundError(f"缺少 {ae_path}；請先跑 scripts/train_ae.py")
+        wrapper = load_latent_wrapper(ae_path, profile.ae, device)
+        z_ch = profile.ae.z_channels
+        unet_config = replace(profile.unet, in_channels=z_ch, out_channels=z_ch)
+        print(f"latent    : {ae_path}，scale_factor {wrapper.scale_factor:.4f}")
+
+    model = load_ema_model(UNet(unet_config), checkpoint, device)
 
     print("\n=== 生成 ===")
-    generated, generation = ensure_generated(cell, model, schedule, profile, device)
+    generated, generation = ensure_generated(cell, model, schedule, profile, device, wrapper)
 
     print("\n=== 評估 ===")
     judge = load_judge(profile.classifier, CHECKPOINT_DIR / "judge.pt", device)
@@ -164,13 +186,35 @@ def main() -> int:
     train_json = TRAIN_RESULTS_DIR / f"{cell.model}_s{cell.train_seed}.json"
     train_seconds = read_json(train_json)["total_seconds"] if train_json.exists() else None
 
+    # 軸向 C 的四個額外欄位（§4.7 第 5 項）。解碼器的 FLOPs 分開記，而且它**每張影像只跑一次**，
+    # 不隨 NFE 放大——擴散在潛空間走 1000 步，解碼只發生在最後。把它併進 gflops_forward
+    # 會讓每張影像的總成本被高估 1000 倍。
+    ae_fields: dict = {}
+    if wrapper is not None:
+        ae_json = TRAIN_RESULTS_DIR / "ae_s0.json"
+        decoder = wrapper.autoencoder.decoder
+        latent_probe = torch.zeros(1, *wrapper.latent_shape, device=device)
+        ae_fields = {
+            "params_ae": parameter_count(wrapper.autoencoder),
+            "params_decoder": parameter_count(decoder),
+            "gflops_decoder": count_gflops(lambda: decoder(latent_probe)),
+            "ae_train_seconds": (
+                read_json(ae_json)["ae_train_seconds"] if ae_json.exists() else None
+            ),
+        }
+
+    # 擴散網路的單次前向要在它**實際跑的形狀**上量：像素是 (1, 28, 28)，潛空間是 (4, 7, 7)。
+    # 用錯形狀不會報錯，只會讓軸向 C 的成本看起來和基準一樣。
+    forward_shape = wrapper.latent_shape if wrapper else (profile.unet.in_channels, 28, 28)
+
     efficiency = efficiency_report(
         params=parameter_count(model),
-        gflops_forward=forward_gflops(model, (profile.unet.in_channels, 28, 28)),
+        gflops_forward=forward_gflops(model, forward_shape),
         nfe=cell.nfe,
         train_seconds=train_seconds,
         gen_seconds=generation["generation_seconds"],
         gen_seconds_per_image=generation["generation_seconds_per_image"],
+        **ae_fields,
     )
 
     report = evaluate_generated_set(

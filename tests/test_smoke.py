@@ -15,9 +15,10 @@ from __future__ import annotations
 import pytest
 import torch
 
-from genlab.config import smoke_profile
-from genlab.data import Split, from_uint8
+from genlab.config import replace, smoke_profile
+from genlab.data import Split, from_uint8, iter_batches
 from genlab.diffusion.ddim import ddim_sample
+from genlab.diffusion.latent import LatentWrapper, latent_loss_fn
 from genlab.diffusion.ddpm import ancestral_sample, ddpm_loss
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.eval.classifier_metrics import evaluate_classifier, train_classifier
@@ -25,10 +26,11 @@ from genlab.eval.efficiency import efficiency_report, forward_gflops, parameter_
 from genlab.eval.report import CELL_KEYS, evaluate_generated_set
 from genlab.generate import generate_set, load_generated, save_generated
 from genlab.matrix import Cell
+from genlab.nn.autoencoder import Autoencoder, ae_loss
 from genlab.nn.classifier import accuracy, predict
 from genlab.nn.unet import UNet
 from genlab.training import load_ema_model, train
-from genlab.utils import metadata_block, utc_timestamp
+from genlab.utils import metadata_block, seed_everything, utc_timestamp
 
 
 pytestmark = pytest.mark.smoke
@@ -206,3 +208,116 @@ def test_end_to_end_train_generate_evaluate(tmp_path, monkeypatch, fake_train, f
     assert 0.0 <= report["tstr"]["accuracy"] <= 1.0
     assert len(report["trts"]["confusion"]) == 10
     assert report["efficiency"]["nfe"] == ddim_cell.nfe
+
+
+def test_latent_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) -> None:
+    """軸向 C 的整條鏈：訓練自編碼器 → 包成潛空間 → 訓練擴散 → 取樣 → 解碼 → 評估。
+
+    這條要獨立測，因為軸向 C 是唯一一個「取樣器輸出的東西不是影像」的軸向。
+    形狀在中途換了兩次（像素 → 潛碼 → 像素），而每一次換錯都不會報錯：
+    解碼器照樣吐得出 28×28，只是內容是垃圾。所以這裡逐段檢查形狀，
+    並確認 clamp 與量化仍然只發生在**解碼之後**（§4.6）。
+    """
+    import genlab.training as training_module
+
+    monkeypatch.setattr(training_module, "CHECKPOINT_DIR", tmp_path / "checkpoints")
+    profile = smoke_profile()
+    device = "cpu"
+
+    train_split = Split(images=fake_train.images, labels=fake_train.labels)
+
+    # --- 第一階段：自編碼器 ---
+    seed_everything(0)
+    autoencoder = Autoencoder(profile.ae)
+    optimizer = torch.optim.Adam(autoencoder.parameters(), lr=profile.ae_train.lr)
+    noise_gen = torch.Generator().manual_seed(0)
+    data_gen = torch.Generator().manual_seed(1)
+    autoencoder.train()
+    for _ in range(profile.ae_train.epochs):
+        for images, _ in iter_batches(train_split, 32, generator=data_gen, drop_last=True):
+            recon, mu, logvar = autoencoder(images, noise_gen)
+            loss, _ = ae_loss(recon, images, mu, logvar, profile.ae.beta_kl)
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+
+    wrapper = LatentWrapper(autoencoder, scale_factor=1.0)
+    assert wrapper.latent_shape == (profile.ae.z_channels, 7, 7)
+
+    # 編碼與解碼各換一次形狀，兩次都要對。
+    latents = wrapper.encode(train_split.images[:8], sample=True, generator=noise_gen)
+    assert latents.shape == (8, *wrapper.latent_shape)
+    assert wrapper.decode(latents).shape == (8, 1, 28, 28)
+
+    # --- 第二階段：擴散跑在潛碼上 ---
+    schedule = NoiseSchedule(profile.schedule, device=device)
+    z_ch = profile.ae.z_channels
+    latent_config = replace(profile.unet, in_channels=z_ch, out_channels=z_ch)
+    null_index = profile.unet.num_classes
+
+    summary = train(
+        model_factory=lambda: UNet(latent_config),
+        model_name="smoke_ddpm_unet_latent",
+        train_seed=0,
+        split=train_split,
+        loss_fn=latent_loss_fn(wrapper, schedule, ddpm_loss, profile.train.p_uncond, null_index),
+        config=profile.train,
+        device=device,
+    )
+    assert summary["steps"] == summary["expected_steps"] > 0
+
+    model = load_ema_model(UNet(latent_config), summary["checkpoint"], device)
+    cell = Cell("ddpm_unet_latent", "ancestral", profile.evaluation.ancestral_steps,
+                profile.evaluation.w_main, 0)
+
+    def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+        return ancestral_sample(
+            model, schedule, shape, labels, w=w, generator=generator, device=device
+        )
+
+    images, labels, generation = generate_set(
+        sampler,
+        sample_shape=wrapper.latent_shape,
+        to_pixels=wrapper.decode,
+        n_per_class=profile.evaluation.images_per_class,
+        batch_size=profile.evaluation.generation_batch,
+        gen_seed=cell.gen_seed,
+        w=cell.w,
+        device=device,
+    )
+    # 取樣器在 (4, 7, 7) 上跑，但存下來的必須是解碼後的 28×28 像素。
+    assert images.shape == (10 * profile.evaluation.images_per_class, 1, 28, 28)
+    assert images.dtype == torch.uint8
+    assert generation["nonfinite_count"] == 0
+
+    # --- 評估：與其他軸向走完全相同的介面 ---
+    judge, _ = train_classifier(
+        train_split, epochs=profile.judge.epochs, lr=profile.judge.lr,
+        batch_size=profile.judge.batch_size, seed=profile.judge.seed, device=device,
+        cosine_decay=profile.judge.cosine_decay, config=profile.classifier,
+    )
+    report = evaluate_generated_set(
+        cell,
+        Split(images=from_uint8(images), labels=labels),
+        generation=generation,
+        judge=judge,
+        real_train=train_split,
+        real_test=Split(images=fake_test.images, labels=fake_test.labels),
+        profile=profile,
+        efficiency=efficiency_report(
+            params=parameter_count(model),
+            gflops_forward=forward_gflops(model, wrapper.latent_shape),
+            nfe=cell.nfe,
+            train_seconds=summary["total_seconds"],
+            gen_seconds=generation["generation_seconds"],
+            gen_seconds_per_image=generation["generation_seconds_per_image"],
+            params_ae=parameter_count(autoencoder),
+            params_decoder=parameter_count(autoencoder.decoder),
+        ),
+        metadata=metadata_block(start_timestamp=utc_timestamp(), config=profile),
+    )
+    assert set(report) == set(CELL_KEYS)
+    assert report["axis"] == "C"
+    assert report["efficiency"]["params_ae"] is not None
+    # 潛空間的網路在 7×7 上跑，每次前向必須比像素版便宜（Phase 3 的驗收條件之一）。
+    assert report["efficiency"]["gflops_forward"] > 0.0

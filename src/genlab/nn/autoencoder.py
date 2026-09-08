@@ -179,10 +179,12 @@ def ae_loss(
     per_image_mse = (reconstruction - target).pow(2).flatten(1).sum(dim=1)
     per_image_kl = kl_divergence(mu, logvar)
     loss = (per_image_mse + beta_kl * per_image_kl).mean()
+    # 回報用的三個數先 detach：它們只是拿來印與記錄的，留著計算圖會讓
+    # `float()` 發出警告，也讓呼叫端有機會不小心把它們接回反向傳播。
     return loss, {
-        "mse": float(per_image_mse.mean()),
-        "kl": float(per_image_kl.mean()),
-        "loss": float(loss),
+        "mse": float(per_image_mse.mean().detach()),
+        "kl": float(per_image_kl.mean().detach()),
+        "loss": float(loss.detach()),
     }
 
 
