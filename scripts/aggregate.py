@@ -23,6 +23,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+import matplotlib
+
+matplotlib.use("Agg")  # 無視窗環境；必須在 pyplot 之前設定
+import matplotlib.pyplot as plt
+import torch
+
 from genlab.config import get_profile
 from genlab.utils import git_commit, read_json, setup_runtime, utc_timestamp
 
@@ -34,14 +40,27 @@ TABLES_DIR = RESULTS_DIR / "tables"
 FIGURES_DIR = Path("figures")
 INDEX_PATH = FIGURES_DIR / "index.html"
 
+
+def log_path() -> Path:
+    """`figures_log.json` 的位置，**每次呼叫時**由 FIGURES_DIR 算出。
+
+    做成函式而不是模組常數：常數在 import 時就固定了，測試用 monkeypatch 換掉
+    FIGURES_DIR 之後它仍然指向真正的 `figures/`，於是測試讀到的是倉庫裡的實際 log。
+    那種測試會因為檔名恰好相同而通過，卻完全沒有在測它以為在測的東西。
+    """
+    return FIGURES_DIR / "figures_log.json"
+
 # V 圖依軸向分組（plan.md §4.10 的檢視頁）。Phase 1F 只有基準這一組是實際存在的。
 AXIS_GROUPS = [
-    ("baseline", "基準 DDPM", ["V4", "V6", "V10"]),
-    ("A", "軸向 A：DDIM 取樣器", []),
+    ("baseline", "基準 DDPM", ["V1", "V3", "V4", "V6", "V10", "V11"]),
+    ("A", "軸向 A：DDIM 取樣器", ["V2", "V12"]),
     ("B", "軸向 B：Flow Matching 目標", []),
     ("C", "軸向 C：潛空間", []),
     ("D", "軸向 D：DiT 骨幹", []),
 ]
+
+# F 系列不分軸向：每一張都是跨設定的比較。
+F_SERIES_IDS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"]
 
 STYLE = """
 body { font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
@@ -284,11 +303,451 @@ def write_main_table(cells: list[dict], w_main: float) -> Path:
     return path
 
 
-def load_figure_log() -> dict:
-    path = FIGURES_DIR / "figures_log.json"
+# --------------------------------------------------------------------------------------
+# F 系列：只從 results/ 的 JSON 畫（plan.md §4.10）
+# --------------------------------------------------------------------------------------
+
+# 五個主設定的線條樣式。順序與 MAIN_CONFIGURATIONS 一致，讓每張圖的顏色對應同一個設定。
+SERIES_STYLE = {
+    "baseline": ("#1f77b4", "o"),
+    "A: ddim50": ("#d62728", "s"),
+    "B: euler50": ("#2ca02c", "^"),
+    "C: latent": ("#9467bd", "D"),
+    "D: DiT": ("#ff7f0e", "v"),
+}
+
+# PNG 內只放數字與 ASCII（規則 2）：matplotlib 的預設字型沒有中文字符。
+CAPTION_CAVEAT = (
+    "FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的 256 維特徵空間裡，"
+    "只在本專案內部可比，不能與論文的 Inception-FID 或 DINO 數字比較（§4.7 第 3 項）。"
+)
+
+
+def valid_cells(cells: list[dict]) -> list[dict]:
+    """只有 `valid` 的格位能進圖（§4.8）。"""
+    return [c for c in cells if c.get("valid", True)]
+
+
+def group_by_configuration(cells: list[dict]) -> dict:
+    """把格位依「主設定標籤」分組，同一個 (設定, w) 下的多個種子聚在一起。"""
+    groups: dict = {}
+    for label, model, sampler, steps in MAIN_CONFIGURATIONS:
+        for cell in cells:
+            if (cell["model"], cell["sampler"], cell["steps"]) == (model, sampler, steps):
+                groups.setdefault(label, {}).setdefault(cell["w"], []).append(cell)
+    return groups
+
+
+def _save(figure, path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(path, bbox_inches="tight", facecolor="white", dpi=160)
+    plt.close(figure)
+    return path
+
+
+def reference_lines() -> dict:
+    """真實天花板與 judge 的參考值；缺了就回空字典，圖照畫但不畫參考線。"""
+    path = REFERENCE_DIR / "real_ceiling.json"
     if not path.exists():
         return {}
-    return read_json(path).get("figures", {})
+    ref = read_json(path)
+    return {
+        "ceiling": ref.get("accuracy_mean"),
+        "judge": ref.get("judge_test_accuracy"),
+        "real_vs_real_fd": dig(ref.get("real_vs_real") or {}, "fd"),
+        "real_vs_real_n": dig(ref.get("real_vs_real") or {}, "n_per_side"),
+    }
+
+
+def make_f1(cells: list[dict]) -> dict | None:
+    """F1：六個面板對 w。最後一個面板是泛化落差 train_accuracy − TSTR。
+
+    落差自己就是一個診斷：TSTR 低而落差大，代表生成集合內部好學但與真實資料對不上
+    （分布偏移）；TSTR 低而落差也小，代表生成集合本身就難學（雜訊或模糊）。
+    只看 TSTR 分不出這兩種。
+    """
+    groups = group_by_configuration(valid_cells(cells))
+    if not groups:
+        return None
+    panels = [
+        ("TSTR", lambda c: dig(c, "tstr.accuracy")),
+        ("TRTS", lambda c: dig(c, "trts.accuracy")),
+        ("FD", lambda c: dig(c, "features.fd")),
+        ("density", lambda c: dig(c, "features.prdc.density")),
+        ("coverage", lambda c: dig(c, "features.prdc.coverage")),
+        ("generalisation gap", lambda c: dig(c, "tstr.train_accuracy") - dig(c, "tstr.accuracy")),
+    ]
+    refs = reference_lines()
+    figure, axes = plt.subplots(2, 3, figsize=(13, 7))
+    for axis, (title, getter) in zip(axes.flat, panels):
+        for label, by_w in groups.items():
+            colour, marker = SERIES_STYLE[label]
+            ws = sorted(by_w)
+            means, stds = [], []
+            for w in ws:
+                mean, std = mean_std([getter(c) for c in by_w[w]])
+                means.append(mean)
+                stds.append(std if std is not None else 0.0)
+            axis.errorbar(ws, means, yerr=stds, label=label, color=colour, marker=marker,
+                          capsize=3, linewidth=1.4, markersize=5)
+        if title == "TSTR" and refs.get("ceiling"):
+            axis.axhline(refs["ceiling"], color="#555", linestyle="--", linewidth=1,
+                         label="real ceiling")
+        if title == "TRTS" and refs.get("judge"):
+            axis.axhline(refs["judge"], color="#555", linestyle="--", linewidth=1, label="judge")
+        axis.set_title(title, fontsize=10)
+        axis.set_xlabel("guidance weight w", fontsize=8)
+        axis.grid(alpha=0.3)
+        axis.tick_params(labelsize=8)
+    axes.flat[0].legend(fontsize=7)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "guidance_sweep.png")
+    return {
+        "figure_id": "F1",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "caption": (
+            "F1 guidance 掃描。六個面板對 w，誤差棒是三個訓練種子的標準差。"
+            "最後一個面板是泛化落差（train_accuracy − TSTR）：TSTR 低而落差大代表生成集合"
+            "內部好學但與真實資料對不上（分布偏移），TSTR 低而落差也小代表生成集合本身就難學。"
+            "只看 TSTR 分不出這兩種。" + CAPTION_CAVEAT
+        ),
+    }
+
+
+def make_f2(cells: list[dict]) -> dict | None:
+    """F2：三個面板對步數（對數橫軸）。軸向 A 的核心圖。
+
+    第三個面板是每張影像的生成秒數——沒有它，「DDIM 掉了多少品質」就沒有對照的
+    「換到了多少速度」，而那正是這個軸向唯一想回答的問題。
+    """
+    families = {
+        "ddim (baseline weights)": ("ddpm_unet_pixel", "ddim"),
+        "euler (flow matching)": ("fm_unet_pixel", "euler"),
+    }
+    good = valid_cells(cells)
+    w_main = 2.0
+    panels = [
+        ("TSTR", "tstr.accuracy", False),
+        ("FD", "features.fd", False),
+        ("generation seconds per image", "efficiency.gen_seconds_per_image", True),
+    ]
+    drawn = False
+    figure, axes = plt.subplots(1, 3, figsize=(13, 4))
+    for axis, (title, path_, logy) in zip(axes, panels):
+        for label, (model, sampler) in families.items():
+            points = sorted(
+                {c["steps"]: c for c in good
+                 if c["model"] == model and c["sampler"] == sampler and c["w"] == w_main}.items()
+            )
+            if not points:
+                continue
+            drawn = True
+            axis.plot([s for s, _ in points], [dig(c, path_) for _, c in points],
+                      marker="o", label=label, linewidth=1.4)
+        # 祖先取樣是水平參考：它沒有步數可掃，走的一定是完整的 T。
+        ancestral = [c for c in good if c["sampler"] == "ancestral"
+                     and c["model"] == "ddpm_unet_pixel" and c["w"] == w_main]
+        if ancestral and title in ("TSTR", "FD"):
+            axis.axhline(dig(ancestral[0], path_), color="#555", linestyle="--",
+                         linewidth=1, label="ancestral-1000")
+        axis.set_xscale("log")
+        if logy:
+            axis.set_yscale("log")
+        axis.set_title(title, fontsize=10)
+        axis.set_xlabel("sampler steps", fontsize=8)
+        axis.grid(alpha=0.3, which="both")
+        axis.tick_params(labelsize=8)
+    if not drawn:
+        plt.close(figure)
+        return None
+    axes[0].legend(fontsize=7)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "steps.png")
+    return {
+        "figure_id": "F2",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "caption": (
+            "F2 步數掃描（w = 2）。橫軸是取樣步數（對數）。第三個面板是每張影像的生成秒數——"
+            "沒有它，「DDIM 掉了多少品質」就沒有對照的「換到了多少速度」。"
+            "Euler 與 DDIM 在相同步數下的差距**不能**歸因於目標函數本身："
+            "目標、它induce 的機率路徑與一階積分器是一起換掉的（§1.2 軸向 B）。" + CAPTION_CAVEAT
+        ),
+    }
+
+
+def make_f3(cells: list[dict]) -> dict | None:
+    """F3：品質對計算。橫軸是每張影像的 GFLOPs（= 單次前向 × NFE）。
+
+    這張圖回答「哪個技術用同樣的計算換到最多品質」——四個軸向的成本結構完全不同，
+    只比品質或只比速度都會得到片面的結論。
+    """
+    good = [c for c in valid_cells(cells) if c["w"] == 2.0]
+    if not good:
+        return None
+    refs = reference_lines()
+    figure, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+    for axis, (title, path_) in zip(axes, [("TSTR", "tstr.accuracy"), ("FD", "features.fd")]):
+        for cell in good:
+            gflops = dig(cell, "efficiency.gflops_forward") * dig(cell, "efficiency.nfe")
+            axis.scatter(gflops, dig(cell, path_), s=45, alpha=0.85)
+            axis.annotate(f"{cell['sampler']}{cell['steps']}", (gflops, dig(cell, path_)),
+                          fontsize=6, xytext=(4, 3), textcoords="offset points")
+        if title == "TSTR" and refs.get("ceiling"):
+            axis.axhline(refs["ceiling"], color="#555", linestyle="--", linewidth=1,
+                         label="real ceiling")
+            axis.legend(fontsize=7)
+        axis.set_xscale("log")
+        axis.set_title(title, fontsize=10)
+        axis.set_xlabel("GFLOPs per image (forward x NFE)", fontsize=8)
+        axis.grid(alpha=0.3, which="both")
+        axis.tick_params(labelsize=8)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "quality_vs_compute.png")
+    return {
+        "figure_id": "F3",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "caption": (
+            "F3 品質對計算（w = 2）。橫軸是每張影像的 GFLOPs，等於單次前向的 GFLOPs 乘以 NFE。"
+            "四個軸向的成本結構不同——潛空間讓單次前向便宜、DDIM 讓步數變少——"
+            "只比品質或只比速度都會得到片面的結論。" + CAPTION_CAVEAT
+        ),
+    }
+
+
+def make_f4(cells: list[dict]) -> dict | None:
+    """F4：TSTR 與 TRTS 的混淆矩陣並排。
+
+    兩列問的是不同的問題：TSTR 的矩陣顯示「用生成資料學到的分類器在真實資料上把什麼
+    弄混」，TRTS 的顯示「模型被要求畫 c 時實際畫出了什麼」。後者才是生成端的錯誤。
+    """
+    good = [c for c in valid_cells(cells) if c["w"] == 2.0 and c["train_seed"] == 0]
+    labelled = [(label, next((c for c in good
+                              if (c["model"], c["sampler"], c["steps"]) == (m, s, st)), None))
+                for label, m, s, st in MAIN_CONFIGURATIONS]
+    present = [(label, cell) for label, cell in labelled if cell is not None]
+    if not present:
+        return None
+
+    figure, axes = plt.subplots(2, len(present), figsize=(2.6 * len(present) + 1, 5.8),
+                                squeeze=False)
+    for column, (label, cell) in enumerate(present):
+        for row, key in enumerate(("tstr", "trts")):
+            axis = axes[row][column]
+            matrix = torch.tensor(cell[key]["confusion"], dtype=torch.float64)
+            normalised = matrix / matrix.sum(dim=1, keepdim=True).clamp_min(1)
+            axis.imshow(normalised, cmap="Blues", vmin=0, vmax=1, interpolation="nearest")
+            for i in range(10):
+                for j in range(10):
+                    value = float(normalised[i, j])
+                    if value >= 0.01:
+                        axis.text(j, i, f"{value * 100:.0f}", ha="center", va="center",
+                                  fontsize=4.5, color="white" if value > 0.5 else "black")
+            axis.set_xticks(range(10))
+            axis.set_yticks(range(10))
+            axis.tick_params(labelsize=5, length=0)
+            if row == 0:
+                axis.set_title(label, fontsize=8)
+            if column == 0:
+                axis.set_ylabel(f"{key.upper()}\n(rows = true/asked)", fontsize=7)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "confusion.png")
+    return {
+        "figure_id": "F4",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "caption": (
+            "F4 混淆矩陣（w = 2，種子 0），列已正規化，格內是百分比（≥ 1% 才標）。"
+            "上排 TSTR：用生成資料訓練的分類器在真實測試集上把什麼弄混。"
+            "下排 TRTS：模型被要求畫某個類別時，judge 實際讀成了什麼——"
+            "**列是要求的類別、行是 judge 的判斷**，所以「叫它畫 4 卻畫成 9」有固定的位置。"
+            "只有下排是生成端的錯誤。"
+        ),
+    }
+
+
+def make_f5(cells: list[dict]) -> dict | None:
+    """F5：逐類的 TSTR 與 TRTS 長條圖。
+
+    整體準確率會把「某一類特別差」平均掉。MNIST 的 4／9 與 3／5／8 本來就容易混，
+    逐類看才知道生成器是全面均勻地差一點，還是壞在特定幾類。
+    """
+    groups = group_by_configuration(valid_cells(cells))
+    if not groups:
+        return None
+    refs = REFERENCE_DIR / "judge.json"
+    judge_per_class = read_json(refs)["test_per_class"] if refs.exists() else None
+
+    figure, axes = plt.subplots(1, 2, figsize=(13, 4))
+    width = 0.8 / max(len(groups), 1)
+    for axis, (title, key) in zip(axes, [("TSTR", "tstr"), ("TRTS", "trts")]):
+        for offset, (label, by_w) in enumerate(groups.items()):
+            cells_at_main = by_w.get(2.0, [])
+            if not cells_at_main:
+                continue
+            per_class = [
+                mean_std([c[key]["per_class"][k] for c in cells_at_main])[0] for k in range(10)
+            ]
+            colour, _ = SERIES_STYLE[label]
+            axis.bar([k + offset * width - 0.4 for k in range(10)], per_class,
+                     width=width, label=label, color=colour, alpha=0.85)
+        if judge_per_class is not None:
+            axis.scatter(range(10), judge_per_class, marker="_", s=140, color="#333",
+                         label="judge on real", zorder=5)
+        axis.set_title(f"{title} per class (w = 2)", fontsize=10)
+        axis.set_xticks(range(10))
+        axis.set_xlabel("class", fontsize=8)
+        axis.set_ylim(0, 1.02)
+        axis.grid(alpha=0.3, axis="y")
+        axis.tick_params(labelsize=8)
+    axes[0].legend(fontsize=7)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "per_class.png")
+    return {
+        "figure_id": "F5",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "caption": (
+            "F5 逐類準確率（w = 2），長條是各設定、橫槓是 judge 在真實測試集上的逐類值。"
+            "整體準確率會把「某一類特別差」平均掉；MNIST 的 4／9 與 3／5／8 本來就容易混，"
+            "逐類看才知道生成器是全面均勻地差一點，還是壞在特定幾類。"
+        ),
+    }
+
+
+def make_f7(cells: list[dict]) -> dict | None:
+    """F7：生成集合到訓練集的最近鄰距離直方圖，疊在真實資料的 null 分布上。
+
+    `mem_rate` 只是一個比例，它分不出「少數幾張近似複製」與「整個分布往訓練集偏移」。
+    直方圖分得出：前者是左尾多了一小撮，後者是整條分布往左平移。
+    """
+    good = [c for c in valid_cells(cells) if c["w"] == 2.0 and c["train_seed"] == 0]
+    if not good:
+        return None
+    sanity_path = REFERENCE_DIR / "metric_sanity.json"
+    null_hist = read_json(sanity_path).get("null_hist") if sanity_path.exists() else None
+
+    figure, axes = plt.subplots(1, len(good), figsize=(3.2 * len(good) + 1, 3.4), squeeze=False)
+    for axis, cell in zip(axes[0], good):
+        hist = cell["memorization"]["hist"]
+        edges = [i * 8.0 / len(hist) for i in range(len(hist))]
+        if null_hist:
+            scale = sum(hist) / max(sum(null_hist), 1)
+            axis.bar(edges, [v * scale for v in null_hist], width=8.0 / len(hist),
+                     color="#bbb", label="real test (null)", align="edge")
+        axis.bar(edges, hist, width=8.0 / len(hist), color="#1f77b4", alpha=0.7,
+                 label="generated", align="edge")
+        axis.axvline(cell["memorization"]["tau"], color="#d62728", linestyle="--", linewidth=1.2)
+        axis.set_title(
+            f"{cell['sampler']}{cell['steps']}\nmem_rate {cell['memorization']['mem_rate']:.4f}",
+            fontsize=8,
+        )
+        axis.set_xlabel("L2 to nearest training image", fontsize=7)
+        axis.tick_params(labelsize=7)
+        axis.grid(alpha=0.3, axis="y")
+    axes[0][0].legend(fontsize=6)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "memorization_hist.png")
+    return {
+        "figure_id": "F7",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "caption": (
+            "F7 最近鄰距離分布（w = 2，種子 0）。灰色是真實測試影像的 null 分布（已依張數縮放），"
+            "藍色是生成影像，紅色虛線是 τ_mem。`mem_rate` 只是紅線左邊的比例，"
+            "它分不出「少數幾張近似複製」（左尾多一小撮）與「整個分布往訓練集偏移」（整條左移）——"
+            "直方圖分得出。CFG 的 w 越大分布越往左，原因是樣本趨於典型樣貌而不是抄襲（§4.7 第 4 項）。"
+        ),
+    }
+
+
+def make_f8(cells: list[dict]) -> dict | None:
+    """F8：FD 的有限樣本地板隨 n 的變化。
+
+    FD 對樣本數有系統性的正偏差：兩批**同分布**的真實資料，n 越小 FD 越高。
+    所以「A 的 FD 比 B 高 2」只有在 2 明顯高於這條地板時才代表分布真的不同。
+    """
+    sanity_path = REFERENCE_DIR / "metric_sanity.json"
+    if not sanity_path.exists():
+        return None
+    sanity = read_json(sanity_path)
+    floor = sanity.get("fd_floor") or {}
+    if not floor:
+        return None
+
+    ns = sorted(int(k) for k in floor)
+    means = [floor[str(n)]["mean"] for n in ns]
+
+    figure, axis = plt.subplots(figsize=(6.5, 4.2))
+    axis.plot(ns, means, marker="o", color="#333", label="real vs real (test halves)")
+
+    refs = reference_lines()
+    if refs.get("real_vs_real_fd") is not None:
+        axis.scatter([refs["real_vs_real_n"]], [refs["real_vs_real_fd"]], marker="*", s=160,
+                     color="#d62728", zorder=5,
+                     label=f"operating point n={refs['real_vs_real_n']} (train subset vs test)")
+
+    for cell in [c for c in valid_cells(cells) if c["w"] == 2.0 and c["train_seed"] == 0]:
+        axis.axhline(dig(cell, "features.fd"), linestyle="--", linewidth=1, alpha=0.7,
+                     label=f"{cell['sampler']}{cell['steps']}")
+    axis.set_xscale("log")
+    axis.set_xlabel("n per side", fontsize=9)
+    axis.set_ylabel("FD", fontsize=9)
+    axis.grid(alpha=0.3, which="both")
+    axis.legend(fontsize=7)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "fd_floor.png")
+    return {
+        "figure_id": "F8",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "caption": (
+            "F8 FD 的有限樣本地板。黑線是兩批**同分布**的真實測試影像之間的 FD——"
+            "它不是 0，而且 n 越小越高，這是 FD 的系統性正偏差。"
+            "紅星是實際的操作點（n = 10,000，訓練子集對測試集），格位的 FD 就在那個規模上量的；"
+            "§4.7 第 3 項指定的地板是這一點，不是 5,000 那一列（後者的偏差約為兩倍）。"
+            "虛線是各設定的 FD：只有明顯高出地板的差距才代表分布真的不同。" + CAPTION_CAVEAT
+        ),
+    }
+
+
+F_SERIES = [make_f1, make_f2, make_f3, make_f4, make_f5, make_f7, make_f8]
+
+
+def build_f_series(cells: list[dict]) -> list[dict]:
+    """畫出所有輸入齊備的 F 圖，回傳它們的紀錄。"""
+    records = []
+    for producer in F_SERIES:
+        record = producer(cells)
+        if record is not None:
+            records.append(record)
+    return records
+
+
+
+def merge_f_series_into_log(records: list[dict]) -> None:
+    """把 F 圖的紀錄併進 `figures_log.json`，不動 V 系列的條目。
+
+    兩支腳本共用同一份 log：`figures.py` 寫 V、這裡寫 F。逐 id 更新而不是整份覆寫，
+    否則跑一次 `aggregate.py` 就會把 V 系列的紀錄清掉，而 index 上的圖會全部消失。
+    """
+    path = log_path()
+    log = read_json(path) if path.exists() else {}
+    log.setdefault("figures", {})
+    for record in records:
+        log["figures"][record["figure_id"]] = [record]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        __import__("json").dumps(log, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+def load_figure_log() -> dict:
+    path = log_path()
+    if not path.exists():
+        return {}
+    figures = read_json(path).get("figures", {})
+    # 每個 id 對應一份清單。舊的 log 每個 id 只存一筆紀錄（V2／V12 出現之前的形狀），
+    # 在這裡就地正規化——一份沒重跑過的舊 log 不該讓整頁生不出來，
+    # 而那正是這頁唯一的用途：先看看目前有什麼。
+    return {
+        fid: (records if isinstance(records, list) else [records])
+        for fid, records in figures.items()
+    }
 
 
 def figure_section(log: dict) -> list[str]:
@@ -317,6 +776,24 @@ def figure_section(log: dict) -> list[str]:
             )
     return out
 
+
+
+def f_series_section(log: dict) -> list[str]:
+    """F 系列：跨設定的比較圖，不分軸向。"""
+    out = ["<h2>F 系列：從 JSON 畫的圖</h2>"]
+    records = [r for fid in F_SERIES_IDS for r in log.get(fid, [])
+               if (FIGURES_DIR / r["file"]).exists()]
+    if not records:
+        out.append('<p class="empty">尚未產生。</p>')
+        return out
+    for record in records:
+        out.append(
+            "<figure>"
+            f'<img src="{esc(record["file"])}" alt="{esc(record.get("figure_id", ""))}">'
+            f"<figcaption><strong>{esc(record.get('figure_id', ''))}</strong>　"
+            f"{esc(record.get('caption', ''))}</figcaption></figure>"
+        )
+    return out
 
 def cell_section() -> list[str]:
     """格位瀏覽器。Phase 2 之前 `results/cells/` 是空的。"""
@@ -408,6 +885,7 @@ def build_index() -> str:
         "V4／V6／V10 已產生；表格、F 系列圖與格位瀏覽器要等 Phase 2 的評估流程。</p>",
     ]
     parts += training_section()
+    parts += f_series_section(log)
     parts += figure_section(log)
     parts += cell_section()
     parts += reference_section()
@@ -428,6 +906,10 @@ def main() -> int:
     cells = load_cells()
     valid_count = sum(1 for c in cells if c.get("valid", True))
     print(f"cells   : {len(cells)} 格（有效 {valid_count}）")
+    f_records = build_f_series(cells)
+    print(f"F 系列  : {len(f_records)} 張")
+    merge_f_series_into_log(f_records)
+
     csv_path = write_all_cells_csv(cells)
     table_path = write_main_table(cells, get_profile(args.smoke).evaluation.w_main)
     print(f"已寫入 {csv_path}")

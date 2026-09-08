@@ -1,0 +1,325 @@
+{
+  "kind": "metric_sanity",
+  "fd_real_vs_real_halves": 2.696646420263278,
+  "fd_noise_vs_real": 12196.440467011354,
+  "prdc_real_vs_real": {
+    "precision": 0.9489848604153248,
+    "recall": 0.9418027584347847,
+    "density": 1.0041741047888042,
+    "coverage": 0.9672428569578413,
+    "k": 5,
+    "per_class": {
+      "precision": [
+        0.9369918699186993,
+        0.9693140794223827,
+        0.9663366336633663,
+        0.9358717434869739,
+        0.9504761904761905,
+        0.9486607142857142,
+        0.9665970772442588,
+        0.9458917835671342,
+        0.9306122448979592,
+        0.9390962671905697
+      ],
+      "recall": [
+        0.9487704918032788,
+        0.9466437177280551,
+        0.9411764705882353,
+        0.933463796477495,
+        0.9606126914660831,
+        0.9391891891891891,
+        0.9394572025052191,
+        0.9546313799621928,
+        0.9400826446280992,
+        0.914
+      ],
+      "density": [
+        0.9796747967479676,
+        1.0490974729241878,
+        1.0811881188118813,
+        0.9567134268537073,
+        0.9714285714285713,
+        1.0370535714285714,
+        1.001670146137787,
+        0.9995991983967935,
+        0.9971428571428571,
+        0.968172888015717
+      ],
+      "coverage": [
+        0.9508196721311476,
+        0.972461273666093,
+        0.9753320683111955,
+        0.9452054794520548,
+        0.9649890590809628,
+        0.9617117117117117,
+        0.9770354906054278,
+        0.9735349716446126,
+        0.9793388429752067,
+        0.972
+      ]
+    }
+  },
+  "tau": 1.2848130770617892,
+  "null_rate": 0.0092,
+  "null_hist": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    5,
+    29,
+    47,
+    76,
+    72,
+    80,
+    53,
+    50,
+    42,
+    30,
+    22,
+    32,
+    36,
+    26,
+    61,
+    49,
+    99,
+    97,
+    150,
+    162,
+    149,
+    194,
+    199,
+    183,
+    215,
+    216,
+    239,
+    237,
+    231,
+    229,
+    211,
+    197,
+    191,
+    170,
+    137,
+    132,
+    115,
+    85,
+    101,
+    65,
+    64,
+    47,
+    43,
+    41,
+    20,
+    18,
+    13,
+    9,
+    9,
+    7,
+    3,
+    2,
+    1,
+    3,
+    3,
+    2
+  ],
+  "calibration_count": 5000,
+  "measurement_count": 5000,
+  "fd_floor": {
+    "500": {
+      "mean": 24.47270239597189,
+      "draws": [
+        27.688790121203056,
+        21.995869575056986,
+        23.733447491655625
+      ]
+    },
+    "1000": {
+      "mean": 11.0071480805074,
+      "draws": [
+        11.069278357028907,
+        10.712813474886389,
+        11.239352409606909
+      ]
+    },
+    "2000": {
+      "mean": 5.994784973953756,
+      "draws": [
+        6.78304576610617,
+        5.294853946474177,
+        5.906455209280921
+      ]
+    },
+    "5000": {
+      "mean": 2.4201366645744806,
+      "draws": [
+        2.576140879198647,
+        2.498196563395595,
+        2.1860725511292003
+      ]
+    }
+  },
+  "metadata": {
+    "start_timestamp": "2026-09-08T00:30:46+00:00",
+    "end_timestamp": "2026-09-08T00:30:47+00:00",
+    "argv": [
+      "scripts/reference.py",
+      "--ceiling",
+      "--sanity"
+    ],
+    "git_commit": "d51a33949fbfd4b8342a2a3b04d70baaa93cb95c",
+    "torch": "2.11.0+cu128",
+    "cuda": "12.8",
+    "cudnn": 91900,
+    "gpu": "NVIDIA GeForce RTX 5070",
+    "config": {
+      "name": "default",
+      "smoke": false,
+      "schedule": {
+        "num_timesteps": 1000,
+        "beta_start": 0.0001,
+        "beta_end": 0.02,
+        "MAX_BETA": 0.999
+      },
+      "unet": {
+        "in_channels": 1,
+        "out_channels": 1,
+        "base_channels": 64,
+        "channel_mults": [
+          1,
+          2,
+          4
+        ],
+        "num_res_blocks": 2,
+        "num_groups": 8,
+        "attention_levels": [
+          1
+        ],
+        "attention_in_bottleneck": true,
+        "num_heads": 4,
+        "time_embed_dim": 256,
+        "num_classes": 10
+      },
+      "dit": {
+        "image_size": 28,
+        "in_channels": 1,
+        "patch_size": 2,
+        "hidden_size": 256,
+        "num_heads": 4,
+        "depth": 10,
+        "mlp_ratio": 4.0,
+        "time_embed_dim": 256,
+        "num_classes": 10
+      },
+      "ae": {
+        "in_channels": 1,
+        "channels": [
+          32,
+          64,
+          128
+        ],
+        "z_channels": 4,
+        "beta_kl": 0.0001,
+        "num_groups": 8
+      },
+      "classifier": {
+        "channels": [
+          32,
+          64,
+          128
+        ],
+        "pool_after": [
+          true,
+          true,
+          false
+        ],
+        "adaptive_size": 4,
+        "feature_dim": 256,
+        "dropout": 0.5,
+        "num_classes": 10
+      },
+      "train": {
+        "batch_size": 128,
+        "epochs": 40,
+        "lr": 0.0002,
+        "betas": [
+          0.9,
+          0.999
+        ],
+        "weight_decay": 0.0,
+        "grad_clip": 1.0,
+        "ema_decay": 0.999,
+        "p_uncond": 0.1,
+        "drop_last": true,
+        "train_images": null
+      },
+      "ae_train": {
+        "batch_size": 128,
+        "epochs": 30,
+        "lr": 0.001
+      },
+      "judge": {
+        "batch_size": 64,
+        "epochs": 20,
+        "lr": 0.001,
+        "cosine_decay": true,
+        "seed": 12345,
+        "min_test_accuracy": 0.99,
+        "enforce_min_accuracy": true
+      },
+      "evaluation": {
+        "images_per_class": 1000,
+        "generation_batch": 250,
+        "tstr_epochs": 20,
+        "tstr_lr": 0.001,
+        "tstr_batch_size": 64,
+        "tstr_cosine_decay": true,
+        "prdc_k": 5,
+        "fd_ridge": 1e-06,
+        "mem_percentile": 1.0,
+        "mem_calibration_split": 0.5,
+        "mem_hist_bins": 64,
+        "mem_hist_max": 8.0,
+        "w_grid": [
+          1.0,
+          1.5,
+          2.0,
+          3.0,
+          5.0,
+          8.0
+        ],
+        "w_main": 2.0,
+        "step_grid": [
+          10,
+          20,
+          50,
+          100
+        ],
+        "ancestral_steps": 1000
+      },
+      "figures": {
+        "vis_steps": 50,
+        "vis_w": 2.0,
+        "snapshot_epochs": [
+          1,
+          2,
+          5,
+          10,
+          20,
+          40
+        ]
+      }
+    },
+    "seeds": {
+      "train": null,
+      "gen": null,
+      "tstr": null
+    },
+    "checkpoint": null,
+    "generated_file": null
+  }
+}
