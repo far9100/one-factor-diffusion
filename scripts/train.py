@@ -1,12 +1,13 @@
 # 訓練一個擴散網路（plan.md §4.5、§5 Phase 1 任務 4）。
 """四個模型共用這一支腳本。
 
-目前有基準 `ddpm_unet_pixel` 與潛空間的 `ddpm_unet_latent`；`fm_unet_pixel` 與
-`ddpm_dit_pixel` 分別在 Phase 4 與 Phase 5 接上。
+目前有基準 `ddpm_unet_pixel`、Flow Matching 的 `fm_unet_pixel` 與潛空間的
+`ddpm_unet_latent`；`ddpm_dit_pixel` 在 Phase 5 接上。
 
-軸向 C 的接法本身就是「單一變因」的示範：`training.train()` 一行都沒改，
-差別只有兩處——網路的進出通道換成 z_ch，以及損失在算之前先把影像編碼成潛碼。
-取樣器、訓練迴圈、EMA、排程全部沿用（§4.4、§4.6）。
+軸向 B 與 C 的接法本身就是「單一變因」的示範：`training.train()` 一行都沒改。
+軸向 B 只換掉損失那一行（ε 預測換成速度回歸）與訓練途中快照的取樣器；
+軸向 C 只換掉網路的進出通道（改成 z_ch）與「損失在算之前先把影像編碼成潛碼」。
+其餘——資料、訓練迴圈、EMA、批次、學習率、標籤丟棄——全部沿用（§4.4、§4.6）。
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from genlab.config import get_profile, replace
 from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ddpm_loss
+from genlab.diffusion.flow import euler_sample, flow_loss
 from genlab.diffusion.latent import latent_loss_fn, load_latent_wrapper
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.matrix import MODELS
@@ -38,7 +40,7 @@ from genlab.utils import (
 )
 
 
-IMPLEMENTED = ("ddpm_unet_pixel", "ddpm_unet_latent")
+IMPLEMENTED = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent")
 
 
 def main() -> int:
@@ -53,7 +55,7 @@ def main() -> int:
     if args.model not in IMPLEMENTED:
         raise NotImplementedError(
             f"{args.model} 尚未實作；目前有 {IMPLEMENTED}，"
-            "其餘依 §5 分別在 Phase 4（Flow Matching）與 Phase 5（DiT）接上"
+            "其餘依 §5 在 Phase 5（DiT）接上"
         )
 
     start = utc_timestamp()
@@ -65,13 +67,21 @@ def main() -> int:
     # 一次跑了半小時的正式訓練，或讓 --resume 從一個小網路續跑。
     run_name = f"smoke_{args.model}" if args.smoke else args.model
 
+    # 軸向 B：目標換成 Flow Matching。它沒有雜訊排程，下面那個 `schedule` 對它是死的
+    # （建了但不進損失，代價只是一次極小的建構），設定輸出因此也不印排程那一行——
+    # 印出一組不影響任何結果的 β 只會讓紀錄看起來像是它有作用。
+    is_flow = args.model == "fm_unet_pixel"
+
     print("=== 設定 ===")
     print(f"argv       : {' '.join(sys.argv)}")
     print(f"model      : {args.model}")
     print(f"train_seed : {args.train_seed}")
     print(f"profile    : {profile.name}")
     print(f"device     : {device}")
-    print(f"schedule   : T={profile.schedule.num_timesteps} β∈[{profile.schedule.beta_start:.3g}, {profile.schedule.beta_end:.3g}]")
+    if is_flow:
+        print("objective  : flow matching（線性路徑，t ~ U[0,1)，回歸速度 x_1 − x_0，無雜訊排程）")
+    else:
+        print(f"schedule   : T={profile.schedule.num_timesteps} β∈[{profile.schedule.beta_start:.3g}, {profile.schedule.beta_end:.3g}]")
     print(f"budget     : {profile.train.epochs} epochs, batch {profile.train.batch_size}, lr {profile.train.lr}")
     print(f"ema decay  : {profile.train.ema_decay}, p_uncond {profile.train.p_uncond}")
 
@@ -111,6 +121,10 @@ def main() -> int:
         # 標籤丟棄用的是同一個 generator，所以它也由訓練種子決定（§2.3 第 3 條）。
         mask = torch.rand(labels.shape, device=labels.device, generator=generator) < p_uncond
         dropped = torch.where(mask, torch.full_like(labels, null_index), labels)
+        # 軸向 B 換掉的就是這一個分支：路徑與被回歸的量不同，其餘（丟棄的機率、
+        # generator 的用法、抽樣的順序）完全相同。§1.2 的「單一變因」在程式上長這樣。
+        if is_flow:
+            return flow_loss(net, images, dropped, generator)
         return ddpm_loss(net, images, dropped, schedule, generator)
 
     # 潛空間的損失每一步都重新編碼一次（§4.4 的 on the fly）：先編碼好存起來的話，
@@ -138,19 +152,25 @@ def main() -> int:
     )
 
     def snapshot_fn(ema_model, epoch: int) -> None:  # noqa: ANN001
-        # ε 模型的視覺化取樣器固定是 DDIM（plan.md §4.10 規則 3）。Flow Matching 在
-        # Phase 4 接上時改用 Euler，潛空間在 Phase 3 於這裡多一層 decode。
-        images = ddim_sample(
-            ema_model,
-            schedule,
-            tuple(snapshot_noise.shape),
-            snapshot_labels,
+        # 視覺化取樣器：ε 模型是 DDIM-50，Flow Matching 是 Euler-50（§4.10 規則 3）。
+        # 兩者的步數與 w 都取自同一組 `profile.figures`，V9 的四張圖才可比。
+        common = dict(
             steps=profile.figures.vis_steps,
             w=profile.figures.vis_w,
             generator=torch.Generator(device=device).manual_seed(0),
             device=device,
             x_init=snapshot_noise,
         )
+        if is_flow:
+            # 這裡的 snapshot_noise 是 x_0（雜訊那一端）而不是 x_T；同一個張量，
+            # 只是位在路徑的相反兩端，所以 V9 的四個模型仍然共用同一批噪音。
+            images = euler_sample(
+                ema_model, tuple(snapshot_noise.shape), snapshot_labels, **common
+            )
+        else:
+            images = ddim_sample(
+                ema_model, schedule, tuple(snapshot_noise.shape), snapshot_labels, **common
+            )
         # 潛空間的取樣器輸出是潛碼，要先解碼回像素才看得懂（§4.6）。
         if is_latent:
             images = wrapper.decode(images)

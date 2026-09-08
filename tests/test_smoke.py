@@ -20,6 +20,7 @@ from genlab.data import Split, from_uint8, iter_batches
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.latent import LatentWrapper, latent_loss_fn
 from genlab.diffusion.ddpm import ancestral_sample, ddpm_loss
+from genlab.diffusion.flow import euler_sample, flow_loss
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.eval.classifier_metrics import evaluate_classifier, train_classifier
 from genlab.eval.efficiency import efficiency_report, forward_gflops, parameter_count
@@ -321,3 +322,118 @@ def test_latent_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) -> None
     assert report["efficiency"]["params_ae"] is not None
     # 潛空間的網路在 7×7 上跑，每次前向必須比像素版便宜（Phase 3 的驗收條件之一）。
     assert report["efficiency"]["gflops_forward"] > 0.0
+def test_flow_matching_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) -> None:
+    """軸向 B 的整條鏈：速度回歸訓練 → Euler 取樣 → 評估（§5 Phase 4 任務 4）。
+
+    這條要獨立測的理由和軸向 C 不同。軸向 C 是形狀會變，軸向 B 是**型別**會變：
+    時間輸入從 0…T−1 的 int64 換成 [0, 1) 的浮點數再乘 1000。正弦嵌入吃得下浮點數，
+    所以型別搞錯不會拋任何例外——網路照樣訓練、照樣生得出圖，只是它看到的時間軸
+    整個是錯的，而結果會長得像「Flow Matching 比較差」，也就是這個軸向本來就可能
+    得到的結論。整條鏈跑一次是唯一能在單元測試之外抓到這件事的方法。
+
+    同時釘住「單一變因」：網路用的是**沒有改過的** `profile.unet`，所以參數量必須與
+    基準的像素模型逐位元相同，差別只有損失與取樣器。
+    """
+    import genlab.training as training_module
+
+    monkeypatch.setattr(training_module, "CHECKPOINT_DIR", tmp_path / "checkpoints")
+    profile = smoke_profile()
+    device = "cpu"
+
+    train_split = Split(images=fake_train.images, labels=fake_train.labels)
+    null_index = profile.unet.num_classes
+
+    # --- 訓練：同一個 UNet，換掉的只有目標 ---
+    def loss_fn(net, images, labels, generator):  # noqa: ANN001
+        mask = torch.rand(labels.shape, device=labels.device, generator=generator) < profile.train.p_uncond
+        dropped = torch.where(mask, torch.full_like(labels, null_index), labels)
+        return flow_loss(net, images, dropped, generator)
+
+    summary = train(
+        model_factory=lambda: UNet(profile.unet),
+        model_name="smoke_fm_unet_pixel",
+        train_seed=0,
+        split=train_split,
+        loss_fn=loss_fn,
+        config=profile.train,
+        device=device,
+    )
+    assert summary["steps"] == summary["expected_steps"] > 0
+    assert summary["final_loss"] == summary["final_loss"], "損失是 NaN"
+    # 軸向 B 沒有雜訊排程可調，網路本身一個位元都沒動。
+    assert summary["params"] == parameter_count(UNet(profile.unet))
+
+    model = load_ema_model(UNet(profile.unet), summary["checkpoint"], device)
+    cell = Cell("fm_unet_pixel", "euler", profile.evaluation.step_grid[0], profile.evaluation.w_main, 0)
+    assert cell.axis == "B"
+
+    # --- 取樣：Euler，沒有 schedule 參數 ---
+    def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+        return euler_sample(
+            model, shape, labels, steps=cell.steps, w=w, generator=generator, device=device
+        )
+
+    images, labels, generation = generate_set(
+        sampler,
+        sample_shape=(profile.unet.in_channels, 28, 28),
+        n_per_class=profile.evaluation.images_per_class,
+        batch_size=profile.evaluation.generation_batch,
+        gen_seed=cell.gen_seed,
+        w=cell.w,
+        device=device,
+    )
+    assert images.shape == (10 * profile.evaluation.images_per_class, 1, 28, 28)
+    assert images.dtype == torch.uint8
+    assert generation["nonfinite_count"] == 0, "Euler 積分發散"
+
+    # --- 模型確實收到 [0, 1000) 的浮點時間 ---
+    # 這是這條測試存在的主因：型別錯了不會拋例外，只會讓時間軸整個歪掉。
+    seen: list[torch.Tensor] = []
+    original_forward = type(model).forward
+
+    def spy(self, x, t, y):  # noqa: ANN001, ANN202
+        seen.append(t.detach().clone())
+        return original_forward(self, x, t, y)
+
+    monkeypatch.setattr(type(model), "forward", spy)
+    euler_sample(
+        model, (4, profile.unet.in_channels, 28, 28), torch.arange(4),
+        steps=4, w=profile.evaluation.w_main,
+        generator=torch.Generator().manual_seed(0), device=device,
+    )
+    monkeypatch.undo()
+
+    assert seen, "取樣一次都沒有呼叫到模型"
+    times = torch.cat([t.reshape(-1) for t in seen])
+    assert times.is_floating_point(), "時間必須是浮點數；int64 會把 t·1000 截成整數格點"
+    assert float(times.min()) == 0.0 and float(times.max()) < 1000.0
+    assert sorted(set(float(v) for v in times)) == [0.0, 250.0, 500.0, 750.0]
+
+    # --- 評估：與其他軸向走完全相同的介面 ---
+    judge, _ = train_classifier(
+        train_split, epochs=profile.judge.epochs, lr=profile.judge.lr,
+        batch_size=profile.judge.batch_size, seed=profile.judge.seed, device=device,
+        cosine_decay=profile.judge.cosine_decay, config=profile.classifier,
+    )
+    report = evaluate_generated_set(
+        cell,
+        Split(images=from_uint8(images), labels=labels),
+        generation=generation,
+        judge=judge,
+        real_train=train_split,
+        real_test=Split(images=fake_test.images, labels=fake_test.labels),
+        profile=profile,
+        efficiency=efficiency_report(
+            params=parameter_count(model),
+            gflops_forward=forward_gflops(model, (profile.unet.in_channels, 28, 28)),
+            nfe=cell.nfe,
+            train_seconds=summary["total_seconds"],
+            gen_seconds=generation["generation_seconds"],
+            gen_seconds_per_image=generation["generation_seconds_per_image"],
+        ),
+        metadata=metadata_block(start_timestamp=utc_timestamp(), config=profile),
+    )
+    assert set(report) == set(CELL_KEYS)
+    assert report["axis"] == "B"
+    # w = 2 所以每一步都要條件與無條件各一次（§4.6）。
+    assert report["efficiency"]["nfe"] == cell.steps * 2

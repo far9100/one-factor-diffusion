@@ -20,13 +20,14 @@ from genlab.config import get_profile
 from genlab.data import from_uint8, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample
+from genlab.diffusion.flow import euler_sample
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.nn.unet import UNet
 from genlab.training import load_ema_model
 from genlab.utils import clip_stats, save_image_grid, setup_runtime, timed
 
 
-SAMPLERS = ("ancestral", "ddim")  # Phase 4 加入 euler
+SAMPLERS = ("ancestral", "ddim", "euler")  # §4.6 的三個取樣器
 SAMPLES_DIR = Path("samples")
 
 
@@ -35,7 +36,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="從 checkpoint 取樣並存成 10×8 類別網格")
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--sampler", default="ancestral", choices=list(SAMPLERS))
-    parser.add_argument("--steps", type=int, default=None, help="預設：ancestral 用協定的 T，ddim 用 50")
+    parser.add_argument("--steps", type=int, default=None, help="預設：ancestral 用協定的 T，ddim 與 euler 用 50")
     parser.add_argument("--w", type=float, default=2.0)
     parser.add_argument("--per-class", type=int, default=8)
     parser.add_argument("--out", default=None, help="輸出路徑；未給則放在 samples/ 下")
@@ -73,6 +74,12 @@ def main() -> int:
         if args.sampler == "ancestral":
             samples = ancestral_sample(
                 model, schedule, shape, labels, w=args.w, generator=generator, device=device
+            )
+        elif args.sampler == "euler":
+            # Flow Matching：沒有 schedule，而且這裡的初始張量是 x_0（雜訊那一端）。
+            samples = euler_sample(
+                model, shape, labels,
+                steps=steps, w=args.w, generator=generator, device=device,
             )
         else:
             samples = ddim_sample(

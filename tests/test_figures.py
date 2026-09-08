@@ -52,6 +52,64 @@ def test_v4_columns_are_the_protocol_w_grid_plus_zero() -> None:
     assert figures.V4_WEIGHTS == (0.0, *w_grid)
 
 
+class _ZeroModel:
+    """記錄收到的時間輸入；速度／ε 一律回 0，兩個取樣器都不會發散。"""
+
+    null_label_index = 10
+
+    def __init__(self) -> None:
+        self.times: list[torch.Tensor] = []
+
+    def __call__(self, x: torch.Tensor, t: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        self.times.append(t.detach().clone())
+        return torch.zeros_like(x)
+
+
+def _visual_times(model_name: str) -> list[float]:
+    from genlab.config import smoke_profile
+    from genlab.diffusion.schedule import NoiseSchedule
+
+    schedule = NoiseSchedule(smoke_profile().schedule, device="cpu")
+    spy = _ZeroModel()
+    figures.visual_sample(
+        model_name, spy, schedule, (2, 1, 28, 28), torch.arange(2),
+        steps=3, w=1.0, device="cpu", x_init=torch.zeros(2, 1, 28, 28),
+    )
+    return [float(t.reshape(-1)[0]) for t in spy.times]
+
+
+def test_visual_sampler_follows_rule_3() -> None:
+    """§4.10 規則 3：ε 模型用 DDIM，Flow Matching 用 Euler。
+
+    這條測的是**派給哪一個取樣器**，而不是取樣器本身對不對。派錯不會拋例外：
+    把 DDIM 套在速度模型上，它會把 v̂ 當成 ε̂ 一路算下去，生出來仍然是 28×28 的圖，
+    只是內容沒有意義——而那看起來就像「Flow Matching 比較差」，正是軸向 B 本來
+    就可能得到的結論。用時間輸入的形狀分辨兩者：DDIM 送的是遞減的整數時間步，
+    Euler 送的是 t·1000 這個遞增的浮點格點。
+    """
+    from genlab.diffusion.flow import TIME_SCALE
+
+    ddim_times = _visual_times("ddpm_unet_pixel")
+    assert ddim_times == sorted(ddim_times, reverse=True), "DDIM 的時間步遞減"
+    assert all(float(t).is_integer() for t in ddim_times)
+
+    euler_times = _visual_times("fm_unet_pixel")
+    assert euler_times == pytest.approx([0.0, TIME_SCALE / 3, 2 * TIME_SCALE / 3])
+
+    assert "fm_unet_pixel" in figures.FLOW_MODELS
+    assert "ddpm_unet_pixel" not in figures.FLOW_MODELS
+
+
+def test_flow_models_matches_the_axis_table() -> None:
+    """`FLOW_MODELS` 必須與 §4.8 那張 axis 對照表一致，不是另一份手寫清單。"""
+    from genlab.matrix import AXIS_BY_MODEL_SAMPLER
+
+    from_matrix = {
+        model for (model, sampler) in AXIS_BY_MODEL_SAMPLER if sampler == "euler"
+    }
+    assert set(figures.FLOW_MODELS) == from_matrix
+
+
 def test_figure_noise_is_derived_from_the_figure_id() -> None:
     """同一張圖的噪音必須可重算，不同的圖必須不同（規則 3）。"""
     a = figures.figure_noise("V4", (2, 1, 4, 4), torch.device("cpu"))

@@ -23,6 +23,7 @@ from genlab.config import get_profile, replace
 from genlab.data import load_split
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample
+from genlab.diffusion.flow import euler_sample
 from genlab.diffusion.latent import load_latent_wrapper
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.eval.classifier_metrics import load_judge
@@ -47,7 +48,7 @@ from genlab.utils import metadata_block, read_json, setup_runtime, utc_timestamp
 
 CELLS_DIR = Path("results/cells")
 TRAIN_RESULTS_DIR = Path("results/train")
-IMPLEMENTED_MODELS = ("ddpm_unet_pixel", "ddpm_unet_latent")
+IMPLEMENTED_MODELS = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent")
 
 
 def build_sampler(cell: Cell, model, schedule: NoiseSchedule):
@@ -55,9 +56,12 @@ def build_sampler(cell: Cell, model, schedule: NoiseSchedule):
 
     `ancestral_sample` 與 `ddim_sample` 都多了 `model` 與 `schedule` 兩個位置引數，
     DDIM 還多一個必填的 `steps`，所以都不能直接當 `SamplerFn` 用。閉包把它們補上。
+    `euler_sample` 只多一個 `model`——Flow Matching 沒有雜訊排程（§4.6），
+    所以這裡收下的 `schedule` 對軸向 B 完全用不到。
 
     **`steps` 一定要從 cell 傳進來**：漏掉的話 DDIM 會沿用預設值，
-    `ddim{10,20,50,100}` 四格就全部變成同一個設定，而四份結果看起來都很正常。
+    `ddim{10,20,50,100}` 四格就全部變成同一個設定，而四份結果看起來都很正常；
+    `euler{10,20,50,100}` 同理。
     """
     if cell.sampler == "ancestral":
         if cell.steps != schedule.num_timesteps:
@@ -79,10 +83,16 @@ def build_sampler(cell: Cell, model, schedule: NoiseSchedule):
                 steps=cell.steps, w=w, generator=generator, device=device,
             )
 
+    elif cell.sampler == "euler":
+
+        def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+            return euler_sample(
+                model, shape, labels,
+                steps=cell.steps, w=w, generator=generator, device=device,
+            )
+
     else:
-        raise NotImplementedError(
-            f"取樣器 {cell.sampler} 尚未實作；euler 依 §5 在 Phase 4 接上"
-        )
+        raise NotImplementedError(f"取樣器 {cell.sampler} 不在 §4.6 的三個取樣器裡")
     return sampler
 
 
@@ -140,7 +150,7 @@ def main() -> int:
     cell = parse_cell_id(args.cell)
     if cell.model not in IMPLEMENTED_MODELS:
         raise NotImplementedError(
-            f"{cell.model} 尚未實作；目前有 {IMPLEMENTED_MODELS}，其餘依 §5 分別在 Phase 4–5 接上"
+            f"{cell.model} 尚未實作；目前有 {IMPLEMENTED_MODELS}，其餘依 §5 在 Phase 5 接上"
         )
 
     start = utc_timestamp()

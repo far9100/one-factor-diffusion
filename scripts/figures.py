@@ -34,6 +34,7 @@ from genlab.config import Profile, get_profile, replace
 from genlab.data import from_uint8, load_split, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample
+from genlab.diffusion.flow import euler_sample
 from genlab.diffusion.latent import load_latent_wrapper
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.nn.autoencoder import Autoencoder
@@ -204,6 +205,31 @@ def throwaway_generator(device: torch.device) -> torch.Generator:
     return torch.Generator(device=device).manual_seed(0)
 
 
+# 用速度而不是 ε 當目標的模型。目前只有軸向 B，但寫成集合是為了讓「哪些模型不走 DDIM」
+# 只有這一處在回答——散在各個產生器裡的話，只改其中一處就會讓兩張圖用不同的取樣器。
+FLOW_MODELS = ("fm_unet_pixel",)
+
+
+def visual_sample(
+    model_name: str, model, schedule, shape, labels, *, steps: int, w: float, device, x_init, on_step=None
+):
+    """依 §4.10 規則 3 挑視覺化取樣器並跑一次：ε 模型用 DDIM，Flow Matching 用 Euler。
+
+    兩者的介面差一個 `schedule`（Flow Matching 沒有雜訊排程），所以不能直接互換；
+    這個薄包裝把差別關在一個地方。`x_init` 對 DDIM 是 x_T、對 Euler 是 x_0——
+    同一個高斯抽樣，位在路徑的相反兩端，用它的圖（V5、V10）必須在 caption 講明。
+    """
+    if model_name in FLOW_MODELS:
+        return euler_sample(
+            model, shape, labels, steps=steps, w=w,
+            generator=throwaway_generator(device), device=device, x_init=x_init, on_step=on_step,
+        )
+    return ddim_sample(
+        model, schedule, shape, labels, steps=steps, w=w,
+        generator=throwaway_generator(device), device=device, x_init=x_init, on_step=on_step,
+    )
+
+
 # --------------------------------------------------------------------------------------
 # 產生器
 # --------------------------------------------------------------------------------------
@@ -233,11 +259,12 @@ def _guidance_sweep(model_name, model, schedule, wrapper, profile: Profile, devi
     noise = figure_noise("V4", shape, device)
     labels = torch.arange(10, device=device)
 
+    vis = "Euler" if model_name in FLOW_MODELS else "DDIM"
     columns = []
     for w in V4_WEIGHTS:
-        out = ddim_sample(
-            model, schedule, shape, labels, steps=steps, w=w,
-            generator=throwaway_generator(device), device=device, x_init=noise,
+        out = visual_sample(
+            model_name, model, schedule, shape, labels,
+            steps=steps, w=w, device=device, x_init=noise,
         )
         if wrapper is not None:
             out = wrapper.decode(out)
@@ -250,7 +277,7 @@ def _guidance_sweep(model_name, model, schedule, wrapper, profile: Profile, devi
         stacked, path, rows=10, cols=len(V4_WEIGHTS),
         col_labels=[f"w={w:g}" for w in V4_WEIGHTS],
         row_labels=[str(c) for c in range(10)],
-        col_title=f"guidance weight (DDIM-{steps}, {model_name})", row_title="class",
+        col_title=f"guidance weight ({vis}-{steps}, {model_name})", row_title="class",
     )
     latent_note = (
         "潛空間模型的噪音形狀與像素模型不同（(4, 7, 7) 對 (1, 28, 28)），"
@@ -261,9 +288,9 @@ def _guidance_sweep(model_name, model, schedule, wrapper, profile: Profile, devi
         "figure_id": "V4",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "inputs": [str(CHECKPOINT_DIR / f"{model_name}_s0.pt")],
-        "sampler": f"ddim{steps}",
+        "sampler": f"{'euler' if model_name in FLOW_MODELS else 'ddim'}{steps}",
         "caption": (
-            f"V4 guidance 視覺掃描（{model_name}，種子 0，DDIM-{steps}）。"
+            f"V4 guidance 視覺掃描（{model_name}，種子 0，{vis}-{steps}）。"
             "每一列是同一個 x_T，只有 guidance 權重不同，所以看到的差異全部來自 w。"
             "w = 0 是無條件分支——那一欄畫出什麼都不奇怪，因為它根本沒有收到類別；"
             "w = 1 是純條件生成（本專案的慣例：w = 1 表示不加 guidance）。"
@@ -284,7 +311,15 @@ def make_v6(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     return records
 
 
+# V6 的 Flow Matching 版本用 Euler-100（§4.10 的 V6 明寫這個步數）。100 步讓
+# t = 0, 0.1, …, 1 這十一個快照剛好落在整數步上，不必內插也不會取到鄰近的一步。
+V6_FLOW_STEPS = 100
+
+
 def _trajectory(model_name, model, schedule, wrapper, profile: Profile, device) -> dict:
+    if model_name in FLOW_MODELS:
+        return _flow_trajectory(model_name, model, profile, device)
+
     total = schedule.num_timesteps
     sample_shape = wrapper.latent_shape if wrapper else (profile.unet.in_channels, 28, 28)
     shape = (10, *sample_shape)
@@ -337,6 +372,63 @@ def _trajectory(model_name, model, schedule, wrapper, profile: Profile, device) 
     }
 
 
+def _flow_trajectory(model_name, model, profile: Profile, device) -> dict:
+    """V6 的軸向 B 版本：Euler-100 沿 t = 0, 0.1, …, 1 取十一個快照。
+
+    與 ε 模型那版有兩處刻意的不同。第一，欄位是**時間**而不是擴散步數，而且時間
+    往右遞增（0 是雜訊、1 是影像）；ε 版的 t 往右遞減，但兩張圖的視覺方向一致，
+    都是由雜訊走到影像。第二，t = 0 那一欄取的是 x_init 本身——取樣器的 `on_step`
+    只在**走完一步之後**才回報，所以起點永遠不會經過那個鉤子。
+    """
+    steps = V6_FLOW_STEPS
+    shape = (10, profile.unet.in_channels, 28, 28)
+    noise = figure_noise("V6", shape, device)
+    labels = torch.arange(10, device=device)
+
+    # k 是已完成的步數，所以快照落在 t = k/steps。
+    wanted = [round(steps * frac / 10) for frac in range(11)]
+    targets = set(wanted)
+    captured: dict[int, torch.Tensor] = {0: noise}
+
+    def on_step(k: int, x: torch.Tensor) -> None:
+        if k in targets:
+            captured[k] = x.detach().clone()
+
+    euler_sample(
+        model, shape, labels, steps=steps, w=profile.figures.vis_w,
+        generator=throwaway_generator(device), device=device, x_init=noise, on_step=on_step,
+    )
+
+    columns = [quantised(captured[k]).cpu() for k in wanted]
+    stacked = torch.stack(columns, dim=1).reshape(-1, 1, 28, 28)
+
+    path = FIGURES_DIR / f"trajectory_{model_name}.png"
+    labelled_grid(
+        stacked, path, rows=10, cols=len(wanted),
+        col_labels=[f"t={k / steps:.1f}" for k in wanted],
+        row_labels=[str(c) for c in range(10)],
+        col_title=f"flow time (euler-{steps})",
+        row_title="class",
+    )
+    return {
+        "figure_id": "V6",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "inputs": [str(CHECKPOINT_DIR / f"{model_name}_s0.pt")],
+        "sampler": f"euler{steps}",
+        "caption": (
+            f"V6 取樣軌跡（{model_name}，像素空間，種子 0，Euler-{steps}，"
+            f"w = {profile.figures.vis_w:g}）。每一列是同一次取樣的同一張影像，"
+            "欄位是沿著 ODE 取的快照：t = 0 是純雜訊、t = 1 是影像，時間往右遞增。"
+            "這張圖是關於取樣器本身，所以用協定的積分器而不是視覺化用的步數（規則 3）；"
+            f"步數取 {steps} 是為了讓十一個十分位剛好落在整數步上。"
+            "與 ε 模型那張並排看，最值得注意的是**結構出現得早很多**：線性路徑上的 x_t "
+            "在 t 還很小時就已經是雜訊與資料的凸組合，而擴散的 x̂_0 估計在 t 接近 T 時"
+            "要乘上高達約 158 的 1/√ᾱ_t，前半段幾乎看不出東西。這是路徑的差別，"
+            "不是模型好壞的差別——§1.2 的軸向 B 提醒目標、路徑與積分器是一起換掉的。"
+        ),
+    }
+
+
 def make_v5(profile: Profile, device: torch.device, smoke: bool) -> dict:
     """V5：同一個 x_T 在不同步數下的 DDIM 結果，五個類別 × 四個步數。
 
@@ -344,11 +436,13 @@ def make_v5(profile: Profile, device: torch.device, smoke: bool) -> dict:
     但飽和的是**指標**，影像本身是否也停止變化？兩者不必然一致——分類器早就分得出來，
     不代表人眼看不出差別。
 
-    每一列共用同一個 x_T（η = 0 的 DDIM 是確定性的，所以同一個起點在不同步數下
-    走的是同一條軌跡的不同離散化）。Flow Matching 的 Euler 列依 §5 在 Phase 4 補上，
-    屆時兩者在相同步數下並排，caption 會註明共用的張量對 DDIM 是 x_T、對 Euler 是 x_0。
+    每一列共用同一個高斯抽樣（兩個取樣器都是確定性的，所以同一個起點在不同步數下
+    走的是同一條軌跡的不同離散化）。上半五列是基準權重上的 DDIM、下半五列是
+    Flow Matching 權重上的 Euler；共用的那個張量對 DDIM 是 x_T、對 Euler 是 x_0——
+    同一個抽樣，位在路徑的相反兩端。
     """
     model, schedule = load_baseline(profile, device, smoke)
+    flow_model, _, _ = load_trained("fm_unet_pixel", profile, device, smoke)
     steps_grid = list(profile.evaluation.step_grid)
     rows = 5
     shape = (rows, profile.unet.in_channels, 28, 28)
@@ -356,43 +450,65 @@ def make_v5(profile: Profile, device: torch.device, smoke: bool) -> dict:
     noise = figure_noise("V5", shape, device)
     labels = torch.arange(rows, device=device)
 
-    columns = []
-    for steps in steps_grid:
-        columns.append(
+    def block(name: str, net) -> torch.Tensor:
+        columns = [
             quantised(
-                ddim_sample(
-                    model, schedule, shape, labels, steps=steps, w=profile.figures.vis_w,
-                    generator=throwaway_generator(device), device=device, x_init=noise,
+                visual_sample(
+                    name, net, schedule, shape, labels,
+                    steps=steps, w=profile.figures.vis_w, device=device, x_init=noise,
                 )
             ).cpu()
-        )
-    stacked = torch.stack(columns, dim=1).reshape(-1, *shape[1:])
+            for steps in steps_grid
+        ]
+        return torch.stack(columns, dim=1).reshape(-1, *shape[1:])
+
+    blocks = [block("ddpm_unet_pixel", model)]
+    row_labels = [f"ddim {c}" for c in range(rows)]
+    inputs = [str(CHECKPOINT_DIR / "ddpm_unet_pixel_s0.pt")]
+    samplers = ["ddim" + "/".join(str(s) for s in steps_grid)]
+    if flow_model is not None:
+        blocks.append(block("fm_unet_pixel", flow_model))
+        row_labels += [f"euler {c}" for c in range(rows)]
+        inputs.append(str(CHECKPOINT_DIR / "fm_unet_pixel_s0.pt"))
+        samplers.append("euler" + "/".join(str(s) for s in steps_grid))
+    stacked = torch.cat(blocks)
 
     path = FIGURES_DIR / "steps_visual.png"
     labelled_grid(
-        stacked, path, rows=rows, cols=len(steps_grid),
+        stacked, path, rows=len(row_labels), cols=len(steps_grid),
         col_labels=[f"{s} steps" for s in steps_grid],
-        row_labels=[str(c) for c in range(rows)],
-        col_title=f"DDIM on the baseline weights (w = {profile.figures.vis_w:g})",
-        row_title="class",
+        row_labels=row_labels,
+        col_title=f"top: DDIM on baseline | bottom: Euler on flow matching (w = {profile.figures.vis_w:g})",
+        row_title="sampler and class",
+    )
+    flow_note = (
+        "下半五列是 Flow Matching 權重上的 Euler，類別與上半相同。"
+        "**共用的那個張量對 DDIM 是 x_T、對 Euler 是 x_0**：同一個高斯抽樣，"
+        "位在路徑的相反兩端，所以兩個區塊的起點在數值上完全一樣。"
+        "並排比較時要記得 §1.2 對軸向 B 的提醒——目標函數、它導出的機率路徑與"
+        "一階積分器是**一起**換掉的，兩個區塊的差距不能只歸給其中任何一項。"
+        if flow_model is not None else
+        "Flow Matching 的 Euler 列要等該模型訓練完才畫得出來。"
     )
     return {
         "file": path.relative_to(FIGURES_DIR).as_posix(),
-        "inputs": [str(CHECKPOINT_DIR / "ddpm_unet_pixel_s0.pt")],
-        "sampler": "ddim" + "/".join(str(s) for s in steps_grid),
+        "inputs": inputs,
+        "sampler": " + ".join(samplers),
         "caption": (
-            f"V5 步數視覺掃描（基準 DDPM，種子 0，DDIM，w = {profile.figures.vis_w:g}）。"
-            "每一列共用同一個 x_T，欄位是不同的取樣步數——η = 0 的 DDIM 是確定性的，"
+            f"V5 步數視覺掃描（種子 0，w = {profile.figures.vis_w:g}）。"
+            "上半五列是基準 DDPM 權重上的 DDIM，每一列共用同一個 x_T，"
+            "欄位是不同的取樣步數——η = 0 的 DDIM 是確定性的，"
             "所以這四欄是同一條軌跡的四種離散化，而不是四次獨立取樣。"
             "這是 F2 的視覺版：F2 說 TSTR 在 20 步就飽和，這裡看得出影像本身是否也停止變化。"
-            "Flow Matching 的 Euler 列依 §5 在 Phase 4 補上。"
+            + flow_note
         ),
     }
 
 
 def make_v10(profile: Profile, device: torch.device, smoke: bool) -> dict:
-    """V10：兩個 x_T 之間的球面內插，八欄。"""
+    """V10：兩個端點之間的球面內插，八欄；DDIM 一個區塊、Euler 一個區塊。"""
     model, schedule = load_baseline(profile, device, smoke)
+    flow_model, _, _ = load_trained("fm_unet_pixel", profile, device, smoke)
     steps = profile.figures.vis_steps
     rows, cols = 5, 8
     shape = (rows, profile.unet.in_channels, 28, 28)
@@ -401,30 +517,44 @@ def make_v10(profile: Profile, device: torch.device, smoke: bool) -> dict:
     labels = torch.arange(rows, device=device)
     fractions = torch.linspace(0.0, 1.0, cols)
 
-    columns = []
-    for frac in fractions:
-        x_init = slerp(pair[0], pair[1], float(frac)).unsqueeze(0).repeat(rows, 1, 1, 1)
-        columns.append(
-            quantised(
-                ddim_sample(
-                    model, schedule, shape, labels, steps=steps, w=profile.figures.vis_w,
-                    generator=throwaway_generator(device), device=device, x_init=x_init,
-                )
-            ).cpu()
-        )
-    stacked = torch.stack(columns, dim=1).reshape(-1, *shape[1:])
+    def block(name: str, net) -> torch.Tensor:
+        columns = []
+        for frac in fractions:
+            # 兩個區塊用**完全相同的**端點與內插分數，差別只有權重與積分器。
+            x_init = slerp(pair[0], pair[1], float(frac)).unsqueeze(0).repeat(rows, 1, 1, 1)
+            columns.append(
+                quantised(
+                    visual_sample(
+                        name, net, schedule, shape, labels,
+                        steps=steps, w=profile.figures.vis_w, device=device, x_init=x_init,
+                    )
+                ).cpu()
+            )
+        return torch.stack(columns, dim=1).reshape(-1, *shape[1:])
+
+    blocks = [block("ddpm_unet_pixel", model)]
+    row_labels = [f"ddim {c}" for c in range(rows)]
+    inputs = [str(CHECKPOINT_DIR / "ddpm_unet_pixel_s0.pt")]
+    samplers = [f"ddim{steps}"]
+    if flow_model is not None:
+        blocks.append(block("fm_unet_pixel", flow_model))
+        row_labels += [f"euler {c}" for c in range(rows)]
+        inputs.append(str(CHECKPOINT_DIR / "fm_unet_pixel_s0.pt"))
+        samplers.append(f"euler{steps}")
+    stacked = torch.cat(blocks)
 
     path = FIGURES_DIR / "interpolation.png"
     labelled_grid(
-        stacked, path, rows=rows, cols=cols,
+        stacked, path, rows=len(row_labels), cols=cols,
         col_labels=[f"{float(f):.2f}" for f in fractions],
-        row_labels=[str(c) for c in range(rows)],
-        col_title=f"slerp fraction (DDIM-{steps}, baseline)", row_title="class",
+        row_labels=row_labels,
+        col_title=f"slerp fraction (top: DDIM-{steps} baseline | bottom: Euler-{steps} flow matching)",
+        row_title="sampler and class",
     )
     return {
         "file": path.relative_to(FIGURES_DIR).as_posix(),
-        "inputs": [str(CHECKPOINT_DIR / "ddpm_unet_pixel_s0.pt")],
-        "sampler": f"ddim{steps}",
+        "inputs": inputs,
+        "sampler": " + ".join(samplers),
         "caption": (
             f"V10 噪音內插（基準 DDPM，種子 0，DDIM-{steps}，w = {profile.figures.vis_w:g}）。"
             "兩端是兩個獨立抽出的 x_T，中間各欄是它們的球面內插；每一列用同一組 x_T、只有類別不同。"
@@ -435,7 +565,14 @@ def make_v10(profile: Profile, device: torch.device, smoke: bool) -> dict:
             f"兩端的差異之所以不大，是 guidance 在 w = {profile.figures.vis_w:g} 下把樣本拉向類別的典型樣貌——"
             "同一件事在 V4 裡表現為 w 變大時多樣性下降。這裡用 w_main 而不是 w = 1，"
             "是為了與其餘每一張圖比較的對象一致。"
-            "Flow Matching 的第二個區塊在 Phase 4 補上。"
+            + (
+                "下半五列是 Flow Matching 權重上的 Euler，端點與內插分數與上半**完全相同**；"
+                "兩個確定性映射對同一條噪音路徑各給一組影像，可以直接看出它們把"
+                "噪音空間切成什麼形狀。差異同樣受 §1.2 軸向 B 的限制：目標、路徑與積分器"
+                "是一起換掉的。"
+                if flow_model is not None else
+                "Flow Matching 的第二個區塊要等該模型訓練完才畫得出來。"
+            )
         ),
     }
 
