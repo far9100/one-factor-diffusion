@@ -30,16 +30,42 @@ import numpy as np
 import torch
 
 from genlab.config import Profile, get_profile
-from genlab.data import from_uint8, to_uint8
+from genlab.data import from_uint8, load_split, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.nn.unet import UNet
 from genlab.training import CHECKPOINT_DIR, load_ema_model
-from genlab.utils import derive_seed, git_commit, read_json, setup_runtime, write_json
+from genlab.generate import generated_paths, load_generated
+from genlab.utils import (
+    derive_seed,
+    git_commit,
+    read_json,
+    save_image_grid,
+    setup_runtime,
+    write_json,
+)
 
 FIGURES_DIR = Path("figures")
 LOG_PATH = FIGURES_DIR / "figures_log.json"
+CELLS_DIR = Path("results/cells")
+
+# 每個模型的**協定取樣器**。V1、V3、V11 都是「每個模型一張」，所以要用這張表
+# 而不是五個主設定——五個主設定裡 baseline 與 ddim50 是同一個模型，
+# 用它挑會讓兩格搶同一個檔名 `samples_ddpm_unet_pixel_w2.0.png`，後寫的蓋掉先寫的。
+PROTOCOL_CELLS = {
+    "ddpm_unet_pixel": ("ancestral", 1000),
+    "fm_unet_pixel": ("euler", 50),
+    "ddpm_unet_latent": ("ancestral", 1000),
+    "ddpm_dit_pixel": ("ancestral", 1000),
+}
+
+
+def is_protocol_cell(cell: dict, profile: Profile) -> bool:
+    """這一格是不是某個模型在 w_main、seed 0 上的協定設定。"""
+    if cell["w"] != profile.evaluation.w_main or cell["train_seed"] != 0:
+        return False
+    return PROTOCOL_CELLS.get(cell["model"]) == (cell["sampler"], cell["steps"])
 
 
 # --------------------------------------------------------------------------------------
@@ -315,11 +341,232 @@ def slerp(a: torch.Tensor, b: torch.Tensor, t: float) -> torch.Tensor:
     return (torch.sin((1.0 - t) * omega) / sin) * a + (torch.sin(t * omega) / sin) * b
 
 
+# --------------------------------------------------------------------------------------
+# 從已儲存的生成集合畫的圖（不需要 GPU，也不重新取樣）
+# --------------------------------------------------------------------------------------
+
+
+def evaluated_cells() -> list[dict]:
+    """讀回已經評估過的格位 JSON，依 cell_id 排序。
+
+    `figures.py` 讀 `results/` 是允許的（plan.md §4.10 規則 1）——V2 要格位清單、
+    V11 要 `trts.errors`、V12 要 `memorization.nearest`。不允許的是在這裡**計算**指標。
+    """
+    if not CELLS_DIR.exists():
+        return []
+    return [read_json(path) for path in sorted(CELLS_DIR.glob("*.json"))]
+
+
+def take_per_class(split, per_class: int, order=None):
+    """從一個生成集合每類取前 n 張，依類別排成 (10·n, C, H, W)。
+
+    取「前 n 張」而不是隨機抽：生成集合的順序本身就是固定的（`balanced_labels`
+    依類別排序、噪音由 `gen_seed` 決定），所以固定取前幾張就已經是可重現的，
+    再抽一次隨機只是多一個沒有必要的種子。
+    """
+    rows = []
+    for c in range(10):
+        index = (split.labels == c).nonzero(as_tuple=True)[0][:per_class]
+        rows.append(split.images[index])
+    return torch.cat(rows)
+
+
+def make_v1(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
+    """V1：主格位的 10 類 × 8 張，直接取自**已儲存的生成集合**。
+
+    刻意不重新取樣（這是對 plan.md 原 Phase 6 任務 6 的修訂）：網格必須就是評估
+    真正打過分的那批影像。重新取樣會得到另一批同樣合理但沒有任何指標對應的影像，
+    於是「圖上看起來不錯但分數不高」就變成無法追查的矛盾。
+    """
+    records = []
+    for cell in evaluated_cells():
+        if not is_protocol_cell(cell, profile):
+            continue
+        split = load_generated(cell["cell_id"])
+        path = FIGURES_DIR / f"samples_{cell['model']}_w{profile.evaluation.w_main:.1f}.png"
+        save_image_grid(take_per_class(split, 8), path, nrow=8)
+        records.append({
+            "figure_id": "V1",
+            "file": path.relative_to(FIGURES_DIR).as_posix(),
+            "inputs": [str(generated_paths(cell["cell_id"])[0])],
+            "sampler": f"{cell['sampler']}{cell['steps']}",
+            "caption": (
+                f"V1 主格位樣本（{cell['model']}，{cell['sampler']}{cell['steps']}，"
+                f"w = {cell['w']:g}，種子 {cell['train_seed']}）。每列一個類別、八張。"
+                "這些就是評估實際打分的那批影像，直接從已儲存的生成集合取出——"
+                "重新取樣會得到另一批沒有任何指標對應的影像。"
+            ),
+        })
+    return records
+
+
+def make_v2(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
+    """V2：每個已評估格位的 10 類 × 6 張縮圖，矩陣的完整視覺紀錄。
+
+    全矩陣 108 張。它的用途不是好看，而是「任何一個數字看起來奇怪時，
+    可以立刻看到那一格的影像長什麼樣」——表格沒辦法回答「這格為什麼 FD 特別高」。
+    """
+    records = []
+    for cell in evaluated_cells():
+        split = load_generated(cell["cell_id"])
+        path = FIGURES_DIR / "cells" / f"{cell['cell_id']}.png"
+        save_image_grid(take_per_class(split, 6), path, nrow=6)
+        records.append({
+            "figure_id": "V2",
+            "file": path.relative_to(FIGURES_DIR).as_posix(),
+            "inputs": [str(generated_paths(cell["cell_id"])[0])],
+            "sampler": f"{cell['sampler']}{cell['steps']}",
+            "caption": (
+                f"V2 格位縮圖（{cell['cell_id']}）。每列一個類別、六張，"
+                f"TSTR {cell['tstr']['accuracy']:.4f}、FD {cell['features']['fd']:.2f}。"
+            ),
+        })
+    return records
+
+
+def make_v3(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
+    """V3：真實影像與各模型主格位並排，每欄一個類別。
+
+    第一個區塊是真實測試影像。把真實資料放在同一張圖裡，是因為「生成的數字好不好」
+    這個判斷需要一個參照——單獨看生成的 MNIST，人的眼睛會對筆畫粗細、
+    背景雜訊這些真實資料本來就有的特徵過度苛責。
+    """
+    real = load_split("test", device="cpu")
+    blocks = [take_per_class(real, 2)]
+    labels = ["真實測試影像"]
+
+    for cell in evaluated_cells():
+        if not is_protocol_cell(cell, profile):
+            continue
+        blocks.append(take_per_class(load_generated(cell["cell_id"]), 2))
+        labels.append(f"{cell['model']} {cell['sampler']}{cell['steps']}")
+
+    # 每個區塊是 (20, C, H, W)，依類別排；串起來後 nrow=2 讓每列兩張、每欄一個類別。
+    path = FIGURES_DIR / "real_vs_generated.png"
+    save_image_grid(torch.cat(blocks), path, nrow=2)
+    return [{
+        "figure_id": "V3",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "inputs": ["data/MNIST", "generated/"],
+        "sampler": "stored",
+        "caption": (
+            "V3 真實對生成。由上而下依序是：" + "、".join(labels) + "。"
+            "每兩列一個區塊，欄位由左到右是類別 0 到 9。"
+            "把真實影像放進同一張圖，是因為判斷「生成得好不好」需要一個參照——"
+            "單獨看生成的 MNIST，人會對筆畫粗細與背景雜訊這些真實資料本來就有的特徵過度苛責。"
+        ),
+    }]
+
+
+def make_v11(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
+    """V11：judge 判錯的影像，每張標上「要求的類別 → judge 的判斷」。
+
+    指標只會說「TRTS 是 0.9999」，這張圖回答「那 0.0001 長什麼樣」。
+    通常那些影像本身就是模稜兩可的（寫得像 4 的 9），而那與「模型畫錯類別」
+    是兩件完全不同的事，只有看圖分得出來。
+    """
+    records = []
+    for cell in evaluated_cells():
+        if not is_protocol_cell(cell, profile):
+            continue
+        errors = cell["trts"]["errors"]
+        path = FIGURES_DIR / f"failure_gallery_{cell['model']}.png"
+        split = load_generated(cell["cell_id"])
+
+        if not errors:
+            # 一張明說「沒有錯誤」的圖，而不是缺一個檔案——缺檔在 index 上看起來
+            # 像是產生失敗，而「judge 一張都沒判錯」本身就是結果。
+            figure, axis = plt.subplots(figsize=(5, 1.2), dpi=160)
+            axis.text(0.5, 0.5, f"{cell['cell_id']}: no judge errors",
+                      ha="center", va="center", fontsize=10)
+            axis.axis("off")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            figure.savefig(path, bbox_inches="tight", facecolor="white")
+            plt.close(figure)
+        else:
+            images = torch.stack([split.images[e[0]] for e in errors])
+            cols = 8
+            rows = (len(errors) + cols - 1) // cols
+            if len(errors) < rows * cols:
+                pad = torch.full((rows * cols - len(errors), *images.shape[1:]), -1.0)
+                images = torch.cat([images, pad])
+            labels = [f"{e[1]} to {e[2]}" for e in errors]
+            labels += [""] * (rows * cols - len(errors))
+            labelled_grid(
+                images, path, rows=rows, cols=cols,
+                col_labels=[""] * cols, row_labels=[""] * rows,
+                col_title="asked to judged (" + ", ".join(labels[:len(errors)]) + ")",
+            )
+        records.append({
+            "figure_id": "V11",
+            "file": path.relative_to(FIGURES_DIR).as_posix(),
+            "inputs": [f"results/cells/{cell['cell_id']}.json"],
+            "sampler": f"{cell['sampler']}{cell['steps']}",
+            "caption": (
+                f"V11 失敗圖廊（{cell['cell_id']}）。judge 判錯的 {len(errors)} 張，"
+                f"標題是「要求的類別 → judge 的判斷」。TRTS 為 {cell['trts']['accuracy']:.4f}。"
+                "看圖才分得出「模型畫錯了類別」與「這張本來就寫得模稜兩可」。"
+            ),
+        })
+    return records
+
+
+def make_v12(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
+    """V12：每個 w_main、seed-0 格位裡最接近訓練集的 16 對（生成, 訓練）。
+
+    `mem_rate` 只給一個比例，這張圖回答「那些最接近的到底有多像」。
+    上排是生成影像、下排是它的最近鄰訓練影像；兩排看起來一樣就是真的近似複製，
+    看起來只是同一個數字的不同寫法就不是。
+    """
+    records = []
+    cells = [c for c in evaluated_cells()
+             if c["w"] == profile.evaluation.w_main and c["train_seed"] == 0
+             and c["memorization"].get("nearest")]
+    if not cells:
+        return records
+
+    train = load_split("train", device="cpu")
+    for cell in cells:
+        pairs = cell["memorization"]["nearest"]
+        split = load_generated(cell["cell_id"])
+        top = torch.stack([split.images[p[0]] for p in pairs])
+        bottom = torch.stack([train.images[p[1]] for p in pairs])
+        # 上排生成、下排訓練，逐欄對齊。
+        images = torch.cat([top, bottom])
+        path = FIGURES_DIR / "memorization" / f"{cell['cell_id']}.png"
+        labelled_grid(
+            images, path, rows=2, cols=len(pairs),
+            col_labels=[f"{p[2]:.2f}" for p in pairs],
+            row_labels=["gen", "train"],
+            col_title="L2 distance to nearest training image",
+        )
+        records.append({
+            "figure_id": "V12",
+            "file": path.relative_to(FIGURES_DIR).as_posix(),
+            "inputs": [f"results/cells/{cell['cell_id']}.json", "data/MNIST"],
+            "sampler": f"{cell['sampler']}{cell['steps']}",
+            "caption": (
+                f"V12 最接近訓練集的 16 對（{cell['cell_id']}）。上排是生成影像、"
+                f"下排是它在 60,000 張訓練影像裡的最近鄰，欄標是 [0,1] 尺度的 L2 距離。"
+                f"τ_mem = {cell['memorization']['tau']:.4f}，"
+                f"這一格的 mem_rate = {cell['memorization']['mem_rate']:.4f}。"
+                "兩排幾乎一樣才是近似複製；只是同一個數字的不同寫法則不是——"
+                "比例本身分不出這兩種情形。"
+            ),
+        })
+    return records
+
+
 # figure id → (產生函式, 需要的輸入的說明)
 REGISTRY = {
     "V4": (make_v4, "checkpoints/ddpm_unet_pixel_s0.pt"),
     "V6": (make_v6, "checkpoints/ddpm_unet_pixel_s0.pt"),
     "V10": (make_v10, "checkpoints/ddpm_unet_pixel_s0.pt"),
+    "V1": (make_v1, "generated/ 的主格位"),
+    "V2": (make_v2, "generated/ 的每個已評估格位"),
+    "V3": (make_v3, "generated/ 與真實測試集"),
+    "V11": (make_v11, "results/cells/ 的 trts.errors"),
+    "V12": (make_v12, "results/cells/ 的 memorization.nearest"),
 }
 
 
@@ -352,21 +599,28 @@ def main() -> int:
     for name in requested:
         producer, needs = REGISTRY[name]
         start = time.perf_counter()
-        record = producer(profile, device, args.smoke)
+        produced = producer(profile, device, args.smoke)
         seconds = time.perf_counter() - start
-        record.update(
-            {
-                "figure_id": name,
-                "seed_key": f"figure|{name}",
-                "seed": derive_seed(f"figure|{name}"),
-                "seconds": seconds,
-                "profile": profile.name,
-                "git_commit": git_commit(),
-                "requires": needs,
-            }
-        )
-        log["figures"][name] = record
-        print(f"{name:4s} {record['file']}  {seconds:.1f} 秒")
+        # V2 每格一張、V12 每個主格位一張，所以 producer 可以回傳多筆；
+        # 單張的就包成一筆的清單，log 的形狀對每個 id 都一致。
+        records = produced if isinstance(produced, list) else [produced]
+        for record in records:
+            record.setdefault("figure_id", name)
+            record.update(
+                {
+                    "seed_key": f"figure|{name}",
+                    "seed": derive_seed(f"figure|{name}"),
+                    "seconds": seconds / max(len(records), 1),
+                    "profile": profile.name,
+                    "git_commit": git_commit(),
+                    "requires": needs,
+                }
+            )
+        log["figures"][name] = records
+        if not records:
+            print(f"{name:4s} 沒有可用的輸入，略過")
+        else:
+            print(f"{name:4s} {len(records)} 張，{seconds:.1f} 秒  例如 {records[0]['file']}")
 
     log["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     # figures/ 底下是衍生檔，允許覆寫（plan.md §4.10 規則 7）。

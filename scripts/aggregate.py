@@ -296,12 +296,13 @@ def figure_section(log: dict) -> list[str]:
     out = ["<h2>V 系列：影像圖</h2>"]
     for _, title, ids in AXIS_GROUPS:
         out.append(f"<h3>{esc(title)}</h3>")
-        present = [fid for fid in ids if fid in log and (FIGURES_DIR / log[fid]["file"]).exists()]
-        if not present:
+        # log 的每個 id 對應一份清單（V2 每格一張、V12 每個主格位一張）。
+        records = [r for fid in ids for r in log.get(fid, []) if (FIGURES_DIR / r["file"]).exists()]
+        if not records:
             out.append('<p class="empty">尚未產生。</p>')
             continue
-        for fid in present:
-            record = log[fid]
+        for record in records:
+            fid = record.get("figure_id", "?")
             # log 裡的 file 本來就是相對於 figures/ 的路徑，而 index.html 也在 figures/ 裡，
             # 所以直接拿來當連結（V12 的 memorization/ 與 V2 的 cells/ 會有下一層）。
             src = record["file"]

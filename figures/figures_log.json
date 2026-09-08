@@ -44,7 +44,104 @@
       "profile": "default",
       "git_commit": "8c053c848f6c9b0fdf9e59263a77a0ef309e094d",
       "requires": "checkpoints/ddpm_unet_pixel_s0.pt"
-    }
+    },
+    "V2": [
+      {
+        "figure_id": "V2",
+        "file": "cells/ddpm_unet_pixel-ddim10-w2.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_unet_pixel-ddim10-w2.0-s0.pt"
+        ],
+        "sampler": "ddim10",
+        "caption": "V2 格位縮圖（ddpm_unet_pixel-ddim10-w2.0-s0）。每列一個類別、六張，TSTR 0.9653、FD 35.66。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.2655755000014324,
+        "profile": "default",
+        "git_commit": "ce9d504b24e07fb278318cbb7f6ce11fee13bb95",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "file": "cells/ddpm_unet_pixel-ddim20-w2.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_unet_pixel-ddim20-w2.0-s0.pt"
+        ],
+        "sampler": "ddim20",
+        "caption": "V2 格位縮圖（ddpm_unet_pixel-ddim20-w2.0-s0）。每列一個類別、六張，TSTR 0.9714、FD 35.55。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.2655755000014324,
+        "profile": "default",
+        "git_commit": "ce9d504b24e07fb278318cbb7f6ce11fee13bb95",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "file": "cells/ddpm_unet_pixel-ddim50-w2.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_unet_pixel-ddim50-w2.0-s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V2 格位縮圖（ddpm_unet_pixel-ddim50-w2.0-s0）。每列一個類別、六張，TSTR 0.9715、FD 33.15。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.2655755000014324,
+        "profile": "default",
+        "git_commit": "ce9d504b24e07fb278318cbb7f6ce11fee13bb95",
+        "requires": "generated/ 的每個已評估格位"
+      }
+    ],
+    "V12": [
+      {
+        "figure_id": "V12",
+        "file": "memorization/ddpm_unet_pixel-ddim10-w2.0-s0.png",
+        "inputs": [
+          "results/cells/ddpm_unet_pixel-ddim10-w2.0-s0.json",
+          "data/MNIST"
+        ],
+        "sampler": "ddim10",
+        "caption": "V12 最接近訓練集的 16 對（ddpm_unet_pixel-ddim10-w2.0-s0）。上排是生成影像、下排是它在 60,000 張訓練影像裡的最近鄰，欄標是 [0,1] 尺度的 L2 距離。τ_mem = 1.2848，這一格的 mem_rate = 0.0188。兩排幾乎一樣才是近似複製；只是同一個數字的不同寫法則不是——比例本身分不出這兩種情形。",
+        "seed_key": "figure|V12",
+        "seed": 580367540,
+        "seconds": 0.33531770000020816,
+        "profile": "default",
+        "git_commit": "ce9d504b24e07fb278318cbb7f6ce11fee13bb95",
+        "requires": "results/cells/ 的 memorization.nearest"
+      },
+      {
+        "figure_id": "V12",
+        "file": "memorization/ddpm_unet_pixel-ddim20-w2.0-s0.png",
+        "inputs": [
+          "results/cells/ddpm_unet_pixel-ddim20-w2.0-s0.json",
+          "data/MNIST"
+        ],
+        "sampler": "ddim20",
+        "caption": "V12 最接近訓練集的 16 對（ddpm_unet_pixel-ddim20-w2.0-s0）。上排是生成影像、下排是它在 60,000 張訓練影像裡的最近鄰，欄標是 [0,1] 尺度的 L2 距離。τ_mem = 1.2848，這一格的 mem_rate = 0.0105。兩排幾乎一樣才是近似複製；只是同一個數字的不同寫法則不是——比例本身分不出這兩種情形。",
+        "seed_key": "figure|V12",
+        "seed": 580367540,
+        "seconds": 0.33531770000020816,
+        "profile": "default",
+        "git_commit": "ce9d504b24e07fb278318cbb7f6ce11fee13bb95",
+        "requires": "results/cells/ 的 memorization.nearest"
+      },
+      {
+        "figure_id": "V12",
+        "file": "memorization/ddpm_unet_pixel-ddim50-w2.0-s0.png",
+        "inputs": [
+          "results/cells/ddpm_unet_pixel-ddim50-w2.0-s0.json",
+          "data/MNIST"
+        ],
+        "sampler": "ddim50",
+        "caption": "V12 最接近訓練集的 16 對（ddpm_unet_pixel-ddim50-w2.0-s0）。上排是生成影像、下排是它在 60,000 張訓練影像裡的最近鄰，欄標是 [0,1] 尺度的 L2 距離。τ_mem = 1.2848，這一格的 mem_rate = 0.0075。兩排幾乎一樣才是近似複製；只是同一個數字的不同寫法則不是——比例本身分不出這兩種情形。",
+        "seed_key": "figure|V12",
+        "seed": 580367540,
+        "seconds": 0.33531770000020816,
+        "profile": "default",
+        "git_commit": "ce9d504b24e07fb278318cbb7f6ce11fee13bb95",
+        "requires": "results/cells/ 的 memorization.nearest"
+      }
+    ]
   },
-  "generated_at": "2026-09-07T23:31:17"
+  "generated_at": "2026-09-08T08:25:29"
 }
