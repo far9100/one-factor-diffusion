@@ -77,4 +77,42 @@ def test_ancestral_refuses_a_step_count_that_is_not_T() -> None:
     cell = Cell("ddpm_unet_pixel", "ancestral", schedule.num_timesteps - 1, 1.0, 0)
     with pytest.raises(ValueError, match="祖先取樣"):
         evaluate.build_sampler(cell, _Spy(), schedule)
+# --------------------------------------------------------------------------------------
+# 冒煙模式的隔離
+# --------------------------------------------------------------------------------------
 
+
+def test_smoke_generated_sets_live_in_their_own_directory() -> None:
+    """冒煙的生成集合不能與正式的共用一個目錄。
+
+    冒煙 profile 的 `step_grid` 是 (10,)，所以它產生的 cell id 正好是
+    `ddpm_unet_pixel-ddim10-w2.0-s0` 與 `fm_unet_pixel-euler10-w2.0-s0`——
+    兩個都是**真實的矩陣格位**。共用目錄的話，隨手一次 `--smoke` 會把 10,000 張正式影像
+    換成 100 張，而且不會有任何錯誤訊息：結果 JSON 受保護（smoke 不寫），表格仍然正確，
+    只有 V1／V2／V12 會安靜地改用那 100 張。`-09` 為 checkpoint 修過同一個陷阱。
+    """
+    from genlab.generate import GENERATED_DIR, generated_paths
+
+    real = evaluate.generated_root(False)
+    smoke = evaluate.generated_root(True)
+    assert real == GENERATED_DIR
+    assert smoke != real
+    assert GENERATED_DIR in smoke.parents
+
+    # 同一個 cell id 在兩個模式下必須落到不同的檔案。
+    at_risk = "ddpm_unet_pixel-ddim10-w2.0-s0"
+    assert generated_paths(at_risk, root=real)[0] != generated_paths(at_risk, root=smoke)[0]
+
+
+@pytest.mark.parametrize("smoke", [False, True])
+def test_ancestral_steps_equals_the_schedule_length(smoke: bool) -> None:
+    """§4.6：祖先取樣走完全部 T 步，所以兩個常數必須相等。
+
+    冒煙 profile 原本是 10 對 50，於是 `build_sampler` 對任何祖先取樣的格位都直接拒絕，
+    `evaluate.py --smoke` 因此跑不了五個主設定裡的三個。從 Phase 2 起就是壞的，
+    沒有測試抓到——冒煙測試直接呼叫 `ancestral_sample`，繞過了那個檢查。
+    """
+    from genlab.config import get_profile
+
+    profile = get_profile(smoke)
+    assert profile.evaluation.ancestral_steps == profile.schedule.num_timesteps

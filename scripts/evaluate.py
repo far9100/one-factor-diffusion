@@ -35,6 +35,7 @@ from genlab.eval.efficiency import (
 )
 from genlab.eval.report import evaluate_generated_set
 from genlab.generate import (
+    GENERATED_DIR,
     generate_set,
     generated_is_stale,
     generated_paths,
@@ -96,13 +97,27 @@ def build_sampler(cell: Cell, model, schedule: NoiseSchedule):
     return sampler
 
 
+def generated_root(smoke: bool) -> Path:
+    """冒煙模式的生成集合存到子目錄，不能與正式的混在一起。
+
+    冒煙 profile 的 `step_grid` 是 (10,)，所以它產生的 cell id 正好是
+    `ddpm_unet_pixel-ddim10-w2.0-s0` 與 `fm_unet_pixel-euler10-w2.0-s0`——
+    兩個都是真實的矩陣格位。共用一個目錄的話，隨手一次 `--smoke` 會把 10,000 張
+    正式影像換成 100 張，而且**不會有任何錯誤訊息**：結果 JSON 受保護（smoke 不寫），
+    所以表格仍然正確，只有 V1／V2／V12 會安靜地改用那 100 張。
+    `-09` 為 checkpoint 修過同一個陷阱，這裡是它漏掉的另一半。
+    """
+    return GENERATED_DIR / "smoke" if smoke else GENERATED_DIR
+
+
 def ensure_generated(cell: Cell, model, schedule, profile, device, wrapper=None) -> tuple:
     """生成集合缺了或過期就重生成，否則直接讀回（§2.4 第 3 條）。"""
-    pt_path, json_path = generated_paths(cell.cell_id)
-    if pt_path.exists() and json_path.exists() and not generated_is_stale(cell.cell_id):
+    root = generated_root(profile.smoke)
+    pt_path, json_path = generated_paths(cell.cell_id, root=root)
+    if pt_path.exists() and json_path.exists() and not generated_is_stale(cell.cell_id, root=root):
         print(f"沿用既有的生成集合 {pt_path}")
         sidecar = read_json(json_path)
-        return load_generated(cell.cell_id), sidecar["generation"]
+        return load_generated(cell.cell_id, root=root), sidecar["generation"]
 
     if pt_path.exists():
         print(f"{pt_path} 的 git_commit 與現況不符，重新生成")
@@ -145,8 +160,9 @@ def ensure_generated(cell: Cell, model, schedule, profile, device, wrapper=None)
             checkpoint=str(CHECKPOINT_DIR / f"{cell.model}_s{cell.train_seed}.pt"),
         ),
         generation=generation,
+        root=root,
     )
-    return load_generated(cell.cell_id), generation
+    return load_generated(cell.cell_id, root=root), generation
 
 
 def main() -> int:
@@ -248,7 +264,7 @@ def main() -> int:
             config=profile,
             seeds={"train": cell.train_seed, "gen": cell.gen_seed, "tstr": cell.tstr_seed},
             checkpoint=str(checkpoint),
-            generated_file=str(generated_paths(cell.cell_id)[0]),
+            generated_file=str(generated_paths(cell.cell_id, root=generated_root(profile.smoke))[0]),
         ),
     )
 

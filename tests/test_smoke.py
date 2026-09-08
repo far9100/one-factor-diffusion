@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 import torch
 
+from conftest import load_script
 from genlab.config import replace, smoke_profile
 from genlab.data import Split, from_uint8, iter_batches
 from genlab.diffusion.ddim import ddim_sample
@@ -81,10 +82,10 @@ def test_end_to_end_train_generate_evaluate(tmp_path, monkeypatch, fake_train, f
 
     cell = Cell("ddpm_unet_pixel", "ancestral", profile.evaluation.ancestral_steps, profile.evaluation.w_main, 0)
 
-    def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
-        return ancestral_sample(
-            model, schedule, shape, labels, w=w, generator=generator, device=device
-        )
+    # 走 `evaluate.build_sampler` 而不是自己包一個閉包：那正是這條鏈在正式執行時
+    # 用的東西，而它會檢查「祖先取樣的步數必須等於 T」。先前這裡自己包閉包，
+    # 於是冒煙 profile 的 ancestral_steps 與 T 不一致這件事躲了三個 phase（見 `-61`）。
+    sampler = load_script("evaluate").build_sampler(cell, model, schedule)
 
     images, labels, generation = generate_set(
         sampler,

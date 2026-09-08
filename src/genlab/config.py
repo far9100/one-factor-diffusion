@@ -304,7 +304,8 @@ def smoke_profile() -> Profile:
 
     這裡的每一項都不是隨意縮小的：
     - T = 50 但 β 端點依 §4.3 等比縮放，讓 √ᾱ_T 仍在 3e-3 量級，
-      排程索引寫錯還是會被抓到。
+      排程索引寫錯還是會被抓到。`ancestral_steps` 跟著等於 50——§4.6 規定祖先取樣
+      走完全部 T 步，兩者不一致的話冒煙模式連取樣器都建不起來。
     - EMA 0.9 而非 0.999：512 張、batch 128 只有 4 個 optimiser step，
       0.999⁴ = 0.996 會讓取樣用的權重有 99.6% 還是初始化值，等於在測隨機網路。
     - judge 只訓練 2 個 epoch 並關掉 ≥99% 這道門檻，否則 §3.4 的
@@ -328,7 +329,10 @@ def smoke_profile() -> Profile:
             generation_batch=50,
             tstr_epochs=2,
             step_grid=(10,),
-            ancestral_steps=10,
+            # 必須等於 schedule 的 T：§4.6 規定祖先取樣走完全部 T 步，
+            # 而 `evaluate.build_sampler` 會擋下不相符的格位。兩者原本是 10 對 50，
+            # 於是 `evaluate.py --smoke` 對任何祖先取樣的格位都直接失敗（見 `-61`）。
+            ancestral_steps=50,
         ),
         # smoke 只跑一個 epoch，所以只可能有第 1 個快照；視覺化步數也跟著縮小。
         figures=FigureConfig(vis_steps=5, snapshot_epochs=(1,)),
