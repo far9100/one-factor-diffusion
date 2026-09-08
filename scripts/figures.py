@@ -423,10 +423,13 @@ def _flow_trajectory(model_name, model, profile: Profile, device) -> dict:
             "欄位是沿著 ODE 取的快照：t = 0 是純雜訊、t = 1 是影像，時間往右遞增。"
             "這張圖是關於取樣器本身，所以用協定的積分器而不是視覺化用的步數（規則 3）；"
             f"步數取 {steps} 是為了讓十一個十分位剛好落在整數步上。"
-            "與 ε 模型那張並排看，最值得注意的是**結構出現得早很多**：線性路徑上的 x_t "
-            "在 t 還很小時就已經是雜訊與資料的凸組合，而擴散的 x̂_0 估計在 t 接近 T 時"
-            "要乘上高達約 158 的 1/√ᾱ_t，前半段幾乎看不出東西。這是路徑的差別，"
-            "不是模型好壞的差別——§1.2 的軸向 B 提醒目標、路徑與積分器是一起換掉的。"
+            "與 ε 模型那張並排看，最值得注意的是**結構出現得早很多**：這裡在 t ≈ 0.3–0.4 "
+            "（走完約三、四成的路徑）就看得出字形，而祖先取樣要到 t ≈ 300、"
+            "也就是走完約七成的步數才浮現。原因在路徑本身：線性路徑的 x_t 一開始"
+            "就是雜訊與資料的凸組合，資料的份量隨 t 線性增加；而擴散的 x̂_0 估計"
+            "在 t 接近 T 時要乘上高達約 158 的 1/√ᾱ_t，前半段本來就極不穩定。"
+            "這是路徑的差別，不是模型好壞的差別——§1.2 的軸向 B 提醒目標、路徑"
+            "與積分器是一起換掉的。"
         ),
     }
 
@@ -478,9 +481,14 @@ def make_v5(profile: Profile, device: torch.device, smoke: bool) -> dict:
     path = FIGURES_DIR / "steps_visual.png"
     labelled_grid(
         stacked, path, rows=len(row_labels), cols=len(steps_grid),
-        col_labels=[f"{s} steps" for s in steps_grid],
+        # 標籤只留數字：加上 Euler 區塊之後這張圖變成 4 欄 × 10 列，又窄又高，
+        # 而 imshow 保持長寬比，每欄只剩約 0.34 吋——"100 steps" 會疊到鄰欄上。
+        col_labels=[str(s) for s in steps_grid],
         row_labels=row_labels,
-        col_title=f"top: DDIM on baseline | bottom: Euler on flow matching (w = {profile.figures.vis_w:g})",
+        col_title=(
+            "sampler steps | top: DDIM on baseline, bottom: Euler on flow matching "
+            f"(w = {profile.figures.vis_w:g})"
+        ),
         row_title="sampler and class",
     )
     flow_note = (
