@@ -9,28 +9,18 @@
 
 from __future__ import annotations
 
-import importlib.util
 import re
-import sys
 from pathlib import Path
 
 import pytest
 import torch
 
+from conftest import load_script
+
 ROOT = Path(__file__).resolve().parent.parent
 
-
-def _load_script(name: str):
-    """把 scripts/ 下的腳本當模組載入（它們不是套件的一部分）。"""
-    sys.path.insert(0, str(ROOT / "src"))
-    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-figures = _load_script("figures")
-aggregate = _load_script("aggregate")
+figures = load_script("figures")
+aggregate = load_script("aggregate")
 
 
 # --------------------------------------------------------------------------------------

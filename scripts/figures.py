@@ -260,6 +260,8 @@ def _guidance_sweep(model_name, model, schedule, wrapper, profile: Profile, devi
     labels = torch.arange(10, device=device)
 
     vis = "Euler" if model_name in FLOW_MODELS else "DDIM"
+    # 共用的那個張量對 DDIM 是 x_T、對 Euler 是 x_0：同一個高斯抽樣，路徑的相反兩端。
+    start = "x_0（雜訊那一端）" if model_name in FLOW_MODELS else "x_T"
     columns = []
     for w in V4_WEIGHTS:
         out = visual_sample(
@@ -291,7 +293,7 @@ def _guidance_sweep(model_name, model, schedule, wrapper, profile: Profile, devi
         "sampler": f"{'euler' if model_name in FLOW_MODELS else 'ddim'}{steps}",
         "caption": (
             f"V4 guidance 視覺掃描（{model_name}，種子 0，{vis}-{steps}）。"
-            "每一列是同一個 x_T，只有 guidance 權重不同，所以看到的差異全部來自 w。"
+            f"每一列是同一個 {start}，只有 guidance 權重不同，所以看到的差異全部來自 w。"
             "w = 0 是無條件分支——那一欄畫出什麼都不奇怪，因為它根本沒有收到類別；"
             "w = 1 是純條件生成（本專案的慣例：w = 1 表示不加 guidance）。"
             "w 往上，筆畫變粗、字形往該類別的典型樣貌靠攏，多樣性同時下降，"

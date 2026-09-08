@@ -11,9 +11,28 @@
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_script(name: str):
+    """把 `scripts/` 下的腳本當模組載入。
+
+    那些腳本不是 `genlab` 套件的一部分（§3.2 把它們放在 `scripts/`），沒有這個
+    helper 就無法在測試裡碰到它們——而 `build_sampler` 那類「派給哪個取樣器」的
+    邏輯只存在於腳本裡，正是最需要被釘住的地方。
+    """
+    sys.path.insert(0, str(ROOT / "src"))
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def pytest_configure(config) -> None:  # noqa: ANN001
