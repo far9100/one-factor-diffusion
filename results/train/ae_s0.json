@@ -1,0 +1,206 @@
+{
+  "kind": "autoencoder",
+  "train_seed": 0,
+  "params": 964617,
+  "params_decoder": 482049,
+  "epochs": 30,
+  "final_loss": 0.5755143663567356,
+  "epoch_losses": [
+    27.626825819667587,
+    4.4211307015174475,
+    3.286392905263819,
+    2.628524253511021,
+    2.1939326690302954,
+    1.9460605619809566,
+    1.7420174334293757,
+    1.5406242443455591,
+    1.4554517455080636,
+    1.3373208089261992,
+    1.2202206483254066,
+    1.1406397972351465,
+    1.1604087967903187,
+    1.0136085737210054,
+    0.9860688445405064,
+    0.9320802821053399,
+    0.879297769222504,
+    0.8598262247366782,
+    0.8070150907987204,
+    0.793783428449916,
+    0.746335484023787,
+    0.7309553503480732,
+    0.6884573703138237,
+    0.6785008229761043,
+    0.647820562761054,
+    0.6340273260815531,
+    0.6245356326938695,
+    0.5968689302730764,
+    0.5872203680949334,
+    0.5755143663567356
+  ],
+  "ae_train_seconds": 184.23241550003877,
+  "scale_factor": 0.7502839519512777,
+  "latent_std": 1.3328287209119707,
+  "test_mse_per_image": 0.6463832971572876,
+  "test_mse_per_pixel": 0.0008244684912720505,
+  "test_psnr_db": 36.85885928470722,
+  "test_kl_per_image": 843.27364375,
+  "metadata": {
+    "start_timestamp": "2026-09-08T05:55:33+00:00",
+    "end_timestamp": "2026-09-08T05:58:40+00:00",
+    "argv": [
+      "scripts/train_ae.py",
+      "--train-seed",
+      "0"
+    ],
+    "git_commit": "147fc547d87daf3fc288ea88a0dea4af9b513f17",
+    "torch": "2.11.0+cu128",
+    "cuda": "12.8",
+    "cudnn": 91900,
+    "gpu": "NVIDIA GeForce RTX 5070",
+    "config": {
+      "name": "default",
+      "smoke": false,
+      "schedule": {
+        "num_timesteps": 1000,
+        "beta_start": 0.0001,
+        "beta_end": 0.02,
+        "MAX_BETA": 0.999
+      },
+      "unet": {
+        "in_channels": 1,
+        "out_channels": 1,
+        "base_channels": 64,
+        "channel_mults": [
+          1,
+          2,
+          4
+        ],
+        "num_res_blocks": 2,
+        "num_groups": 8,
+        "attention_levels": [
+          1
+        ],
+        "attention_in_bottleneck": true,
+        "num_heads": 4,
+        "time_embed_dim": 256,
+        "num_classes": 10
+      },
+      "dit": {
+        "image_size": 28,
+        "in_channels": 1,
+        "patch_size": 2,
+        "hidden_size": 256,
+        "num_heads": 4,
+        "depth": 10,
+        "mlp_ratio": 4.0,
+        "time_embed_dim": 256,
+        "num_classes": 10
+      },
+      "ae": {
+        "in_channels": 1,
+        "channels": [
+          32,
+          64,
+          128
+        ],
+        "z_channels": 4,
+        "beta_kl": 0.0001,
+        "num_groups": 8
+      },
+      "classifier": {
+        "channels": [
+          32,
+          64,
+          128
+        ],
+        "pool_after": [
+          true,
+          true,
+          false
+        ],
+        "adaptive_size": 4,
+        "feature_dim": 256,
+        "dropout": 0.5,
+        "num_classes": 10
+      },
+      "train": {
+        "batch_size": 128,
+        "epochs": 40,
+        "lr": 0.0002,
+        "betas": [
+          0.9,
+          0.999
+        ],
+        "weight_decay": 0.0,
+        "grad_clip": 1.0,
+        "ema_decay": 0.999,
+        "p_uncond": 0.1,
+        "drop_last": true,
+        "train_images": null
+      },
+      "ae_train": {
+        "batch_size": 128,
+        "epochs": 30,
+        "lr": 0.001
+      },
+      "judge": {
+        "batch_size": 64,
+        "epochs": 20,
+        "lr": 0.001,
+        "cosine_decay": true,
+        "seed": 12345,
+        "min_test_accuracy": 0.99,
+        "enforce_min_accuracy": true
+      },
+      "evaluation": {
+        "images_per_class": 1000,
+        "generation_batch": 250,
+        "tstr_epochs": 20,
+        "tstr_lr": 0.001,
+        "tstr_batch_size": 64,
+        "tstr_cosine_decay": true,
+        "prdc_k": 5,
+        "fd_ridge": 1e-06,
+        "mem_percentile": 1.0,
+        "mem_calibration_split": 0.5,
+        "mem_hist_bins": 64,
+        "mem_hist_max": 8.0,
+        "w_grid": [
+          1.0,
+          1.5,
+          2.0,
+          3.0,
+          5.0,
+          8.0
+        ],
+        "w_main": 2.0,
+        "step_grid": [
+          10,
+          20,
+          50,
+          100
+        ],
+        "ancestral_steps": 1000
+      },
+      "figures": {
+        "vis_steps": 50,
+        "vis_w": 2.0,
+        "snapshot_epochs": [
+          1,
+          2,
+          5,
+          10,
+          20,
+          40
+        ]
+      }
+    },
+    "seeds": {
+      "train": 0,
+      "gen": null,
+      "tstr": null
+    },
+    "checkpoint": "checkpoints\\ae_s0.pt",
+    "generated_file": null
+  }
+}

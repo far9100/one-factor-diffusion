@@ -1,9 +1,12 @@
 # 訓練一個擴散網路（plan.md §4.5、§5 Phase 1 任務 4）。
 """四個模型共用這一支腳本。
 
-Phase 1 只實作基準 `ddpm_unet_pixel`；`fm_unet_pixel`、`ddpm_unet_latent`、
-`ddpm_dit_pixel` 分別在 Phase 4、3、5 接上，屆時只需要多一個目標函數或多一層包裝，
-訓練迴圈本身不動。
+目前有基準 `ddpm_unet_pixel` 與潛空間的 `ddpm_unet_latent`；`fm_unet_pixel` 與
+`ddpm_dit_pixel` 分別在 Phase 4 與 Phase 5 接上。
+
+軸向 C 的接法本身就是「單一變因」的示範：`training.train()` 一行都沒改，
+差別只有兩處——網路的進出通道換成 z_ch，以及損失在算之前先把影像編碼成潛碼。
+取樣器、訓練迴圈、EMA、排程全部沿用（§4.4、§4.6）。
 """
 
 from __future__ import annotations
@@ -16,14 +19,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import torch
 
-from genlab.config import get_profile
+from genlab.config import get_profile, replace
 from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ddpm_loss
+from genlab.diffusion.latent import latent_loss_fn, load_latent_wrapper
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.matrix import MODELS
 from genlab.nn.unet import UNet
-from genlab.training import SAMPLES_DIR, TRAIN_RESULTS_DIR, train
+from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR, TRAIN_RESULTS_DIR, train
 from genlab.utils import (
     derive_seed,
     metadata_block,
@@ -34,7 +38,7 @@ from genlab.utils import (
 )
 
 
-IMPLEMENTED = ("ddpm_unet_pixel",)
+IMPLEMENTED = ("ddpm_unet_pixel", "ddpm_unet_latent")
 
 
 def main() -> int:
@@ -48,8 +52,8 @@ def main() -> int:
 
     if args.model not in IMPLEMENTED:
         raise NotImplementedError(
-            f"{args.model} 尚未實作；Phase 1 只有 {IMPLEMENTED}，"
-            "其餘依 §5 分別在 Phase 3（潛空間）、Phase 4（Flow Matching）、Phase 5（DiT）接上"
+            f"{args.model} 尚未實作；目前有 {IMPLEMENTED}，"
+            "其餘依 §5 分別在 Phase 4（Flow Matching）與 Phase 5（DiT）接上"
         )
 
     start = utc_timestamp()
@@ -80,27 +84,55 @@ def main() -> int:
 
     schedule = NoiseSchedule(profile.schedule, device=device)
 
+    # 軸向 C：擴散跑在自編碼器的潛碼上。網路用**基準的 UNetConfig**，只把進出通道換成
+    # z_ch——這正是「只換操作空間」的意思，深度、寬度、注意力位置全部不動（§4.4）。
+    is_latent = args.model == "ddpm_unet_latent"
+    wrapper = None
+    unet_config = profile.unet
+    if is_latent:
+        # §4.8：三個 axis C 種子共用同一個 `ae_s0`，所以這裡不跟著 train_seed 走。
+        ae_path = CHECKPOINT_DIR / ("smoke_ae_s0.pt" if args.smoke else "ae_s0.pt")
+        if not ae_path.exists():
+            raise FileNotFoundError(f"缺少 {ae_path}；請先跑 scripts/train_ae.py")
+        wrapper = load_latent_wrapper(ae_path, profile.ae, device)
+        z_ch = profile.ae.z_channels
+        unet_config = replace(profile.unet, in_channels=z_ch, out_channels=z_ch)
+        print(f"latent     : {ae_path}，scale_factor {wrapper.scale_factor:.4f}，潛碼 {wrapper.latent_shape}")
+
     def model_factory() -> UNet:
-        return UNet(profile.unet)
+        return UNet(unet_config)
 
     p_uncond = profile.train.p_uncond
     # null token 的索引只看設定，不需要先建一個模型出來問它——
     # 模型必須在 train() 內部播種之後才建構，初始化才由訓練種子決定。
     null_index = profile.unet.num_classes
 
-    def loss_fn(net, images, labels, generator):  # noqa: ANN001
+    def pixel_loss_fn(net, images, labels, generator):  # noqa: ANN001
         # 標籤丟棄用的是同一個 generator，所以它也由訓練種子決定（§2.3 第 3 條）。
         mask = torch.rand(labels.shape, device=labels.device, generator=generator) < p_uncond
         dropped = torch.where(mask, torch.full_like(labels, null_index), labels)
         return ddpm_loss(net, images, dropped, schedule, generator)
+
+    # 潛空間的損失每一步都重新編碼一次（§4.4 的 on the fly）：先編碼好存起來的話，
+    # 每張影像只會有一個固定的後驗樣本，擴散看到的目標分布比真正的後驗窄。
+    loss_fn = (
+        latent_loss_fn(wrapper, schedule, ddpm_loss, p_uncond, null_index)
+        if is_latent
+        else pixel_loss_fn
+    )
 
     # V9 的訓練途中快照。噪音只抽一次、每個 epoch 重複使用：每次換一批噪音的話，
     # 圖上看到的變化會混著「模型進步了」與「這批噪音本來就比較好畫」兩件事，
     # 而前者正是這張圖唯一想回答的問題。
     snapshot_dir = SAMPLES_DIR / f"{run_name}_s{args.train_seed}"
     snapshot_labels = torch.arange(10, device=device).repeat_interleave(4)
+    snapshot_shape = (
+        (snapshot_labels.shape[0], *wrapper.latent_shape)
+        if is_latent
+        else (snapshot_labels.shape[0], profile.unet.in_channels, 28, 28)
+    )
     snapshot_noise = torch.randn(
-        (snapshot_labels.shape[0], profile.unet.in_channels, 28, 28),
+        snapshot_shape,
         generator=torch.Generator(device=device).manual_seed(derive_seed("figure|V9")),
         device=device,
     )
@@ -119,6 +151,9 @@ def main() -> int:
             device=device,
             x_init=snapshot_noise,
         )
+        # 潛空間的取樣器輸出是潛碼，要先解碼回像素才看得懂（§4.6）。
+        if is_latent:
+            images = wrapper.decode(images)
         # 走與生成集合相同的量化路徑，快照看到的才是評估實際會用到的那種影像。
         save_image_grid(from_uint8(to_uint8(images)), snapshot_dir / f"epoch_{epoch}.png", nrow=4)
 
