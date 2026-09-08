@@ -783,7 +783,73 @@
         "git_commit": "2bc478fa1354292f9068a13f0801b57b95ddc979",
         "requires": "四個模型的 checkpoint"
       }
+    ],
+    "V9": [
+      {
+        "figure_id": "V9",
+        "axis": "baseline",
+        "file": "training_progress_ddpm_unet_pixel.png",
+        "inputs": [
+          "samples\\ddpm_unet_pixel_s0"
+        ],
+        "sampler": "ddim50",
+        "caption": "V9 訓練途中的樣本（ddpm_unet_pixel，**種子 0**，w = 2，DDIM-50）。欄位是 epoch 1、2、5、10、20、40，每一欄是十個類別各兩張。這張圖**不是事後重新取樣的**：每個格子都是訓練當下的 EMA 權重畫的，訓練結束後那些權重已經不存在，所以它是唯一能看見「模型何時學會什麼」的東西——指標只有訓練結束時的一個數字。各欄共用同一批圖用噪音，所以欄與欄的差異全部來自權重。",
+        "seed_key": "figure|V9",
+        "seed": 2112382151,
+        "seconds": 0.17564312499962398,
+        "profile": "default",
+        "git_commit": "a757a19fb4301d776ea50b3c19981d48b4416aaf",
+        "requires": "samples/{model}_s{seed}/ 的訓練快照"
+      },
+      {
+        "figure_id": "V9",
+        "axis": "B",
+        "file": "training_progress_fm_unet_pixel.png",
+        "inputs": [
+          "samples\\fm_unet_pixel_s0"
+        ],
+        "sampler": "euler50",
+        "caption": "V9 訓練途中的樣本（fm_unet_pixel，**種子 0**，w = 2，Euler-50）。欄位是 epoch 1、2、5、10、20、40，每一欄是十個類別各兩張。這張圖**不是事後重新取樣的**：每個格子都是訓練當下的 EMA 權重畫的，訓練結束後那些權重已經不存在，所以它是唯一能看見「模型何時學會什麼」的東西——指標只有訓練結束時的一個數字。各欄共用同一批圖用噪音，所以欄與欄的差異全部來自權重。",
+        "seed_key": "figure|V9",
+        "seed": 2112382151,
+        "seconds": 0.17564312499962398,
+        "profile": "default",
+        "git_commit": "a757a19fb4301d776ea50b3c19981d48b4416aaf",
+        "requires": "samples/{model}_s{seed}/ 的訓練快照"
+      },
+      {
+        "figure_id": "V9",
+        "axis": "C",
+        "file": "training_progress_ddpm_unet_latent.png",
+        "inputs": [
+          "samples\\ddpm_unet_latent_s0"
+        ],
+        "sampler": "ddim50",
+        "caption": "V9 訓練途中的樣本（ddpm_unet_latent，**種子 0**，w = 2，DDIM-50）。欄位是 epoch 1、2、5、10、20、40，每一欄是十個類別各兩張。這張圖**不是事後重新取樣的**：每個格子都是訓練當下的 EMA 權重畫的，訓練結束後那些權重已經不存在，所以它是唯一能看見「模型何時學會什麼」的東西——指標只有訓練結束時的一個數字。各欄共用同一批圖用噪音，所以欄與欄的差異全部來自權重。",
+        "seed_key": "figure|V9",
+        "seed": 2112382151,
+        "seconds": 0.17564312499962398,
+        "profile": "default",
+        "git_commit": "a757a19fb4301d776ea50b3c19981d48b4416aaf",
+        "requires": "samples/{model}_s{seed}/ 的訓練快照"
+      },
+      {
+        "figure_id": "V9",
+        "axis": "D",
+        "file": "training_progress_ddpm_dit_pixel.png",
+        "inputs": [
+          "samples\\ddpm_dit_pixel_s0"
+        ],
+        "sampler": "ddim50",
+        "caption": "V9 訓練途中的樣本（ddpm_dit_pixel，**種子 0**，w = 2，DDIM-50）。欄位是 epoch 1、2、5、10、20、40，每一欄是十個類別各兩張。這張圖**不是事後重新取樣的**：每個格子都是訓練當下的 EMA 權重畫的，訓練結束後那些權重已經不存在，所以它是唯一能看見「模型何時學會什麼」的東西——指標只有訓練結束時的一個數字。各欄共用同一批圖用噪音，所以欄與欄的差異全部來自權重。",
+        "seed_key": "figure|V9",
+        "seed": 2112382151,
+        "seconds": 0.17564312499962398,
+        "profile": "default",
+        "git_commit": "a757a19fb4301d776ea50b3c19981d48b4416aaf",
+        "requires": "samples/{model}_s{seed}/ 的訓練快照"
+      }
     ]
   },
-  "generated_at": "2026-09-08T20:05:45"
+  "generated_at": "2026-09-08T20:49:06"
 }

@@ -42,7 +42,7 @@ from genlab.matrix import AXIS_BY_MODEL_SAMPLER
 from genlab.nn.autoencoder import Autoencoder
 from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
-from genlab.training import CHECKPOINT_DIR, load_ema_model
+from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR, load_ema_model
 from genlab.generate import generated_paths, load_generated
 from genlab.utils import (
     derive_seed,
@@ -916,6 +916,82 @@ def make_v7(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     }]
 
 
+def snapshot_directory(model_name: str, smoke: bool) -> tuple[int, Path] | None:
+    """找出**最小的**有訓練快照的種子（§4.10 的 V9）。
+
+    為什麼是最小而不是任意一個：這張圖要能重現，而「任意一個」在不同機器上
+    可能挑到不同的種子，caption 上的數字就對不起來了。caption 一定要寫出種子。
+    """
+    prefix = "smoke_" if smoke else ""
+    for seed in (0, 1, 2):
+        directory = SAMPLES_DIR / f"{prefix}{model_name}_s{seed}"
+        if directory.is_dir() and any(directory.glob("epoch_*.png")):
+            return seed, directory
+    return None
+
+
+def make_v9(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
+    """V9：訓練途中的樣本，每個模型一張，欄位是 `snapshot_epochs`。
+
+    這張圖與其他 V 圖不同：它**不重新取樣**，而是把 `training.py` 在訓練途中寫下的
+    PNG 併起來。重新取樣是做不到的——那些格子是用**當時**的 EMA 權重畫的，
+    訓練完之後那些權重已經不存在了。也正因為如此，這張圖是唯一能看見「模型何時學會什麼」
+    的東西：指標只有訓練結束後的一個數字。
+
+    每個 epoch 的格子本身是 `utils.save_image_grid` 畫的 10 類 × 4 張，共用同一批
+    圖用噪音（`figure|V9`），所以欄與欄之間的差異只來自權重。
+    """
+    records = []
+    for model_name in PROTOCOL_CELLS:
+        found = snapshot_directory(model_name, smoke)
+        if found is None:
+            continue
+        seed, directory = found
+        epochs = [e for e in profile.figures.snapshot_epochs
+                  if (directory / f"epoch_{e}.png").exists()]
+        if not epochs:
+            continue
+
+        figure, axes = plt.subplots(
+            1, len(epochs), figsize=(len(epochs) * 1.45 + 0.8, 4.6), dpi=160
+        )
+        axes = np.atleast_1d(axes)
+        for axis, epoch in zip(axes, epochs):
+            # interpolation="nearest"：這些是 28 px 的原生像素，插值等於竄改內容（規則 5）。
+            axis.imshow(plt.imread(directory / f"epoch_{epoch}.png"), interpolation="nearest")
+            axis.set_xticks([])
+            axis.set_yticks([])
+            for spine in axis.spines.values():
+                spine.set_visible(False)
+            axis.set_xlabel(f"epoch {epoch}", fontsize=8)
+        axes[0].set_ylabel(f"class (2 samples each), {model_name}", fontsize=8)
+        figure.tight_layout()
+
+        path = FIGURES_DIR / f"training_progress_{model_name}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        figure.savefig(path, bbox_inches="tight", facecolor="white")
+        plt.close(figure)
+
+        vis = "Euler" if model_name in FLOW_MODELS else "DDIM"
+        records.append({
+            "figure_id": "V9",
+            "axis": model_axis(model_name),
+            "file": path.relative_to(FIGURES_DIR).as_posix(),
+            "inputs": [str(directory)],
+            "sampler": f"{vis.lower()}{profile.figures.vis_steps}",
+            "caption": (
+                f"V9 訓練途中的樣本（{model_name}，**種子 {seed}**，"
+                f"w = {profile.figures.vis_w:g}，{vis}-{profile.figures.vis_steps}）。"
+                f"欄位是 epoch {'、'.join(str(e) for e in epochs)}，每一欄是十個類別各兩張。"
+                "這張圖**不是事後重新取樣的**：每個格子都是訓練當下的 EMA 權重畫的，"
+                "訓練結束後那些權重已經不存在，所以它是唯一能看見「模型何時學會什麼」的東西——"
+                "指標只有訓練結束時的一個數字。各欄共用同一批圖用噪音，"
+                "所以欄與欄的差異全部來自權重。"
+            ),
+        })
+    return records
+
+
 def make_v8(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     """V8：自編碼器的重建與潛碼通道。
 
@@ -1000,6 +1076,7 @@ REGISTRY = {
     "V5": (make_v5, "checkpoints/ddpm_unet_pixel_s0.pt"),
     "V7": (make_v7, "四個模型的 checkpoint"),
     "V8": (make_v8, "checkpoints/ae_s0.pt"),
+    "V9": (make_v9, "samples/{model}_s{seed}/ 的訓練快照"),
     "V12": (make_v12, "results/cells/ 的 memorization.nearest"),
 }
 

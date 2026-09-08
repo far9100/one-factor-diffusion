@@ -30,9 +30,10 @@ aggregate = load_script("aggregate")
 
 def test_registry_covers_what_phase_2_promises() -> None:
     # plan.md §5：Phase 1F 交付 V4、V6、V10；Phase 2 加上 V1、V2、V3、V5、V11、V12；
-    # V8 屬 Phase 3（軸向 C）、V7 屬 Phase 5（要四個模型）。V9 要等 Phase 6 的三個種子。
+    # V8 屬 Phase 3（軸向 C）、V7 屬 Phase 5（要四個模型）、V9 屬 Phase 6（要訓練快照）。
+    # 十二個 id 就是 §4.10 圖錄的全部。
     assert set(figures.REGISTRY) == {
-        "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V10", "V11", "V12"
+        "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11", "V12"
     }
 
 

@@ -236,28 +236,103 @@ def format_pm(mean: float | None, std: float | None, spec: str = ".4f") -> str:
     return f"{format(mean, spec)} ± {format(std, spec)}"
 
 
-def write_main_table(cells: list[dict], w_main: float) -> Path:
+# 主表的欄位定義。`.md` 與 `.csv` 共用同一份，兩份輸出因此不可能長出不同的欄位。
+MAIN_COLUMNS = [
+    ("TSTR", "tstr.accuracy", ".4f"),
+    ("TRTS", "trts.accuracy", ".4f"),
+    ("FD", "features.fd", ".2f"),
+    ("density", "features.prdc.density", ".3f"),
+    ("coverage", "features.prdc.coverage", ".3f"),
+    ("mem_rate", "memorization.mem_rate", ".4f"),
+]
+MAIN_SINGLE = [
+    ("參數", "efficiency.params", "{:,}"),
+    ("GFLOPs/張", None, "{:.1f}"),
+    ("NFE", "efficiency.nfe", "{}"),
+    ("訓練秒數", "efficiency.train_seconds", "{:.0f}"),
+    ("生成秒數", "efficiency.gen_seconds", "{:.0f}"),
+]
+
+
+def per_image_gflops(cell: dict) -> float | None:
+    """每張影像的總計算量 = 單次前向 × NFE，軸向 C 再加上解碼器一次（§4.7 第 5 項）。
+
+    解碼器**不乘 NFE**：擴散在潛空間走完 1000 步，解碼只發生在最後一次。
+    併進去乘 NFE 會讓軸向 C 的成本被高估 1000 倍。
+    """
+    gflops = dig(cell, "efficiency.gflops_forward")
+    nfe = dig(cell, "efficiency.nfe")
+    if not gflops or not nfe:
+        return None
+    return gflops * nfe + (dig(cell, "efficiency.gflops_decoder") or 0.0)
+
+
+def main_table_rows(cells: list[dict], w_main: float) -> list[dict]:
+    """主表的內容，尚未格式化。`.md` 與 `.csv` 都由這裡取數字。
+
+    只納入 `valid` 的格位（§4.8）：一個發散的格位進了表，就變成一個看起來正常的數字。
+    """
+    rows = []
+    for label, model, sampler, steps in MAIN_CONFIGURATIONS:
+        group = [
+            c for c in cells
+            if c.get("valid", True)
+            and c["model"] == model and c["sampler"] == sampler and c["steps"] == steps
+            and c["w"] == w_main
+        ]
+        row = {"label": label, "model": model, "sampler": sampler, "steps": steps,
+               "n": len(group), "metrics": {}, "single": {}}
+        for title, path_, _ in MAIN_COLUMNS:
+            values = [dig(c, path_) for c in group if dig(c, path_) is not None]
+            row["metrics"][title] = mean_std(values) if values else (None, None)
+        first = group[0] if group else None
+        for title, path_, _ in MAIN_SINGLE:
+            if first is None:
+                row["single"][title] = None
+            elif title == "GFLOPs/張":
+                row["single"][title] = per_image_gflops(first)
+            else:
+                row["single"][title] = dig(first, path_)
+        rows.append(row)
+    return rows
+
+
+def write_main_table_csv(rows: list[dict], w_main: float) -> Path:
+    """機器可讀的主表（§5 Phase 6 任務 5）。
+
+    mean 與 std 分成兩欄，而不是像 `.md` 那樣寫成一個 "0.9727 ± 0.0007" 字串：
+    這份檔案的用途是被讀進去畫圖或做統計，一個帶 ± 的字串等於要下游再解析一次。
+    """
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    header = ["label", "model", "sampler", "steps", "w", "n_seeds"]
+    for title, _, _ in MAIN_COLUMNS:
+        header += [f"{title}_mean", f"{title}_std"]
+    header += [title for title, _, _ in MAIN_SINGLE]
+
+    path = TABLES_DIR / "main_table.csv"
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        for row in rows:
+            line = [row["label"], row["model"], row["sampler"], row["steps"], w_main, row["n"]]
+            for title, _, _ in MAIN_COLUMNS:
+                mean, std = row["metrics"][title]
+                line += ["" if mean is None else mean, "" if std is None else std]
+            line += ["" if row["single"][t] is None else row["single"][t] for t, _, _ in MAIN_SINGLE]
+            writer.writerow(line)
+    return path
+
+
+def write_main_table(cells: list[dict], w_main: float) -> tuple[Path, Path]:
     """五個主設定在 `w_main` 上的比較，數字是三個種子的 mean ± std（§4.7）。
 
     只納入 `valid` 的格位。參考列（真實天花板、judge、real-vs-real）附在最後——
-    沒有它們，TSTR 的絕對數字沒有刻度。
+    沒有它們，TSTR 的絕對數字沒有刻度。回傳 (`.md`, `.csv`) 兩份路徑。
     """
     TABLES_DIR.mkdir(parents=True, exist_ok=True)
-    columns = [
-        ("TSTR", "tstr.accuracy", ".4f"),
-        ("TRTS", "trts.accuracy", ".4f"),
-        ("FD", "features.fd", ".2f"),
-        ("density", "features.prdc.density", ".3f"),
-        ("coverage", "features.prdc.coverage", ".3f"),
-        ("mem_rate", "memorization.mem_rate", ".4f"),
-    ]
-    single = [
-        ("參數", "efficiency.params", "{:,}"),
-        ("GFLOPs/張", None, "{:.1f}"),
-        ("NFE", "efficiency.nfe", "{}"),
-        ("訓練秒數", "efficiency.train_seconds", "{:.0f}"),
-        ("生成秒數", "efficiency.gen_seconds", "{:.0f}"),
-    ]
+    columns = MAIN_COLUMNS
+    single = MAIN_SINGLE
+    rows = main_table_rows(cells, w_main)
 
     lines = [
         f"# 主表（w = {w_main:g}）",
@@ -273,32 +348,17 @@ def write_main_table(cells: list[dict], w_main: float) -> Path:
         "|---" * (1 + len(columns) + len(single)) + "|",
     ]
 
-    for label, model, sampler, steps in MAIN_CONFIGURATIONS:
-        group = [
-            c for c in cells
-            if c.get("valid", True)
-            and c["model"] == model and c["sampler"] == sampler and c["steps"] == steps
-            and c["w"] == w_main
-        ]
-        if not group:
-            lines.append(f"| {label} | " + " | ".join(["—"] * (len(columns) + len(single))) + " |")
+    for row in rows:
+        if row["n"] == 0:
+            lines.append(f"| {row['label']} | " + " | ".join(["—"] * (len(columns) + len(single))) + " |")
             continue
-        row = [f"{label} (n={len(group)})"]
-        for _, path, spec in columns:
-            row.append(format_pm(*mean_std([dig(c, path) for c in group if dig(c, path) is not None]), spec))
-        first = group[0]
-        for title, path, fmt in single:
-            if title == "GFLOPs/張":
-                # 每張影像的總成本 = 單次前向 × NFE，軸向 C 再加上解碼器一次（§4.7 第 5 項）。
-                # 解碼器**不乘 NFE**：擴散在潛空間走完 1000 步，解碼只發生在最後一次。
-                gflops = dig(first, "efficiency.gflops_forward")
-                nfe = dig(first, "efficiency.nfe")
-                decoder = dig(first, "efficiency.gflops_decoder") or 0.0
-                row.append(fmt.format(gflops * nfe + decoder) if gflops and nfe else "—")
-            else:
-                value = dig(first, path)
-                row.append(fmt.format(value) if value is not None else "—")
-        lines.append("| " + " | ".join(row) + " |")
+        cells_out = [f"{row['label']} (n={row['n']})"]
+        for title, _, spec in columns:
+            cells_out.append(format_pm(*row["metrics"][title], spec))
+        for title, _, fmt in single:
+            value = row["single"][title]
+            cells_out.append(fmt.format(value) if value is not None else "—")
+        lines.append("| " + " | ".join(cells_out) + " |")
 
     lines += ["", "## 參考列", ""]
     ceiling_path = REFERENCE_DIR / "real_ceiling.json"
@@ -330,7 +390,7 @@ def write_main_table(cells: list[dict], w_main: float) -> Path:
 
     path = TABLES_DIR / "main_table.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return path
+    return path, write_main_table_csv(rows, w_main)
 
 
 # --------------------------------------------------------------------------------------
@@ -1129,9 +1189,10 @@ def main() -> int:
     merge_f_series_into_log(f_records)
 
     csv_path = write_all_cells_csv(cells)
-    table_path = write_main_table(cells, get_profile(args.smoke).evaluation.w_main)
+    table_path, table_csv = write_main_table(cells, get_profile(args.smoke).evaluation.w_main)
     print(f"已寫入 {csv_path}")
     print(f"已寫入 {table_path}")
+    print(f"已寫入 {table_csv}")
 
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     # figures/ 底下是衍生檔，允許覆寫（plan.md §4.10 規則 7）。
