@@ -38,9 +38,10 @@ aggregate = _load_script("aggregate")
 # --------------------------------------------------------------------------------------
 
 
-def test_registry_covers_what_phase_1f_promises() -> None:
-    # plan.md §5 Phase 1F 的驗收就是基準模型的 V4、V6、V10。
-    assert set(figures.REGISTRY) == {"V4", "V6", "V10"}
+def test_registry_covers_what_phase_2_promises() -> None:
+    # plan.md §5：Phase 1F 交付 V4、V6、V10；Phase 2 再加上 V1、V2、V3、V11、V12。
+    # V5（步數視覺掃描）也屬 Phase 2，但它的 Euler 列要等 Phase 4，所以整張延後。
+    assert set(figures.REGISTRY) == {"V1", "V2", "V3", "V4", "V6", "V10", "V11", "V12"}
 
 
 def test_v4_columns_are_the_protocol_w_grid_plus_zero() -> None:
@@ -153,8 +154,10 @@ def _write_index(tmp_path, monkeypatch, log: dict) -> Path:
         target = figures_dir / Path(record["file"]).name
         target.write_bytes(b"\x89PNG\r\n\x1a\n")
         record["file"] = target.name
+    # log 的每個 id 對應一份**清單**，即使只有一張——V2 每格一張、V12 每個主格位一張。
+    listed = {fid: [record] for fid, record in log.items()}
     (figures_dir / "figures_log.json").write_text(
-        json.dumps({"figures": log}, ensure_ascii=False), encoding="utf-8"
+        json.dumps({"figures": listed}, ensure_ascii=False), encoding="utf-8"
     )
 
     index = figures_dir / "index.html"
@@ -210,8 +213,38 @@ def test_index_is_valid_when_a_logged_figure_file_is_missing(tmp_path, monkeypat
     import json
 
     (figures_dir / "figures_log.json").write_text(
-        json.dumps({"figures": {"V4": {"file": "gone.png", "caption": "沒了"}}}),
+        json.dumps({"figures": {"V4": [{"file": "gone.png", "caption": "沒了"}]}}),
         encoding="utf-8",
     )
     text = aggregate.build_index()
     assert "gone.png" not in text
+
+
+def test_index_lists_every_file_of_a_multi_file_figure(tmp_path, monkeypatch) -> None:
+    """一個 figure id 會對應多個檔案：V2 每格一張、V12 每個主格位一張。
+
+    只渲染第一張的話，格位瀏覽器會少掉絕大多數的縮圖，而頁面看起來仍然完全正常——
+    108 格的矩陣只顯示 1 張，沒有任何錯誤訊息。
+    """
+    import json
+
+    png = bytes.fromhex("89504e470d0a1a0a")
+    figures_dir = tmp_path / "figures"
+    (figures_dir / "cells").mkdir(parents=True)
+    monkeypatch.setattr(aggregate, "FIGURES_DIR", figures_dir)
+    monkeypatch.setattr(aggregate, "CELLS_DIR", tmp_path / "cells")
+    monkeypatch.setattr(aggregate, "TRAIN_DIR", tmp_path / "train")
+    monkeypatch.setattr(aggregate, "REFERENCE_DIR", tmp_path / "reference")
+    monkeypatch.setattr(aggregate, "AXIS_GROUPS", [("baseline", "基準", ["V2"])])
+
+    names = [f"cells/cell{i}.png" for i in range(3)]
+    for name in names:
+        (figures_dir / name).write_bytes(png)
+    records = [{"file": n, "caption": "測試用", "figure_id": "V2"} for n in names]
+    (figures_dir / "figures_log.json").write_text(
+        json.dumps({"figures": {"V2": records}}, ensure_ascii=False), encoding="utf-8"
+    )
+
+    text = aggregate.build_index()
+    for name in names:
+        assert name in text, f"{name} 沒有出現在頁面上"
