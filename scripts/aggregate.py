@@ -262,9 +262,12 @@ def write_main_table(cells: list[dict], w_main: float) -> Path:
         first = group[0]
         for title, path, fmt in single:
             if title == "GFLOPs/張":
+                # 每張影像的總成本 = 單次前向 × NFE，軸向 C 再加上解碼器一次（§4.7 第 5 項）。
+                # 解碼器**不乘 NFE**：擴散在潛空間走完 1000 步，解碼只發生在最後一次。
                 gflops = dig(first, "efficiency.gflops_forward")
                 nfe = dig(first, "efficiency.nfe")
-                row.append(fmt.format(gflops * nfe) if gflops and nfe else "—")
+                decoder = dig(first, "efficiency.gflops_decoder") or 0.0
+                row.append(fmt.format(gflops * nfe + decoder) if gflops and nfe else "—")
             else:
                 value = dig(first, path)
                 row.append(fmt.format(value) if value is not None else "—")
