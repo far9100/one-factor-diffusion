@@ -848,6 +848,73 @@ def make_v12(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     return records
 
 
+def make_v7(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
+    """V7：四個模型在同一批噪音上的樣本，一張圖說完整個單一變因設計。
+
+    每一列是同一個 x_T 在四個模型下的結果，欄位由左到右是基準、Flow Matching、
+    DiT、潛空間。三個像素空間的模型**共用同一個張量**，所以看到的差異全部來自
+    「換了那一個變因」；潛空間的噪音形狀不同（(4, 7, 7) 對 (1, 28, 28)），
+    它用的是同一個種子抽出的另一個張量（§4.10 規則 3），caption 說明這件事。
+
+    這張圖不帶任何文字（規則 5 的第一層），所以欄位順序只能靠 caption 說明。
+    需要四個模型都訓練完才畫得出來，缺任何一個就整張跳過——少一欄的版本會讓
+    「第三欄是誰」變成要數的事，而那正是誤讀的來源。
+    """
+    order = ["ddpm_unet_pixel", "fm_unet_pixel", "ddpm_dit_pixel", "ddpm_unet_latent"]
+    loaded = {}
+    for name in order:
+        model, schedule, wrapper = load_trained(name, profile, device, smoke)
+        if model is None:
+            return []
+        loaded[name] = (model, schedule, wrapper)
+
+    steps = profile.figures.vis_steps
+    rows = 20  # 10 個類別 × 2 張
+    labels = torch.arange(10, device=device).repeat_interleave(2)
+    pixel_shape = (rows, profile.unet.in_channels, 28, 28)
+    pixel_noise = figure_noise("V7", pixel_shape, device)
+
+    columns = []
+    for name in order:
+        model, schedule, wrapper = loaded[name]
+        if wrapper is None:
+            x_init, shape = pixel_noise, pixel_shape
+        else:
+            shape = (rows, *wrapper.latent_shape)
+            x_init = figure_noise("V7", shape, device)
+        out = visual_sample(
+            name, model, schedule, shape, labels,
+            steps=steps, w=profile.figures.vis_w, device=device, x_init=x_init,
+        )
+        if wrapper is not None:
+            out = wrapper.decode(out)
+        columns.append(quantised(out).cpu())
+
+    # 一列四張（四個模型），共 20 列。
+    stacked = torch.stack(columns, dim=1).reshape(-1, 1, 28, 28)
+    path = FIGURES_DIR / "same_noise_models.png"
+    save_image_grid(stacked, path, nrow=len(order))
+
+    return [{
+        "figure_id": "V7",
+        "axis": "shared",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "inputs": [str(CHECKPOINT_DIR / f"{name}_s0.pt") for name in order],
+        "sampler": f"ddim{steps} + euler{steps}",
+        "caption": (
+            f"V7 四個模型、同一批噪音（種子 0，w = {profile.figures.vis_w:g}）。"
+            "欄位由左到右是**基準 DDPM、Flow Matching、DiT、潛空間**；"
+            "每兩列一個類別，由上而下是 0 到 9。"
+            f"前三個模型都在像素空間，**共用同一個 x_T**（Flow Matching 那一欄是同一個張量，"
+            f"只是它位在路徑的另一端），視覺化取樣器依 §4.10 規則 3 分別是 DDIM-{steps} 與 Euler-{steps}。"
+            "潛空間的噪音形狀是 (4, 7, 7)，與像素的 (1, 28, 28) 不同，"
+            "所以它用的是**同一個種子抽出的另一個張量**，那一欄與其他三欄不是同一個起點。"
+            "這張圖是整個單一變因設計的一句話總結：同一份資料、同一套訓練配方、"
+            "同一組參數預算，只換一個東西，看它把同一個起點帶到哪裡。"
+        ),
+    }]
+
+
 def make_v8(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     """V8：自編碼器的重建與潛碼通道。
 
@@ -930,6 +997,7 @@ REGISTRY = {
     "V3": (make_v3, "generated/ 與真實測試集"),
     "V11": (make_v11, "results/cells/ 的 trts.errors"),
     "V5": (make_v5, "checkpoints/ddpm_unet_pixel_s0.pt"),
+    "V7": (make_v7, "四個模型的 checkpoint"),
     "V8": (make_v8, "checkpoints/ae_s0.pt"),
     "V12": (make_v12, "results/cells/ 的 memorization.nearest"),
 }
