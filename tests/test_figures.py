@@ -29,8 +29,8 @@ aggregate = load_script("aggregate")
 
 
 def test_registry_covers_what_phase_2_promises() -> None:
-    # plan.md §5：Phase 1F 交付 V4、V6、V10；Phase 2 再加上 V1、V2、V3、V5、V11、V12。
-    # V5 的 Euler 列要等 Phase 4，但 DDIM 列屬 Phase 2。V8 屬 Phase 3（軸向 C）。
+    # plan.md §5：Phase 1F 交付 V4、V6、V10；Phase 2 加上 V1、V2、V3、V5、V11、V12；
+    # V8 屬 Phase 3（軸向 C）。V7 與 V9 要等 Phase 5／Phase 6。
     assert set(figures.REGISTRY) == {"V1", "V2", "V3", "V4", "V5", "V6", "V8", "V10", "V11", "V12"}
 
 
@@ -283,7 +283,7 @@ def test_index_lists_every_file_of_a_multi_file_figure(tmp_path, monkeypatch) ->
     monkeypatch.setattr(aggregate, "CELLS_DIR", tmp_path / "cells")
     monkeypatch.setattr(aggregate, "TRAIN_DIR", tmp_path / "train")
     monkeypatch.setattr(aggregate, "REFERENCE_DIR", tmp_path / "reference")
-    monkeypatch.setattr(aggregate, "AXIS_GROUPS", [("baseline", "基準", ["V2"])])
+    monkeypatch.setattr(aggregate, "AXIS_GROUPS", [("shared", "基準")])
 
     names = [f"cells/cell{i}.png" for i in range(3)]
     for name in names:
@@ -296,3 +296,125 @@ def test_index_lists_every_file_of_a_multi_file_figure(tmp_path, monkeypatch) ->
     text = aggregate.build_index()
     for name in names:
         assert name in text, f"{name} 沒有出現在頁面上"
+# --------------------------------------------------------------------------------------
+# 檢視頁：caption 的強調、軸向分組、進度段
+# --------------------------------------------------------------------------------------
+
+
+def test_caption_markdown_emphasis_becomes_strong() -> None:
+    """Caption 用 markdown 的粗體書寫，頁面上必須是 <strong> 而不是字面的星號。"""
+    assert aggregate.esc_caption("目標是**一起**換掉的") == "目標是<strong>一起</strong>換掉的"
+    assert aggregate.esc_caption("**A** 與 **B**") == "<strong>A</strong> 與 <strong>B</strong>"
+
+
+def test_caption_escapes_html_before_converting_emphasis() -> None:
+    """順序守則：先 escape 再替換。
+
+    顛倒過來（先把 `**` 換成標記、再 escape）會把 `<strong>` 自己也 escape 掉；
+    而讓 caption 走任何未 escape 的路徑等於開一個注入口。Caption 是程式產生的，
+    但它會把 cell_id 與模型名嵌進去，這條把「只有 <strong> 能通過」釘死。
+    """
+    out = aggregate.esc_caption("<script>alert(1)</script> **粗**")
+    assert "<script>" not in out
+    assert "&lt;script&gt;" in out
+    assert out.endswith("<strong>粗</strong>")
+    # 星號放在標記裡也不能造出標籤。
+    assert "<b>" not in aggregate.esc_caption("**<b>x</b>**")
+
+
+def test_caption_leaves_unpaired_asterisks_alone() -> None:
+    # 配不成對就原樣送出，不要吞掉半個標記或產生不成對的 <strong>。
+    assert aggregate.esc_caption("**A** 與 **B") == "**A** 與 **B"
+    out = aggregate.esc_caption("a ** b")
+    assert out == "a ** b"
+    assert "<strong>" not in out
+
+
+def _fake_results(tmp_path, monkeypatch, *, trained: list[dict], cells: list[dict]) -> None:
+    import json
+
+    train_dir = tmp_path / "results" / "train"
+    cells_dir = tmp_path / "results" / "cells"
+    train_dir.mkdir(parents=True)
+    cells_dir.mkdir(parents=True)
+    for data in trained:
+        name = f"{data['model']}_s{data['train_seed']}" if data.get("model") else "ae_s0"
+        (train_dir / f"{name}.json").write_text(json.dumps(data), encoding="utf-8")
+    for data in cells:
+        (cells_dir / f"{data['cell_id']}.json").write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(aggregate, "TRAIN_DIR", train_dir)
+    monkeypatch.setattr(aggregate, "CELLS_DIR", cells_dir)
+
+
+def test_progress_paragraph_is_derived_from_results(tmp_path, monkeypatch) -> None:
+    """進度段列出的必須是 `results/` 裡實際存在的東西。
+
+    先前這段是寫死的「Phase 1F……表格與格位瀏覽器要等 Phase 2」，它活過了三個 phase，
+    最後被同一頁上的表格與十個格位當場否定。寫死的字串沒有任何測試抓得到它過期，
+    這條就是那個缺口。
+    """
+    _fake_results(
+        tmp_path, monkeypatch,
+        trained=[
+            {"model": "ddpm_unet_pixel", "train_seed": 0},
+            {"kind": "autoencoder", "scale_factor": 0.75},
+        ],
+        cells=[{"cell_id": "ddpm_unet_pixel-ancestral1000-w2.0-s0", "axis": "baseline", "valid": True}],
+    )
+    text = aggregate.progress_paragraph()
+
+    assert "ddpm_unet_pixel_s0" in text
+    assert "ae_s0" in text
+    assert "1/108" in text
+    # 沒有格位的軸向要列進「尚未開始」，有格位的不能列。
+    assert "軸向 B" in text and "軸向 C" in text and "軸向 D" in text
+    assert "基準 DDPM" not in text
+    # 絕不再出現寫死的階段名。
+    assert "Phase" not in text
+
+
+def test_figure_section_groups_by_the_axis_on_each_record(tmp_path, monkeypatch) -> None:
+    """V1 是「每個模型一張」，所以分組必須看紀錄的 axis，不能看圖 id。
+
+    依圖 id 分組的版本會把四個模型的 V1 全部歸到基準那一組，於是做完一個軸向之後，
+    那個軸向在頁面上仍然是空的——而頁面正是用來確認「這個軸向做完了」的地方。
+    """
+    log = {
+        "V1": [
+            {"figure_id": "V1", "axis": "baseline", "file": "a.png", "caption": "基準", "seconds": 0.1},
+            {"figure_id": "V1", "axis": "B", "file": "b.png", "caption": "軸向 B", "seconds": 0.1},
+        ],
+    }
+    figures_dir = tmp_path / "figures"
+    figures_dir.mkdir()
+    monkeypatch.setattr(aggregate, "FIGURES_DIR", figures_dir)
+    for records in log.values():
+        for record in records:
+            (figures_dir / record["file"]).write_bytes(b"\x89PNG")
+
+    html = "\n".join(aggregate.figure_section(log))
+    baseline_block = html.split("軸向 A")[0]
+    flow_block = html.split("軸向 B")[1].split("軸向 C")[0]
+
+    assert "a.png" in baseline_block and "b.png" not in baseline_block
+    assert "b.png" in flow_block and "a.png" not in flow_block
+
+
+def test_f_series_does_not_leak_into_the_v_section(tmp_path, monkeypatch) -> None:
+    """F 與 V 共用同一份 `figures_log.json`，V 那一節必須把 F 排掉。
+
+    漏排的話 F 圖會在自己那一節之外再出現一次，而且因為 F 紀錄沒有 axis，
+    它們會整批落進「跨軸向共用」那一組——頁面看起來仍然正常，只是每張 F 圖都有兩份。
+    """
+    figures_dir = tmp_path / "figures"
+    figures_dir.mkdir()
+    monkeypatch.setattr(aggregate, "FIGURES_DIR", figures_dir)
+    for name in ("steps.png", "samples.png"):
+        (figures_dir / name).write_bytes(b"\x89PNG")
+    log = {
+        "F2": [{"figure_id": "F2", "file": "steps.png", "caption": "F"}],
+        "V1": [{"figure_id": "V1", "axis": "B", "file": "samples.png", "caption": "V"}],
+    }
+    html = "\n".join(aggregate.figure_section(log))
+    assert "samples.png" in html
+    assert "steps.png" not in html, "F 系列不該出現在 V 那一節"

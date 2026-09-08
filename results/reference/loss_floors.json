@@ -1,0 +1,184 @@
+{
+  "kind": "loss_floors",
+  "definition": "MSE of the best predictor of the target that is linear in x_t and knows only each coordinate's marginal mean and variance, averaged over coordinates and t.",
+  "mean_alpha_bar": 0.27551323333046457,
+  "constant_variance_threshold": 0.0001,
+  "t_grid": {
+    "eps": "t = 0..999",
+    "velocity": "uniform grid of 10000 points on [0, 1)"
+  },
+  "eps_pixel": {
+    "floor": 0.12234461346705883,
+    "per_coordinate_variance_mean": 0.2690052859080138,
+    "constant_fraction": 0.17091836734693877
+  },
+  "eps_latent": {
+    "floor": 0.20548766190995993,
+    "per_coordinate_variance_mean": 0.6307962485843759,
+    "constant_fraction": 0.0,
+    "scale_factor": 0.7502839519512777
+  },
+  "velocity_pixel": {
+    "floor": 0.6069857467121146,
+    "per_coordinate_variance_mean": 0.2690052859080138,
+    "constant_fraction": 0.17091836734693877
+  },
+  "metadata": {
+    "start_timestamp": "2026-09-08T09:06:17+00:00",
+    "end_timestamp": "2026-09-08T09:06:19+00:00",
+    "argv": [
+      "scripts/reference.py",
+      "--floors"
+    ],
+    "git_commit": "a14e3c86efe16ca857be0576dd16d73bd7ee8d72",
+    "torch": "2.11.0+cu128",
+    "cuda": "12.8",
+    "cudnn": 91900,
+    "gpu": "NVIDIA GeForce RTX 5070",
+    "config": {
+      "name": "default",
+      "smoke": false,
+      "schedule": {
+        "num_timesteps": 1000,
+        "beta_start": 0.0001,
+        "beta_end": 0.02,
+        "MAX_BETA": 0.999
+      },
+      "unet": {
+        "in_channels": 1,
+        "out_channels": 1,
+        "base_channels": 64,
+        "channel_mults": [
+          1,
+          2,
+          4
+        ],
+        "num_res_blocks": 2,
+        "num_groups": 8,
+        "attention_levels": [
+          1
+        ],
+        "attention_in_bottleneck": true,
+        "num_heads": 4,
+        "time_embed_dim": 256,
+        "num_classes": 10
+      },
+      "dit": {
+        "image_size": 28,
+        "in_channels": 1,
+        "patch_size": 2,
+        "hidden_size": 256,
+        "num_heads": 4,
+        "depth": 10,
+        "mlp_ratio": 4.0,
+        "time_embed_dim": 256,
+        "num_classes": 10
+      },
+      "ae": {
+        "in_channels": 1,
+        "channels": [
+          32,
+          64,
+          128
+        ],
+        "z_channels": 4,
+        "beta_kl": 0.0001,
+        "num_groups": 8
+      },
+      "classifier": {
+        "channels": [
+          32,
+          64,
+          128
+        ],
+        "pool_after": [
+          true,
+          true,
+          false
+        ],
+        "adaptive_size": 4,
+        "feature_dim": 256,
+        "dropout": 0.5,
+        "num_classes": 10
+      },
+      "train": {
+        "batch_size": 128,
+        "epochs": 40,
+        "lr": 0.0002,
+        "betas": [
+          0.9,
+          0.999
+        ],
+        "weight_decay": 0.0,
+        "grad_clip": 1.0,
+        "ema_decay": 0.999,
+        "p_uncond": 0.1,
+        "drop_last": true,
+        "train_images": null
+      },
+      "ae_train": {
+        "batch_size": 128,
+        "epochs": 30,
+        "lr": 0.001
+      },
+      "judge": {
+        "batch_size": 64,
+        "epochs": 20,
+        "lr": 0.001,
+        "cosine_decay": true,
+        "seed": 12345,
+        "min_test_accuracy": 0.99,
+        "enforce_min_accuracy": true
+      },
+      "evaluation": {
+        "images_per_class": 1000,
+        "generation_batch": 250,
+        "tstr_epochs": 20,
+        "tstr_lr": 0.001,
+        "tstr_batch_size": 64,
+        "tstr_cosine_decay": true,
+        "prdc_k": 5,
+        "fd_ridge": 1e-06,
+        "mem_percentile": 1.0,
+        "mem_calibration_split": 0.5,
+        "mem_hist_bins": 64,
+        "mem_hist_max": 8.0,
+        "w_grid": [
+          1.0,
+          1.5,
+          2.0,
+          3.0,
+          5.0,
+          8.0
+        ],
+        "w_main": 2.0,
+        "step_grid": [
+          10,
+          20,
+          50,
+          100
+        ],
+        "ancestral_steps": 1000
+      },
+      "figures": {
+        "vis_steps": 50,
+        "vis_w": 2.0,
+        "snapshot_epochs": [
+          1,
+          2,
+          5,
+          10,
+          20,
+          40
+        ]
+      }
+    },
+    "seeds": {
+      "train": null,
+      "gen": null,
+      "tstr": null
+    },
+    "checkpoint": null,
+    "generated_file": null
+  }
+}

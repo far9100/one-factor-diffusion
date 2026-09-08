@@ -37,6 +37,7 @@ from genlab.diffusion.ddpm import ancestral_sample
 from genlab.diffusion.flow import euler_sample
 from genlab.diffusion.latent import load_latent_wrapper
 from genlab.diffusion.schedule import NoiseSchedule
+from genlab.matrix import AXIS_BY_MODEL_SAMPLER
 from genlab.nn.autoencoder import Autoencoder
 from genlab.nn.unet import UNet
 from genlab.training import CHECKPOINT_DIR, load_ema_model
@@ -63,6 +64,16 @@ PROTOCOL_CELLS = {
     "ddpm_unet_latent": ("ancestral", 1000),
     "ddpm_dit_pixel": ("ancestral", 1000),
 }
+
+
+def model_axis(model_name: str) -> str:
+    """一個模型在它的協定取樣器下屬於哪個軸向（§4.8 的對照表）。
+
+    每筆圖紀錄都帶著它的軸向，`aggregate.py` 才分得出「V1 的哪一張屬於軸向 B」——
+    依圖 id 分組會把四個模型的 V1 全部塞進基準那一組，做完一個軸向之後
+    那個軸向在檢視頁上還是空的。
+    """
+    return AXIS_BY_MODEL_SAMPLER[(model_name, PROTOCOL_CELLS[model_name][0])]
 
 
 def is_protocol_cell(cell: dict, profile: Profile) -> bool:
@@ -288,6 +299,7 @@ def _guidance_sweep(model_name, model, schedule, wrapper, profile: Profile, devi
     )
     return {
         "figure_id": "V4",
+        "axis": model_axis(model_name),
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "inputs": [str(CHECKPOINT_DIR / f"{model_name}_s0.pt")],
         "sampler": f"{'euler' if model_name in FLOW_MODELS else 'ddim'}{steps}",
@@ -361,6 +373,7 @@ def _trajectory(model_name, model, schedule, wrapper, profile: Profile, device) 
     space = "潛空間（每個快照都已解碼）" if wrapper else "像素空間"
     return {
         "figure_id": "V6",
+        "axis": model_axis(model_name),
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "inputs": [str(CHECKPOINT_DIR / f"{model_name}_s0.pt")],
         "sampler": f"ancestral{total}",
@@ -414,6 +427,7 @@ def _flow_trajectory(model_name, model, profile: Profile, device) -> dict:
     )
     return {
         "figure_id": "V6",
+        "axis": model_axis(model_name),
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "inputs": [str(CHECKPOINT_DIR / f"{model_name}_s0.pt")],
         "sampler": f"euler{steps}",
@@ -423,12 +437,14 @@ def _flow_trajectory(model_name, model, profile: Profile, device) -> dict:
             "欄位是沿著 ODE 取的快照：t = 0 是純雜訊、t = 1 是影像，時間往右遞增。"
             "這張圖是關於取樣器本身，所以用協定的積分器而不是視覺化用的步數（規則 3）；"
             f"步數取 {steps} 是為了讓十一個十分位剛好落在整數步上。"
-            "與 ε 模型那張並排看，最值得注意的是**結構出現得早很多**：這裡在 t ≈ 0.3–0.4 "
-            "（走完約三、四成的路徑）就看得出字形，而祖先取樣要到 t ≈ 300、"
-            "也就是走完約七成的步數才浮現。原因在路徑本身：線性路徑的 x_t 一開始"
-            "就是雜訊與資料的凸組合，資料的份量隨 t 線性增加；而擴散的 x̂_0 估計"
-            "在 t 接近 T 時要乘上高達約 158 的 1/√ᾱ_t，前半段本來就極不穩定。"
-            "這是路徑的差別，不是模型好壞的差別——§1.2 的軸向 B 提醒目標、路徑"
+            "與 ε 模型那張並排看時**不能直接比「走完幾成」**：兩條路徑的進度軸不是同一把尺。"
+            "要對齊得用訊雜比——擴散在步 t 是 √(ᾱ_t/(1−ᾱ_t))、flow 在時間 s 是 s/(1−s)。"
+            "擴散的 t = 300 訊雜比 0.81，等效於 flow 的 s = 0.45；而這裡在 s ≈ 0.3–0.4"
+            "（訊雜比 0.43–0.67）就看得出字形，換算回擴散是 t ≈ 430–340，"
+            "也就是走完 57–66% 的步數，對擴散實際的約 70%。差距存在但不大；"
+            "表面上「三、四成對七成」那個巨大差異主要來自**排程**——"
+            "linear-β 把七成的步數花在訊雜比低於 0.81 的區段。"
+            "這是路徑與排程的差別，不是模型好壞的差別——§1.2 的軸向 B 提醒目標、路徑"
             "與積分器是一起換掉的。"
         ),
     }
@@ -501,6 +517,7 @@ def make_v5(profile: Profile, device: torch.device, smoke: bool) -> dict:
         "Flow Matching 的 Euler 列要等該模型訓練完才畫得出來。"
     )
     return {
+        "axis": "shared",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "inputs": inputs,
         "sampler": " + ".join(samplers),
@@ -562,6 +579,7 @@ def make_v10(profile: Profile, device: torch.device, smoke: bool) -> dict:
         row_title="sampler and class",
     )
     return {
+        "axis": "shared",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "inputs": inputs,
         "sampler": " + ".join(samplers),
@@ -651,6 +669,7 @@ def make_v1(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         save_image_grid(take_per_class(split, 8), path, nrow=8)
         records.append({
             "figure_id": "V1",
+            "axis": cell["axis"],
             "file": path.relative_to(FIGURES_DIR).as_posix(),
             "inputs": [str(generated_paths(cell["cell_id"])[0])],
             "sampler": f"{cell['sampler']}{cell['steps']}",
@@ -677,6 +696,7 @@ def make_v2(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         save_image_grid(take_per_class(split, 6), path, nrow=6)
         records.append({
             "figure_id": "V2",
+            "axis": cell["axis"],
             "file": path.relative_to(FIGURES_DIR).as_posix(),
             "inputs": [str(generated_paths(cell["cell_id"])[0])],
             "sampler": f"{cell['sampler']}{cell['steps']}",
@@ -710,6 +730,7 @@ def make_v3(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     save_image_grid(torch.cat(blocks), path, nrow=2)
     return [{
         "figure_id": "V3",
+        "axis": "shared",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "inputs": ["data/MNIST", "generated/"],
         "sampler": "stored",
@@ -763,6 +784,7 @@ def make_v11(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
             )
         records.append({
             "figure_id": "V11",
+            "axis": cell["axis"],
             "file": path.relative_to(FIGURES_DIR).as_posix(),
             "inputs": [f"results/cells/{cell['cell_id']}.json"],
             "sampler": f"{cell['sampler']}{cell['steps']}",
@@ -806,6 +828,7 @@ def make_v12(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         )
         records.append({
             "figure_id": "V12",
+            "axis": cell["axis"],
             "file": path.relative_to(FIGURES_DIR).as_posix(),
             "inputs": [f"results/cells/{cell['cell_id']}.json", "data/MNIST"],
             "sampler": f"{cell['sampler']}{cell['steps']}",
@@ -877,6 +900,7 @@ def make_v8(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     )
     return [{
         "figure_id": "V8",
+        "axis": "C",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "inputs": [str(path_ae), "data/MNIST"],
         "sampler": "none",

@@ -4,7 +4,8 @@
 沒有這些參考線，TSTR 的數字是沒有意義的：92% 是好是壞，取決於同樣資料量下
 真實影像能到多少（真實天花板），以及一個看過完整訓練集的分類器能到多少（judge）。
 
-Phase 1 只實作 `--judge`；`--ceiling` 與 `--sanity` 屬於 §5 Phase 2。
+Phase 1 只實作 `--judge`；`--ceiling` 與 `--sanity` 屬於 §5 Phase 2；
+`--floors` 給 F6 用，它是唯一不需要 judge 的一項。
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ import torch
 
 from genlab.config import get_profile
 from genlab.data import load_split, per_class_subset
+from genlab.diffusion.latent import load_latent_wrapper
+from genlab.diffusion.schedule import NoiseSchedule
 from genlab.eval.classifier_metrics import evaluate_classifier, load_judge, train_classifier, tstr
 from genlab.eval.feature_metrics import feature_stats, frechet_distance, prdc_per_class
 from genlab.eval.memorization import calibrate
@@ -291,18 +294,180 @@ def build_sanity(profile, device: torch.device) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------------------
+# 訓練目標的「內容盲」地板
+# --------------------------------------------------------------------------------------
+
+FLOOR_DEFINITION = (
+    "MSE of the best predictor of the target that is linear in x_t and knows only each "
+    "coordinate's marginal mean and variance, averaged over coordinates and t."
+)
+
+# σ² 低於這個門檻的座標視為常數（MNIST 的黑色邊框）。
+CONSTANT_VARIANCE = 1e-4
+
+# velocity 對 t 取平均用的格點數。t ~ U[0, 1)，所以取左端點、不含 1。
+VELOCITY_GRID = 10_000
+
+# 逐 t 展開會得到 (格點數, 座標數) 的張量，像素空間是 10000 × 784 個 float64；
+# 分塊累加把峰值壓在一個塊裡，數值上與一次算完相同（每塊的和最後才除以總數）。
+FLOOR_CHUNK = 500
+
+
+def eps_floor(variance: torch.Tensor, alphas_cumprod: torch.Tensor) -> float:
+    """ε 目標的地板。
+
+    x_t = √ᾱ·x_0 + √(1−ᾱ)·ε，所以 Var(x_t) = ᾱσ² + (1−ᾱ)、Cov(ε, x_t) = √(1−ᾱ)，
+    代進 Var(target) − Cov²/Var(x_t) 化簡成 **ᾱσ² / (ᾱσ² + 1 − ᾱ)**。
+
+    這個式子直接說明了為什麼 ε 在 MNIST 上特別好預測：σ² = 0 的座標（常數背景）
+    地板恰好是 0——那裡的 ε 可以由 x_t 精確反解。σ² = 1 時化簡成 ᾱ 本身。
+    """
+    total = 0.0
+    count = 0
+    flat = variance.reshape(-1).to(torch.float64)
+    for start in range(0, alphas_cumprod.shape[0], FLOOR_CHUNK):
+        a = alphas_cumprod[start : start + FLOOR_CHUNK].to(torch.float64).unsqueeze(1)
+        block = a * flat / (a * flat + (1.0 - a))
+        total += float(block.sum())
+        count += block.numel()
+    return total / count
+
+
+def velocity_floor(variance: torch.Tensor, grid: torch.Tensor) -> float:
+    """velocity 目標的地板。
+
+    x_t = (1−t)·x_0 + t·x_1（x_0 是雜訊、x_1 是資料），u = x_1 − x_0，於是
+    Var(u) = σ²+1、Var(x_t) = (1−t)² + t²σ²、Cov(u, x_t) = tσ² − (1−t)。
+
+    σ² = 1 時逐 t 化簡成 1 / (2t² − 2t + 1)，它在 [0, 1] 上的積分恰好是 π/2；
+    `tests/test_floors.py` 拿這個閉合解當驗算。
+    """
+    total = 0.0
+    count = 0
+    flat = variance.reshape(-1).to(torch.float64)
+    for start in range(0, grid.shape[0], FLOOR_CHUNK):
+        t = grid[start : start + FLOOR_CHUNK].to(torch.float64).unsqueeze(1)
+        var_xt = (1.0 - t) ** 2 + t**2 * flat
+        cov = t * flat - (1.0 - t)
+        # σ² = 0 且 t → 1 時分子分母同時趨近 0；夾一個下界避免 0/0。
+        block = (flat + 1.0) - cov**2 / var_xt.clamp_min(1e-300)
+        total += float(block.sum())
+        count += block.numel()
+    return total / count
+
+
+def _coordinate_stats(values: torch.Tensor) -> dict:
+    """逐座標的邊際變異數摘要。第 0 維是樣本。"""
+    variance = values.to(torch.float64).var(dim=0, unbiased=False)
+    return {
+        "variance": variance,
+        "per_coordinate_variance_mean": float(variance.mean()),
+        "constant_fraction": float((variance < CONSTANT_VARIANCE).to(torch.float64).mean()),
+    }
+
+
+def build_floors(profile, device: torch.device) -> int:
+    """三個訓練目標的內容盲地板（§4.8 的 `loss_floors.json`）。
+
+    為什麼需要它：F6 的四個面板是四個不同的訓練目標，損失的**水平**完全不可比。
+    地板給每一格一把自己的尺——模型損失除以自己的地板，量的是「這個目標在邊際統計
+    之外還剩多少結構可學」，**不是模型品質**：逐座標恰為 N(0, 1) 的目標，
+    再完美的模型也停在 100 %。
+
+    地板只依賴資料的邊際統計與排程，不依賴任何訓練結果，所以它比模型數字穩定得多。
+    """
+    start = utc_timestamp()
+    schedule = NoiseSchedule(profile.schedule, device="cpu")
+    alphas_cumprod = schedule.alphas_cumprod.to(torch.float64)
+    grid = torch.linspace(0.0, 1.0, VELOCITY_GRID + 1, dtype=torch.float64)[:-1]
+
+    train_split = load_split("train", device="cpu")
+    pixel = _coordinate_stats(train_split.images)
+
+    payload_pixel = {
+        "floor": eps_floor(pixel["variance"], alphas_cumprod),
+        "per_coordinate_variance_mean": pixel["per_coordinate_variance_mean"],
+        "constant_fraction": pixel["constant_fraction"],
+    }
+    payload_velocity = {
+        "floor": velocity_floor(pixel["variance"], grid),
+        "per_coordinate_variance_mean": pixel["per_coordinate_variance_mean"],
+        "constant_fraction": pixel["constant_fraction"],
+    }
+
+    # 潛空間需要第一階段的權重。`reproduce.sh` 的階段順序是 reference → ae，
+    # 所以第一次跑時它還不存在；記 null 而不是失敗，等 ae 階段跑完再跑一次。
+    prefix = "smoke_" if profile.smoke else ""
+    ae_path = CHECKPOINT_DIR / f"{prefix}ae_s0.pt"
+    payload_latent = None
+    if ae_path.exists():
+        wrapper = load_latent_wrapper(ae_path, profile.ae, device)
+        images = train_split.images.to(device)
+        generator = torch.Generator(device=device).manual_seed(derive_seed("reference|floors"))
+        chunks = []
+        for begin in range(0, images.shape[0], 1000):
+            # 與訓練時同樣走 posterior 取樣再乘 scale_factor（§4.4），
+            # 取均值會低估變異數，地板就不是擴散實際面對的那個目標的地板。
+            chunks.append(
+                wrapper.encode(images[begin : begin + 1000], sample=True, generator=generator).cpu()
+            )
+        latent = _coordinate_stats(torch.cat(chunks))
+        payload_latent = {
+            "floor": eps_floor(latent["variance"], alphas_cumprod),
+            "per_coordinate_variance_mean": latent["per_coordinate_variance_mean"],
+            "constant_fraction": latent["constant_fraction"],
+            "scale_factor": wrapper.scale_factor,
+        }
+    else:
+        print(f"缺少 {ae_path}，eps_latent 記為 null（ae 階段跑完後再跑一次 --floors）")
+
+    mean_alpha_bar = float(alphas_cumprod.mean())
+    print(f"mean(ᾱ)          : {mean_alpha_bar:.4f}")
+    print(f"ε／像素          : {payload_pixel['floor']:.4f}"
+          f"（逐座標 σ² 均值 {payload_pixel['per_coordinate_variance_mean']:.4f}，"
+          f"常數座標 {payload_pixel['constant_fraction'] * 100:.1f} %）")
+    if payload_latent is not None:
+        print(f"ε／潛空間        : {payload_latent['floor']:.4f}"
+              f"（逐座標 σ² 均值 {payload_latent['per_coordinate_variance_mean']:.4f}，"
+              f"scale_factor {payload_latent['scale_factor']:.4f}）")
+    print(f"velocity／像素   : {payload_velocity['floor']:.4f}")
+
+    payload = {
+        "kind": "loss_floors",
+        "definition": FLOOR_DEFINITION,
+        "mean_alpha_bar": mean_alpha_bar,
+        "constant_variance_threshold": CONSTANT_VARIANCE,
+        "t_grid": {
+            "eps": f"t = 0..{profile.schedule.num_timesteps - 1}",
+            "velocity": f"uniform grid of {VELOCITY_GRID} points on [0, 1)",
+        },
+        "eps_pixel": payload_pixel,
+        "eps_latent": payload_latent,
+        "velocity_pixel": payload_velocity,
+        "metadata": metadata_block(start_timestamp=start, config=profile),
+    }
+    if profile.smoke:
+        print("\nsmoke 模式：不寫入 JSON")
+        return 0
+    write_json(REFERENCE_DIR / "loss_floors.json", payload, overwrite=True)
+    print(f"已寫入 {REFERENCE_DIR / 'loss_floors.json'}")
+    return 0
+
+
 def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="產生參考數值")
     parser.add_argument("--judge", action="store_true")
     parser.add_argument("--ceiling", action="store_true")
     parser.add_argument("--sanity", action="store_true")
+    parser.add_argument("--floors", action="store_true")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
 
-    if not (args.judge or args.ceiling or args.sanity or args.all):
-        parser.error("至少要指定 --judge、--ceiling、--sanity 或 --all 其中之一")
+    if not (args.judge or args.ceiling or args.sanity or args.floors or args.all):
+        parser.error("至少要指定 --judge、--ceiling、--sanity、--floors 或 --all 其中之一")
 
     profile = get_profile(args.smoke)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -320,6 +485,8 @@ def main() -> int:
         steps.append(("judge", build_judge))
     if args.ceiling or args.all:
         steps.append(("ceiling", build_ceiling))
+    if args.floors or args.all:
+        steps.append(("floors", build_floors))
     if args.sanity or args.all:
         steps.append(("sanity", build_sanity))
 

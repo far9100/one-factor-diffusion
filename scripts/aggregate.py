@@ -30,6 +30,7 @@ import matplotlib.pyplot as plt
 import torch
 
 from genlab.config import get_profile
+from genlab.matrix import MODELS, build_matrix
 from genlab.utils import git_commit, read_json, setup_runtime, utc_timestamp
 
 RESULTS_DIR = Path("results")
@@ -50,13 +51,17 @@ def log_path() -> Path:
     """
     return FIGURES_DIR / "figures_log.json"
 
-# V 圖依軸向分組（plan.md §4.10 的檢視頁）。Phase 1F 只有基準這一組是實際存在的。
+# V 圖依軸向分組（plan.md §4.10 的檢視頁）。分組的依據是每筆紀錄自己帶的 `axis`
+# 而不是圖 id：V1／V4／V6／V11 都是「每個模型一張」，依 id 分組會把四個模型的
+# V1 全部塞進基準那一組，於是做完一個軸向之後，那個軸向在頁面上仍然是空的。
+# 跨軸向比較的圖（V3、V5、V7、V10）標成 shared，單獨一組放在最後。
 AXIS_GROUPS = [
-    ("baseline", "基準 DDPM", ["V1", "V3", "V4", "V6", "V10", "V11"]),
-    ("A", "軸向 A：DDIM 取樣器", ["V2", "V5", "V12"]),
-    ("B", "軸向 B：Flow Matching 目標", []),
-    ("C", "軸向 C：潛空間", ["V8"]),
-    ("D", "軸向 D：DiT 骨幹", []),
+    ("baseline", "基準 DDPM"),
+    ("A", "軸向 A：DDIM 取樣器"),
+    ("B", "軸向 B：Flow Matching 目標"),
+    ("C", "軸向 C：潛空間"),
+    ("D", "軸向 D：DiT 骨幹"),
+    ("shared", "跨軸向共用"),
 ]
 
 # F 系列不分軸向：每一張都是跨設定的比較。
@@ -87,6 +92,27 @@ th { background: #f4f4f2; }
 
 def esc(value: object) -> str:
     return html.escape(str(value))
+
+
+def esc_caption(value: object) -> str:
+    """Caption 專用：HTML escape 之後，把 markdown 的 `**強調**` 換成 `<strong>`。
+
+    Caption 是用 markdown 的粗體書寫的（`figures_log.json` 保留原文），但這一頁是
+    HTML，只 escape 不轉換的話讀者看到的是字面上的星號。
+
+    **順序不能顛倒**：先 escape 再替換，`<strong>` 才是這個函式唯一放行的標記；
+    先替換再 escape 會把標記本身也 escape 掉，而先讓 caption 通過任何未 escape 的
+    路徑等於開一個注入口。單獨一個 `*` 或落單的 `**` 保持原樣。
+    """
+    escaped = html.escape(str(value))
+    parts = escaped.split("**")
+    if len(parts) % 2 == 0:  # 星號數量是奇數，配不成對，原樣送出
+        return escaped
+    out = [parts[0]]
+    for index in range(1, len(parts), 2):
+        out.append(f"<strong>{parts[index]}</strong>")
+        out.append(parts[index + 1])
+    return "".join(out)
 
 
 def num(value: object, spec: str = ".4f") -> str:
@@ -362,6 +388,16 @@ def reference_lines() -> dict:
     }
 
 
+# F6 每一格用哪一個地板。DiT 與基準是同一個目標、同一個空間，所以共用——
+# 那也是 F6 四格裡唯一一對水平可以直接比較的面板。
+F6_FLOOR_KEY = {
+    "ddpm_unet_pixel": "eps_pixel",
+    "fm_unet_pixel": "velocity_pixel",
+    "ddpm_unet_latent": "eps_latent",
+    "ddpm_dit_pixel": "eps_pixel",
+}
+
+
 def make_f1(cells: list[dict]) -> dict | None:
     """F1：六個面板對 w。最後一個面板是泛化落差 train_accuracy − TSTR。
 
@@ -615,6 +651,97 @@ def make_f5(cells: list[dict]) -> dict | None:
     }
 
 
+def make_f6(cells: list[dict]) -> dict | None:
+    """F6：四個模型的損失曲線，每格一條自己的地板虛線。
+
+    這張圖唯一容易被誤讀的地方就是**跨格比水平**。四個面板是四個不同的訓練目標，
+    數值大小反映的是目標本身的尺度，不是模型好壞。地板把每一格換算成同一把尺：
+    模型損失除以自己的地板，量的是「這個目標在邊際統計之外還剩多少結構可學」。
+    逐座標恰為 N(0, 1) 的目標，再完美的模型也停在 100 %。
+
+    y 軸取對數，因為要比的是收斂**形狀**；取對數之後「佔地板的幾成」在圖上就是
+    曲線與虛線之間的固定垂直距離，一眼可比。
+    """
+    runs: dict[str, list[dict]] = {}
+    for path in sorted(TRAIN_DIR.glob("*.json")) if TRAIN_DIR.exists() else []:
+        data = read_json(path)
+        model = data.get("model")
+        if model and data.get("loss_curve"):
+            runs.setdefault(model, []).append(data)
+    if not runs:
+        return None
+
+    floors = read_json(REFERENCE_DIR / "loss_floors.json") if (REFERENCE_DIR / "loss_floors.json").exists() else {}
+    ratios: dict[str, float] = {}
+
+    figure, axes = plt.subplots(1, len(MODELS), figsize=(16, 3.6))
+    for axis, model in zip(axes, MODELS):
+        axis.set_title(model, fontsize=9)
+        axis.set_xlabel("optimiser step", fontsize=8)
+        axis.tick_params(labelsize=8)
+        axis.grid(alpha=0.3, which="both")
+        model_runs = runs.get(model, [])
+        if not model_runs:
+            axis.text(0.5, 0.5, "not trained", ha="center", va="center",
+                      fontsize=9, color="#888", transform=axis.transAxes)
+            axis.set_xticks([])
+            axis.set_yticks([])
+            continue
+        for data in sorted(model_runs, key=lambda d: d.get("train_seed", 0)):
+            curve = data["loss_curve"]
+            stride = data.get("loss_curve_stride", 1)
+            axis.plot([(i + 1) * stride for i in range(len(curve))], curve,
+                      linewidth=1.2, label=f"seed {data.get('train_seed')}")
+        axis.set_yscale("log")
+        floor = dig(floors, f"{F6_FLOOR_KEY[model]}.floor") if floors else None
+        if floor:
+            axis.axhline(floor, color="#c33", linestyle="--", linewidth=1.2)
+            best = min(d.get("last_epoch_mean_loss") or float("inf") for d in model_runs)
+            if best != float("inf"):
+                ratios[model] = best / floor
+        axis.legend(fontsize=7)
+    axes[0].set_ylabel("training loss (log)", fontsize=8)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "loss_curves.png")
+
+    floor_text = (
+        "四條虛線是各格的**內容盲地板**："
+        f"ε／像素 {num(dig(floors, 'eps_pixel.floor'))}、"
+        f"ε／潛空間 {num(dig(floors, 'eps_latent.floor'))}、"
+        f"velocity／像素 {num(dig(floors, 'velocity_pixel.floor'))}"
+        "（DiT 與基準共用同一個地板）。地板的定義是：只知道每個座標的邊際均值與變異數、"
+        "且對 x_t 線性的最佳預測子，其 MSE 對座標與 t 取平均。"
+        if floors else
+        "地板虛線要等 `scripts/reference.py --floors` 跑過才畫得出來。"
+    )
+    ratio_text = (
+        "各模型最後一個 epoch 的損失佔自己地板的比例："
+        + "、".join(f"{model} {ratio:.0%}" for model, ratio in ratios.items()) + "。"
+        if ratios else ""
+    )
+    constant = dig(floors, "eps_pixel.constant_fraction")
+    why_text = (
+        f"像素空間有 {constant:.1%} 的座標在訓練集上是常數，那裡的 ε 可以由 x_t 精確反解、"
+        f"地板恰好是 0，這就是像素 ε 地板遠低於 mean(ᾱ)（{num(dig(floors, 'mean_alpha_bar'))}）的原因；"
+        "而 KL 正規化刻意把潛碼推向 N(0, I)，等於移除了讓 ε 可預測的結構，"
+        "所以潛空間的地板反而更高。"
+        if constant is not None else ""
+    )
+    return {
+        "figure_id": "F6",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "caption": (
+            "F6 訓練損失曲線，一個模型一格、一個種子一條。"
+            "**只比同一格內的收斂形狀，不要比跨格的水平**——四個面板是四個不同的訓練目標。"
+            + floor_text + ratio_text
+            + "**這個比值量的是目標在邊際統計之外還剩多少結構可學，不是模型品質**："
+            "逐座標恰為 N(0, 1) 的目標，再完美的模型也停在 100 %。"
+            "水平只在目標與操作空間都相同的面板之間可比，也就是基準與 DiT 這一對。"
+            + why_text
+        ),
+    }
+
+
 def make_f7(cells: list[dict]) -> dict | None:
     """F7：生成集合到訓練集的最近鄰距離直方圖，疊在真實資料的 null 分布上。
 
@@ -709,7 +836,7 @@ def make_f8(cells: list[dict]) -> dict | None:
     }
 
 
-F_SERIES = [make_f1, make_f2, make_f3, make_f4, make_f5, make_f7, make_f8]
+F_SERIES = [make_f1, make_f2, make_f3, make_f4, make_f5, make_f6, make_f7, make_f8]
 
 
 def build_f_series(cells: list[dict]) -> list[dict]:
@@ -754,12 +881,21 @@ def load_figure_log() -> dict:
 
 
 def figure_section(log: dict) -> list[str]:
-    """V 系列，依軸向分組。只列出實際存在的檔案。"""
+    """V 系列，依每筆紀錄自己帶的軸向分組。只列出實際存在的檔案。"""
     out = ["<h2>V 系列：影像圖</h2>"]
-    for _, title, ids in AXIS_GROUPS:
+    # log 的每個 id 對應一份清單（V2 每格一張、V12 每個主格位一張）。
+    # F 系列與 V 系列共用同一份 log，這裡必須把 F 排掉——否則它們會在自己那一節
+    # 之外再出現一次，而 F 圖沒有 axis，會全部落進「跨軸向共用」那一組。
+    everything = [
+        r
+        for fid in log
+        if fid not in F_SERIES_IDS
+        for r in log[fid]
+        if (FIGURES_DIR / r["file"]).exists()
+    ]
+    for axis, title in AXIS_GROUPS:
         out.append(f"<h3>{esc(title)}</h3>")
-        # log 的每個 id 對應一份清單（V2 每格一張、V12 每個主格位一張）。
-        records = [r for fid in ids for r in log.get(fid, []) if (FIGURES_DIR / r["file"]).exists()]
+        records = [r for r in everything if r.get("axis", "shared") == axis]
         if not records:
             out.append('<p class="empty">尚未產生。</p>')
             continue
@@ -771,7 +907,7 @@ def figure_section(log: dict) -> list[str]:
             out.append(
                 "<figure>"
                 f'<img src="{esc(src)}" alt="{esc(fid)}">'
-                f"<figcaption><strong>{esc(fid)}</strong>　{esc(record.get('caption', ''))}"
+                f"<figcaption><strong>{esc(fid)}</strong>　{esc_caption(record.get('caption', ''))}"
                 f"<br><small>取樣器 {esc(record.get('sampler', '—'))}．"
                 f"種子鍵 <code>{esc(record.get('seed_key', '—'))}</code>．"
                 f"{record.get('seconds', 0):.1f} 秒</small></figcaption>"
@@ -794,7 +930,7 @@ def f_series_section(log: dict) -> list[str]:
             "<figure>"
             f'<img src="{esc(record["file"])}" alt="{esc(record.get("figure_id", ""))}">'
             f"<figcaption><strong>{esc(record.get('figure_id', ''))}</strong>　"
-            f"{esc(record.get('caption', ''))}</figcaption></figure>"
+            f"{esc_caption(record.get('caption', ''))}</figcaption></figure>"
         )
     return out
 
@@ -814,7 +950,7 @@ def cell_section() -> list[str]:
 
 
 def training_section() -> list[str]:
-    """訓練摘要。這是 Phase 1F 唯一真的有數字的一節。"""
+    """訓練摘要：`results/train/` 裡的每一份 JSON 一列。"""
     runs = sorted(TRAIN_DIR.glob("*.json")) if TRAIN_DIR.exists() else []
     out = ["<h2>訓練</h2>"]
     if not runs:
@@ -848,9 +984,19 @@ def training_section() -> list[str]:
 
 
 def reference_section() -> list[str]:
+    """參考數值。每一段都對應一份 `results/reference/` 下的 JSON，缺了就說缺了。
+
+    先前這一節的最後一行寫死「真實天花板與 metric sanity 屬 Phase 2」，
+    而那兩份 JSON 從 Phase 2 起就存在了——一段被自己的頁面否定的文字。
+    現在每一段的有無都由檔案決定。
+    """
     out = ["<h2>參考數值</h2>"]
     judge = REFERENCE_DIR / "judge.json"
     params = REFERENCE_DIR / "unet_params.json"
+    ceiling = REFERENCE_DIR / "real_ceiling.json"
+    sanity = REFERENCE_DIR / "metric_sanity.json"
+    floors = REFERENCE_DIR / "loss_floors.json"
+
     if judge.exists():
         data = read_json(judge)
         out.append(
@@ -864,10 +1010,79 @@ def reference_section() -> list[str]:
             f"<p>基準 U-Net {data.get('params', 0):,} 參數、"
             f"每次前向 {num(data.get('gflops_forward'), '.3f')} GFLOPs。</p>"
         )
-    out.append(
-        '<p class="empty">真實天花板與 metric sanity（含 <code>fd_floor</code>）屬 Phase 2。</p>'
-    )
+    if ceiling.exists():
+        data = read_json(ceiling)
+        rvr = data.get("real_vs_real") or {}
+        out.append(
+            f"<p>真實天花板 <strong>{num(data.get('accuracy_mean'))} ± "
+            f"{num(data.get('accuracy_std'))}</strong>（同一套 TSTR 配方跑在真實訓練子集上，三個索引）。"
+            f"這個 std 只含子集與分類器種子的變異、不含訓練種子，是格位間雜訊的<strong>下界</strong>。"
+            f"real-vs-real：{rvr.get('n_per_side', '—')} 對真實測試集的 FD "
+            f"<strong>{num(rvr.get('fd'), '.2f')}</strong>，即與格位同規模的有限樣本地板。</p>"
+        )
+    if sanity.exists():
+        data = read_json(sanity)
+        out.append(
+            f"<p>metric sanity：測試集兩半的 FD {num(data.get('fd_real_vs_real_halves'), '.2f')}（應該小）、"
+            f"雜訊對真實 {num(data.get('fd_noise_vs_real'), '.1f')}（應該大）、"
+            f"τ_mem {num(data.get('tau'))}、null rate {num(data.get('null_rate'), '.4f')}（應接近 0.01）。"
+            f"<code>fd_floor</code> 量的是 FD 的有限樣本偏差如何隨 n 下降。</p>"
+        )
+    if floors.exists():
+        data = read_json(floors)
+        latent = data.get("eps_latent") or {}
+        out.append(
+            "<p>訓練目標的內容盲地板（F6 的四條虛線）："
+            f"ε／像素 <strong>{num(dig(data, 'eps_pixel.floor'))}</strong>、"
+            f"ε／潛空間 <strong>{num(latent.get('floor'))}</strong>、"
+            f"velocity／像素 <strong>{num(dig(data, 'velocity_pixel.floor'))}</strong>。"
+            "定義是只知道每個座標的邊際均值與變異數、且對 x_t 線性的最佳預測子，"
+            "其 MSE 對座標與 t 取平均（英文原文記在 JSON 的 <code>definition</code> 欄）。"
+            f"像素空間有 {num(dig(data, 'eps_pixel.constant_fraction'), '.1%')} 的座標在訓練集上是常數，"
+            f"那裡的 ε 可由 x_t 精確反解，這是像素 ε 地板遠低於 mean(ᾱ) "
+            f"{num(data.get('mean_alpha_bar'))} 的原因。</p>"
+        )
+    if not any(path.exists() for path in (judge, params, ceiling, sanity, floors)):
+        out.append('<p class="empty">尚未產生（<code>scripts/reference.py --all</code>）。</p>')
     return out
+
+
+def progress_paragraph() -> str:
+    """目前進度，由 `results/` 推導。
+
+    先前這裡寫死「目前進度：Phase 1F……表格、F 系列圖與格位瀏覽器要等 Phase 2」，
+    它活過了三個 phase，最後說的話被同一頁上的表格與十個格位當場否定。
+    只列出 `results/` 裡實際存在的東西，就不會再過期。
+    """
+    networks = []
+    autoencoder = False
+    for path in sorted(TRAIN_DIR.glob("*.json")) if TRAIN_DIR.exists() else []:
+        data = read_json(path)
+        if data.get("model"):
+            networks.append(f"{data['model']}_s{data.get('train_seed')}")
+        elif data.get("kind") == "autoencoder" or path.stem.startswith("ae_"):
+            autoencoder = True
+
+    cells = [read_json(path) for path in sorted(CELLS_DIR.glob("*.json"))] if CELLS_DIR.exists() else []
+    valid = sum(1 for cell in cells if cell.get("valid"))
+    covered = {cell.get("axis") for cell in cells}
+    pending = [title for axis, title in AXIS_GROUPS if axis not in covered and axis != "shared"]
+
+    parts = ["<p><strong>目前進度：</strong>"]
+    if networks:
+        parts.append("已訓練 " + "、".join(f"<code>{esc(n)}</code>" for n in networks))
+        parts.append("（外加自編碼器 <code>ae_s0</code>）" if autoencoder else "")
+        parts.append("。")
+    else:
+        parts.append("尚無已訓練的網路。")
+    parts.append(
+        f"已評估 <strong>{len(cells)}/{len(build_matrix())}</strong> 個格位"
+        f"（有效 {valid}）。"
+    )
+    if pending:
+        parts.append("尚未開始：" + "、".join(esc(t) for t in pending) + "。")
+    parts.append("</p>")
+    return "".join(parts)
 
 
 def build_index() -> str:
@@ -884,8 +1099,7 @@ def build_index() -> str:
         "<p>這是本地檢視頁（plan.md §4.10 的檢視頁）：只用相對路徑、不連任何外部資源。"
         "圖上的中文說明都在這裡，PNG 內只有 ASCII 標籤——matplotlib 的預設字型沒有中文字符，"
         "燒進圖裡會讓它在別台機器上變成空框。</p>",
-        "<p><strong>目前進度：</strong>Phase 1F。基準 DDPM 已訓練，"
-        "V4／V6／V10 已產生；表格、F 系列圖與格位瀏覽器要等 Phase 2 的評估流程。</p>",
+        progress_paragraph(),
     ]
     parts += training_section()
     parts += f_series_section(log)
