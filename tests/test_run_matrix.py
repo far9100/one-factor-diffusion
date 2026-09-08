@@ -1,0 +1,184 @@
+# 矩陣執行器的測試（plan.md §3.4、§5 Phase 6 任務 1）。
+"""這支腳本要在無人看管的情況下連續跑幾十個小時，所以它的每一個判斷都必須是**保守**的。
+
+§5 Phase 6 任務 1 指定的三條測試（恰好 108 格、id 唯一、每個 id 都解析得回去）
+在 Phase 0 就寫在 `tests/test_matrix.py` 了——那三條是 `matrix.py` 的性質，不是執行器的。
+這裡測的是執行器自己的三個判斷，每一個錯了都會安靜地毀掉一次幾十小時的執行：
+
+- **什麼算完成。** 判準只能是檔案系統上的事實。判寬了會跳過沒跑的格位，
+  而 `--missing` 是驗收條件（它必須什麼都不印），於是缺口會被自己的盤點工具蓋掉。
+- **無效的格位算不算缺口。** §4.8 說 `aggregate.py` 把 `valid: false` 排除在每張表之外，
+  所以它與「還沒跑」在盤點上是同一件事。漏掉的話矩陣看起來完整、表格卻少一格。
+- **絕不覆寫。** §3.4 明說沒有 overwrite 模式。跑第二次時對已完成的格位再跑一次，
+  等於用新的 `git_commit` 覆寫掉舊的結果，而 §2.4 第 3 條要求重算前先在一個
+  說明理由的 commit 裡刪除。
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from conftest import load_script
+from genlab.config import default_profile
+from genlab.matrix import Cell, build_matrix
+
+run_matrix = load_script("run_matrix")
+
+
+def _write_cell_json(directory, cell: Cell, *, valid: bool) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{cell.cell_id}.json").write_text(
+        json.dumps({"cell_id": cell.cell_id, "valid": valid}), encoding="utf-8"
+    )
+
+
+@pytest.fixture
+def isolated(tmp_path, monkeypatch):
+    """把執行器的三個檔案系統依賴指到暫存目錄。"""
+    monkeypatch.setattr(run_matrix, "CELLS_DIR", tmp_path / "cells")
+    monkeypatch.setattr(run_matrix, "CHECKPOINT_DIR", tmp_path / "checkpoints")
+    (tmp_path / "checkpoints").mkdir()
+    return tmp_path
+
+
+# --------------------------------------------------------------------------------------
+# 什麼算缺口
+# --------------------------------------------------------------------------------------
+
+
+def test_a_cell_without_json_is_missing(isolated) -> None:
+    cell = build_matrix()[0]
+    assert run_matrix.is_missing(run_matrix.status(cell, smoke=False))
+
+
+def test_a_valid_cell_is_not_missing(isolated) -> None:
+    cell = build_matrix()[0]
+    _write_cell_json(isolated / "cells", cell, valid=True)
+    assert not run_matrix.is_missing(run_matrix.status(cell, smoke=False))
+
+
+def test_an_invalid_cell_counts_as_missing(isolated) -> None:
+    """§4.8：`valid: false` 的格位被 `aggregate.py` 排除在每張表之外。
+
+    漏掉這一條的話 `--missing` 會說矩陣完整，而主表少一格——兩份輸出互相矛盾，
+    但兩份看起來都正常。
+    """
+    cell = build_matrix()[0]
+    _write_cell_json(isolated / "cells", cell, valid=False)
+    row = run_matrix.status(cell, smoke=False)
+    assert row["done"] and row["valid"] is False
+    assert run_matrix.is_missing(row)
+
+
+def test_a_corrupt_json_counts_as_missing(isolated) -> None:
+    # 讀不動的 JSON 不能被當成完成：那正是被中斷的寫入會留下的東西。
+    cell = build_matrix()[0]
+    (isolated / "cells").mkdir(parents=True)
+    (isolated / "cells" / f"{cell.cell_id}.json").write_text("{ 壞掉", encoding="utf-8")
+    assert run_matrix.is_missing(run_matrix.status(cell, smoke=False))
+
+
+def test_missing_prints_nothing_when_every_cell_is_done(isolated, capsys) -> None:
+    """§5 Phase 6 的驗收條件之一：`--missing` 什麼都不印。"""
+    cells = build_matrix()[:5]
+    for cell in cells:
+        _write_cell_json(isolated / "cells", cell, valid=True)
+    run_matrix.do_missing(cells, smoke=False)
+    assert capsys.readouterr().out == ""
+
+
+# --------------------------------------------------------------------------------------
+# 絕不覆寫
+# --------------------------------------------------------------------------------------
+
+
+def test_run_skips_cells_that_already_have_json(isolated, monkeypatch, capsys) -> None:
+    """已完成的格位不能再跑一次（§3.4：沒有 overwrite 模式）。
+
+    直接看有沒有生出子行程——那是唯一會覆寫結果的動作。
+    """
+    cells = build_matrix()[:4]
+    for cell in cells[:2]:
+        _write_cell_json(isolated / "cells", cell, valid=True)
+    for cell in cells:
+        (isolated / "checkpoints" / f"{cell.model}_s{cell.train_seed}.pt").write_bytes(b"x")
+
+    spawned: list[str] = []
+
+    class _Result:
+        returncode = 0
+
+    def fake_run(command, **kwargs):  # noqa: ANN001, ANN202
+        spawned.append(command[command.index("--cell") + 1])
+        return _Result()
+
+    monkeypatch.setattr(run_matrix.subprocess, "run", fake_run)
+    assert run_matrix.do_run(cells, default_profile(), []) == 0
+    assert spawned == [c.cell_id for c in cells[2:]]
+
+
+def test_run_reports_a_failing_cell_without_aborting_the_batch(isolated, monkeypatch) -> None:
+    """一格失敗不中止整批，但整體要以非零退出。
+
+    中止會讓後面幾十小時的工作白白等著；靜默成功則會讓失敗淹沒在幾千行輸出裡。
+    """
+    cells = build_matrix()[:3]
+    for cell in cells:
+        (isolated / "checkpoints" / f"{cell.model}_s{cell.train_seed}.pt").write_bytes(b"x")
+
+    seen: list[str] = []
+
+    def fake_run(command, **kwargs):  # noqa: ANN001, ANN202
+        cell_id = command[command.index("--cell") + 1]
+        seen.append(cell_id)
+        return type("R", (), {"returncode": 1 if cell_id == cells[0].cell_id else 0})()
+
+    monkeypatch.setattr(run_matrix.subprocess, "run", fake_run)
+    assert run_matrix.do_run(cells, default_profile(), []) == 1
+    assert len(seen) == 3, "第一格失敗之後其餘的仍然要跑"
+
+
+def test_run_skips_cells_whose_checkpoint_is_missing(isolated, monkeypatch) -> None:
+    cells = build_matrix()[:2]
+    spawned: list[str] = []
+
+    def fake_run(command, **kwargs):  # noqa: ANN001, ANN202
+        spawned.append(command[command.index("--cell") + 1])
+        return type("R", (), {"returncode": 0})()
+
+    monkeypatch.setattr(run_matrix.subprocess, "run", fake_run)
+    run_matrix.do_run(cells, default_profile(), [])
+    assert spawned == [], "缺權重的格位不能交給 evaluate.py"
+
+
+# --------------------------------------------------------------------------------------
+# 篩選與分組
+# --------------------------------------------------------------------------------------
+
+
+def test_filter_is_a_glob_over_cell_ids() -> None:
+    cells = build_matrix()
+    assert len(run_matrix.select(cells, None)) == 108
+    dit = run_matrix.select(cells, "ddpm_dit_*")
+    assert len(dit) == 18 and all(c.model == "ddpm_dit_pixel" for c in dit)
+    w_main = run_matrix.select(cells, "*-w2.0-s0")
+    assert w_main and all(c.w == 2.0 and c.train_seed == 0 for c in w_main)
+
+
+def test_families_group_by_model_and_sampler() -> None:
+    """估時的單位是 (模型, 取樣器)，不是 `build_matrix` 內部那七列。
+
+    那七列裡有兩對共用同一組權重與同一個取樣器（ddim 的 w 掃描與步數掃描、
+    euler 同理），速率也因此相同；分成七組會把同一個速率量兩次。
+    """
+    grouped = run_matrix.families(build_matrix())
+    assert set(grouped) == {
+        ("ddpm_unet_pixel", "ancestral"),
+        ("ddpm_unet_pixel", "ddim"),
+        ("fm_unet_pixel", "euler"),
+        ("ddpm_unet_latent", "ancestral"),
+        ("ddpm_dit_pixel", "ancestral"),
+    }
+    assert sum(len(v) for v in grouped.values()) == 108
