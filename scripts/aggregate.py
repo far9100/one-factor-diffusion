@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
 import html
+import re
 import sys
 from pathlib import Path
 
@@ -72,6 +74,9 @@ STYLE = """
 body { font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
        max-width: 1100px; margin: 2rem auto; padding: 0 1.5rem; line-height: 1.7;
        color: #1a1a1a; background: #fdfdfc; }
+/* 手機：沒有下面這兩條，頁面會以桌面寬度渲染再整頁縮小，字小到看不清；
+   而格位瀏覽器有二十幾欄，一定會撐破畫面。表格自己可以橫向捲動，頁面就不會。 */
+table { display: block; overflow-x: auto; max-width: 100%; white-space: nowrap; }
 h1 { font-size: 1.6rem; margin-bottom: 0.2rem; }
 h2 { font-size: 1.2rem; margin-top: 2.5rem; border-bottom: 1px solid #ddd;
      padding-bottom: 0.3rem; }
@@ -85,6 +90,7 @@ figcaption { font-size: 0.88rem; color: #333; margin-top: 0.6rem;
              padding-left: 0.8rem; border-left: 3px solid #ccc; }
 .empty { color: #888; font-style: normal; font-size: 0.9rem; }
 table { border-collapse: collapse; font-size: 0.85rem; margin: 1rem 0; }
+img { max-width: 100%; height: auto; }
 th, td { border: 1px solid #ddd; padding: 0.3rem 0.6rem; text-align: right; }
 th:first-child, td:first-child { text-align: left; }
 th { background: #f4f4f2; }
@@ -1151,6 +1157,9 @@ def build_index() -> str:
     parts = [
         "<!doctype html>",
         '<html lang="zh-Hant"><head><meta charset="utf-8">',
+        # 沒有這一行，手機瀏覽器會假設頁面是桌面寬度（通常 980 px）再整頁縮小，
+        # 於是圖與表全部小到看不清楚。這是「在手機上看不了」最主要的原因。
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
         "<title>genlab 結果檢視</title>",
         f"<style>{STYLE}</style></head><body>",
         "<h1>genlab：MNIST 上的生成模型實作</h1>",
@@ -1169,6 +1178,46 @@ def build_index() -> str:
     parts += reference_section()
     parts.append("</body></html>")
     return "\n".join(parts)
+
+
+def write_portable_index(page: str) -> Path:
+    """把整頁連同所有 PNG 打包成**一個**檔案，供轉移到別的裝置觀看。
+
+    `index.html` 用相對路徑指向五十幾個 PNG（§4.10），在本機沒問題，但那表示
+    「把結果拿給別人看」等於要搬一整個目錄。這一版把每個 `src` 換成 base64 的
+    data URI，於是整份成果變成一個可以用郵件、隨身碟或任何傳檔方式帶走的檔案，
+    在手機上離線也能開。
+
+    仍然**沒有任何外部資源**（§4.10）：data URI 是內嵌的，不是連出去的。
+    也仍然沒有 JavaScript。體積約是 PNG 總和的 4/3（base64 的固定膨脹）。
+
+    這個檔案不進版控（`.gitignore`）：它每次都能從 `figures/` 重新產生，
+    而且每跑一次就變一次，追蹤它等於每個 commit 塞進一份幾 MB 的重複資料。
+    """
+    def inline(match: re.Match) -> str:
+        relative = match.group(1)
+        if relative.startswith("data:"):
+            return match.group(0)
+        path = FIGURES_DIR / relative
+        if not path.exists():
+            return match.group(0)
+        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+        return f'src="data:image/png;base64,{encoded}"'
+
+    portable = re.sub(r'src="([^"]+)"', inline, page)
+    portable = portable.replace(
+        "<title>genlab 結果檢視</title>", "<title>genlab 結果檢視（可攜版）</title>", 1
+    )
+    portable = portable.replace(
+        "本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。",
+        "本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。"
+        "這是<strong>可攜版</strong>：所有圖片已內嵌，單一檔案即可離線觀看，"
+        "適合傳到手機或其他裝置。",
+        1,
+    )
+    path = FIGURES_DIR / "portable.html"
+    path.write_text(portable, encoding="utf-8")
+    return path
 
 
 def main() -> int:
@@ -1196,8 +1245,12 @@ def main() -> int:
 
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     # figures/ 底下是衍生檔，允許覆寫（plan.md §4.10 規則 7）。
-    INDEX_PATH.write_text(build_index(), encoding="utf-8")
+    page = build_index()
+    INDEX_PATH.write_text(page, encoding="utf-8")
     print(f"\n已寫入 {INDEX_PATH}")
+    portable = write_portable_index(page)
+    size = portable.stat().st_size / 2**20
+    print(f"已寫入 {portable}（{size:.1f} MB，圖片已內嵌，可直接傳到其他裝置離線觀看）")
     return 0
 
 

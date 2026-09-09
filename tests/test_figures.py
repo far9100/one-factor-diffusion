@@ -421,3 +421,66 @@ def test_f_series_does_not_leak_into_the_v_section(tmp_path, monkeypatch) -> Non
     html = "\n".join(aggregate.figure_section(log))
     assert "samples.png" in html
     assert "steps.png" not in html, "F 系列不該出現在 V 那一節"
+# --------------------------------------------------------------------------------------
+# 可攜版：單一檔案，帶得走
+# --------------------------------------------------------------------------------------
+
+
+PNG_BYTES = bytes.fromhex("89504e470d0a1a0a0000000d49484452")
+
+
+def test_portable_page_inlines_every_image(tmp_path, monkeypatch) -> None:
+    """可攜版不能留下任何相對路徑。
+
+    留一個就等於整份成果在別的裝置上少一張圖，而且**不會有任何錯誤**——
+    瀏覽器只會畫一個空白方框。這正是「把檔案傳給別人看」最常見的失敗方式。
+    """
+    figures_dir = tmp_path / "figures"
+    (figures_dir / "cells").mkdir(parents=True)
+    monkeypatch.setattr(aggregate, "FIGURES_DIR", figures_dir)
+    for name in ("a.png", "cells/b.png"):
+        (figures_dir / name).write_bytes(PNG_BYTES)
+
+    page = '<img src="a.png"><img src="cells/b.png">'
+    portable = aggregate.write_portable_index(page).read_text(encoding="utf-8")
+
+    srcs = re.findall(r'src="([^"]+)"', portable)
+    assert len(srcs) == 2
+    assert all(s.startswith("data:image/png;base64,") for s in srcs), srcs
+
+
+def test_portable_page_has_no_external_resource(tmp_path, monkeypatch) -> None:
+    # §4.10 對檢視頁的要求：沒有外部資源。data URI 是內嵌的，不是連出去的，所以仍然成立。
+    figures_dir = tmp_path / "figures"
+    figures_dir.mkdir()
+    monkeypatch.setattr(aggregate, "FIGURES_DIR", figures_dir)
+    (figures_dir / "a.png").write_bytes(PNG_BYTES)
+
+    portable = aggregate.write_portable_index('<img src="a.png">').read_text(encoding="utf-8")
+    for reference in re.findall(r'(?:src|href)="([^"]+)"', portable):
+        assert not reference.startswith(("http://", "https://", "//"))
+    assert "<script" not in portable.lower()
+
+
+def test_portable_page_leaves_a_missing_file_alone(tmp_path, monkeypatch) -> None:
+    """缺檔時保留原樣而不是丟例外。
+
+    這一頁是在矩陣還在跑的時候也要能產生的（§4.10 的每一節都只列出已經存在的東西）；
+    為了一張還沒畫出來的圖而讓整頁生不出來，正好與那個設計相反。
+    """
+    figures_dir = tmp_path / "figures"
+    figures_dir.mkdir()
+    monkeypatch.setattr(aggregate, "FIGURES_DIR", figures_dir)
+    portable = aggregate.write_portable_index('<img src="不存在.png">').read_text(encoding="utf-8")
+    assert 'src="不存在.png"' in portable
+
+
+def test_index_declares_a_mobile_viewport(tmp_path, monkeypatch) -> None:
+    """沒有 viewport meta，手機會以桌面寬度渲染再整頁縮小，字小到看不清。
+
+    這是「在手機上看不了」最主要的原因，而它在頁面上沒有任何徵兆——
+    在桌面瀏覽器裡看起來完全正常。
+    """
+    index = _write_index(tmp_path, monkeypatch, {})
+    text = index.read_text(encoding="utf-8")
+    assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in text

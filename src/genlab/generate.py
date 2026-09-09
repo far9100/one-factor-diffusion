@@ -124,6 +124,21 @@ def generate_set(
     return torch.cat(chunks), labels.cpu(), generation
 
 
+def generated_root(smoke: bool) -> Path:
+    """冒煙模式的生成集合存到子目錄，不能與正式的混在一起。
+
+    冒煙 profile 的 `step_grid` 是 (10,)，所以它產生的 cell id 正好是
+    `ddpm_unet_pixel-ddim10-w2.0-s0` 與 `fm_unet_pixel-euler10-w2.0-s0`——
+    兩個都是真實的矩陣格位。共用一個目錄的話，隨手一次 `--smoke` 會把 10,000 張
+    正式影像換成 100 張，而且**不會有任何錯誤訊息**：結果 JSON 受保護（smoke 不寫），
+    所以表格仍然正確，只有 V1／V2／V12 會安靜地改用那 100 張（見 `-61`）。
+
+    放在這裡而不是某一支腳本裡：`evaluate.py` 要用它決定寫到哪，
+    `run_matrix.py` 要用它決定去哪裡看有沒有生成集合，兩邊必須是同一個答案。
+    """
+    return GENERATED_DIR / "smoke" if smoke else GENERATED_DIR
+
+
 def generated_paths(cell_id: str, root: Path | str = GENERATED_DIR) -> tuple[Path, Path]:
     root = Path(root)
     return root / f"{cell_id}.pt", root / f"{cell_id}.json"
@@ -187,6 +202,7 @@ def generated_is_stale(cell_id: str, root: Path | str = GENERATED_DIR) -> bool:
 
 __all__ = [
     "GENERATED_DIR",
+    "generated_root",
     "SamplerFn",
     "balanced_labels",
     "generate_set",

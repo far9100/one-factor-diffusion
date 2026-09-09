@@ -33,7 +33,7 @@ import torch
 
 from genlab.config import get_profile
 from genlab.diffusion.schedule import NoiseSchedule
-from genlab.generate import balanced_labels, generated_is_stale, generated_paths
+from genlab.generate import balanced_labels, generated_is_stale, generated_paths, generated_root
 from genlab.matrix import Cell, build_matrix
 from genlab.training import CHECKPOINT_DIR
 from genlab.utils import read_json, setup_runtime
@@ -61,14 +61,17 @@ def status(cell: Cell, smoke: bool) -> dict:
             valid = bool(read_json(path).get("valid"))
         except (ValueError, OSError):
             valid = False
-    pt_path, _ = generated_paths(cell.cell_id)
+    # 生成集合的位置必須與 `evaluate.py` 寫進去的地方一致——冒煙模式寫在
+    # `generated/smoke/`（`-61`），這裡寫死正式目錄的話 `--smoke` 會去看錯的地方。
+    root = generated_root(smoke)
+    pt_path, _ = generated_paths(cell.cell_id, root=root)
     return {
         "cell": cell,
         "done": done,
         "valid": valid,
         "checkpoint": checkpoint_path(cell, smoke).exists(),
         "generated": pt_path.exists(),
-        "stale": pt_path.exists() and generated_is_stale(cell.cell_id),
+        "stale": pt_path.exists() and generated_is_stale(cell.cell_id, root=root),
     }
 
 

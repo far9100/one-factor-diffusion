@@ -13,3 +13,6 @@ __pycache__/
 
 # 訓練的逐步損失日誌是診斷用的，不是結果（§3.3 只追蹤 results 下的 json 與 tables）。
 results/train/*.csv
+# 可攜版的檢視頁：每次都能從 figures/ 重新產生，而且每跑一次就變一次；
+# 追蹤它等於每個 commit 塞進一份幾 MB 的重複資料（§3.3 只追蹤 index.html）。
+figures/portable.html

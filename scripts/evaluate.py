@@ -35,10 +35,10 @@ from genlab.eval.efficiency import (
 )
 from genlab.eval.report import evaluate_generated_set
 from genlab.generate import (
-    GENERATED_DIR,
     generate_set,
     generated_is_stale,
     generated_paths,
+    generated_root,
     load_generated,
     save_generated,
 )
@@ -95,19 +95,6 @@ def build_sampler(cell: Cell, model, schedule: NoiseSchedule):
     else:
         raise NotImplementedError(f"取樣器 {cell.sampler} 不在 §4.6 的三個取樣器裡")
     return sampler
-
-
-def generated_root(smoke: bool) -> Path:
-    """冒煙模式的生成集合存到子目錄，不能與正式的混在一起。
-
-    冒煙 profile 的 `step_grid` 是 (10,)，所以它產生的 cell id 正好是
-    `ddpm_unet_pixel-ddim10-w2.0-s0` 與 `fm_unet_pixel-euler10-w2.0-s0`——
-    兩個都是真實的矩陣格位。共用一個目錄的話，隨手一次 `--smoke` 會把 10,000 張
-    正式影像換成 100 張，而且**不會有任何錯誤訊息**：結果 JSON 受保護（smoke 不寫），
-    所以表格仍然正確，只有 V1／V2／V12 會安靜地改用那 100 張。
-    `-09` 為 checkpoint 修過同一個陷阱，這裡是它漏掉的另一半。
-    """
-    return GENERATED_DIR / "smoke" if smoke else GENERATED_DIR
 
 
 def ensure_generated(cell: Cell, model, schedule, profile, device, wrapper=None) -> tuple:

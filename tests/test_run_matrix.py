@@ -34,12 +34,34 @@ def _write_cell_json(directory, cell: Cell, *, valid: bool) -> None:
     )
 
 
+class _FakeSubprocess:
+    """只暴露 `run` 的替身。
+
+    **不能**用 `monkeypatch.setattr(run_matrix.subprocess, "run", ...)`：那個 `subprocess`
+    就是全域的模組物件，改它等於把整個行程裡所有人的 `subprocess.run` 都換掉——
+    包括 `utils.git_commit()` 在 `generated_is_stale` 裡呼叫的那一個，
+    於是假的 runner 會收到 git 的 argv 而爆掉。換掉 run_matrix 命名空間裡的**名字**
+    才是正確的作用域。
+    """
+
+    def __init__(self, handler) -> None:
+        self.run = handler
+
+
 @pytest.fixture
 def isolated(tmp_path, monkeypatch):
-    """把執行器的三個檔案系統依賴指到暫存目錄。"""
+    """把執行器碰得到的每一個檔案系統依賴都指到暫存目錄。
+
+    生成集合的根也要隔離：`status()` 會去看 `generated/{cell_id}.pt` 在不在，
+    而那個目錄在矩陣執行時是活的——不隔離的話，測試的結果取決於此刻剛好跑到第幾格。
+    """
+    import genlab.generate as generate_module
+
     monkeypatch.setattr(run_matrix, "CELLS_DIR", tmp_path / "cells")
     monkeypatch.setattr(run_matrix, "CHECKPOINT_DIR", tmp_path / "checkpoints")
+    monkeypatch.setattr(generate_module, "GENERATED_DIR", tmp_path / "generated")
     (tmp_path / "checkpoints").mkdir()
+    (tmp_path / "generated").mkdir()
     return tmp_path
 
 
@@ -114,7 +136,7 @@ def test_run_skips_cells_that_already_have_json(isolated, monkeypatch, capsys) -
         spawned.append(command[command.index("--cell") + 1])
         return _Result()
 
-    monkeypatch.setattr(run_matrix.subprocess, "run", fake_run)
+    monkeypatch.setattr(run_matrix, "subprocess", _FakeSubprocess(fake_run))
     assert run_matrix.do_run(cells, default_profile(), []) == 0
     assert spawned == [c.cell_id for c in cells[2:]]
 
@@ -135,7 +157,7 @@ def test_run_reports_a_failing_cell_without_aborting_the_batch(isolated, monkeyp
         seen.append(cell_id)
         return type("R", (), {"returncode": 1 if cell_id == cells[0].cell_id else 0})()
 
-    monkeypatch.setattr(run_matrix.subprocess, "run", fake_run)
+    monkeypatch.setattr(run_matrix, "subprocess", _FakeSubprocess(fake_run))
     assert run_matrix.do_run(cells, default_profile(), []) == 1
     assert len(seen) == 3, "第一格失敗之後其餘的仍然要跑"
 
@@ -148,7 +170,7 @@ def test_run_skips_cells_whose_checkpoint_is_missing(isolated, monkeypatch) -> N
         spawned.append(command[command.index("--cell") + 1])
         return type("R", (), {"returncode": 0})()
 
-    monkeypatch.setattr(run_matrix.subprocess, "run", fake_run)
+    monkeypatch.setattr(run_matrix, "subprocess", _FakeSubprocess(fake_run))
     run_matrix.do_run(cells, default_profile(), [])
     assert spawned == [], "缺權重的格位不能交給 evaluate.py"
 

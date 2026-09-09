@@ -1,10 +1,14 @@
 <!doctype html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>genlab 結果檢視</title>
 <style>
 body { font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
        max-width: 1100px; margin: 2rem auto; padding: 0 1.5rem; line-height: 1.7;
        color: #1a1a1a; background: #fdfdfc; }
+/* 手機：沒有下面這兩條，頁面會以桌面寬度渲染再整頁縮小，字小到看不清；
+   而格位瀏覽器有二十幾欄，一定會撐破畫面。表格自己可以橫向捲動，頁面就不會。 */
+table { display: block; overflow-x: auto; max-width: 100%; white-space: nowrap; }
 h1 { font-size: 1.6rem; margin-bottom: 0.2rem; }
 h2 { font-size: 1.2rem; margin-top: 2.5rem; border-bottom: 1px solid #ddd;
      padding-bottom: 0.3rem; }
@@ -18,21 +22,30 @@ figcaption { font-size: 0.88rem; color: #333; margin-top: 0.6rem;
              padding-left: 0.8rem; border-left: 3px solid #ccc; }
 .empty { color: #888; font-style: normal; font-size: 0.9rem; }
 table { border-collapse: collapse; font-size: 0.85rem; margin: 1rem 0; }
+img { max-width: 100%; height: auto; }
 th, td { border: 1px solid #ddd; padding: 0.3rem 0.6rem; text-align: right; }
 th:first-child, td:first-child { text-align: left; }
 th { background: #f4f4f2; }
 </style></head><body>
 <h1>genlab：MNIST 上的生成模型實作</h1>
-<p class="meta">commit <code>a757a19fb4301d776ea50b3c19981d48b4416aaf</code>．產生於 2026-09-08T12:50:04+00:00．本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>
+<p class="meta">commit <code>7666a81b8ca72904c892798a069154d41213b022</code>．產生於 2026-09-09T08:17:53+00:00．本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>
 <p>這是本地檢視頁（plan.md §4.10 的檢視頁）：只用相對路徑、不連任何外部資源。圖上的中文說明都在這裡，PNG 內只有 ASCII 標籤——matplotlib 的預設字型沒有中文字符，燒進圖裡會讓它在別台機器上變成空框。</p>
-<p><strong>目前進度：</strong>已訓練 <code>ddpm_dit_pixel_s0</code>、<code>ddpm_unet_latent_s0</code>、<code>ddpm_unet_pixel_s0</code>、<code>fm_unet_pixel_s0</code>（外加自編碼器 <code>ae_s0</code>）。已評估 <strong>11/108</strong> 個格位（有效 11）。</p>
+<p><strong>目前進度：</strong>已訓練 <code>ddpm_dit_pixel_s0</code>、<code>ddpm_dit_pixel_s1</code>、<code>ddpm_dit_pixel_s2</code>、<code>ddpm_unet_latent_s0</code>、<code>ddpm_unet_latent_s1</code>、<code>ddpm_unet_latent_s2</code>、<code>ddpm_unet_pixel_s0</code>、<code>ddpm_unet_pixel_s1</code>、<code>ddpm_unet_pixel_s2</code>、<code>fm_unet_pixel_s0</code>、<code>fm_unet_pixel_s1</code>、<code>fm_unet_pixel_s2</code>（外加自編碼器 <code>ae_s0</code>）。已評估 <strong>18/108</strong> 個格位（有效 18）。</p>
 <h2>訓練</h2>
 <table><tr><th>模型</th><th>種子</th><th>步數</th><th>最終損失</th><th>最後一個 epoch 均值</th><th>秒數</th><th>峰值顯存 (GiB)</th><th>損失曲線點數</th><th>快照 epoch</th></tr>
 <tr><td>None</td><td>0</td><td>None</td><td>0.57551</td><td>—</td><td>—</td><td>—</td><td>0</td><td>—</td></tr>
 <tr><td>ddpm_dit_pixel</td><td>0</td><td>18720</td><td>0.02051</td><td>0.02116</td><td>2402</td><td>6.08</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
+<tr><td>ddpm_dit_pixel</td><td>1</td><td>18720</td><td>0.02085</td><td>0.02090</td><td>2345</td><td>6.08</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
+<tr><td>ddpm_dit_pixel</td><td>2</td><td>18720</td><td>0.02257</td><td>0.02095</td><td>2393</td><td>6.08</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
 <tr><td>ddpm_unet_latent</td><td>0</td><td>18720</td><td>0.07689</td><td>0.12408</td><td>530</td><td>0.59</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
+<tr><td>ddpm_unet_latent</td><td>1</td><td>18720</td><td>0.11175</td><td>0.12166</td><td>471</td><td>0.59</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
+<tr><td>ddpm_unet_latent</td><td>2</td><td>18720</td><td>0.11875</td><td>0.12216</td><td>492</td><td>0.59</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
 <tr><td>ddpm_unet_pixel</td><td>0</td><td>18720</td><td>0.02100</td><td>0.02041</td><td>1683</td><td>2.69</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
+<tr><td>ddpm_unet_pixel</td><td>1</td><td>18720</td><td>0.02175</td><td>0.02056</td><td>1733</td><td>2.69</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
+<tr><td>ddpm_unet_pixel</td><td>2</td><td>18720</td><td>0.01821</td><td>0.02051</td><td>1669</td><td>2.69</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
 <tr><td>fm_unet_pixel</td><td>0</td><td>18720</td><td>0.15281</td><td>0.15009</td><td>1738</td><td>2.69</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
+<tr><td>fm_unet_pixel</td><td>1</td><td>18720</td><td>0.14221</td><td>0.14995</td><td>1715</td><td>2.69</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
+<tr><td>fm_unet_pixel</td><td>2</td><td>18720</td><td>0.15345</td><td>0.14968</td><td>1705</td><td>2.69</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
 </table>
 <h2>F 系列：從 JSON 畫的圖</h2>
 <figure><img src="guidance_sweep.png" alt="F1"><figcaption><strong>F1</strong>　F1 guidance 掃描。六個面板對 w，誤差棒是三個訓練種子的標準差。最後一個面板是泛化落差（train_accuracy − TSTR）：TSTR 低而落差大代表生成集合內部好學但與真實資料對不上（分布偏移），TSTR 低而落差也小代表生成集合本身就難學。只看 TSTR 分不出這兩種。FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的 256 維特徵空間裡，只在本專案內部可比，不能與論文的 Inception-FID 或 DINO 數字比較（§4.7 第 3 項）。</figcaption></figure>
@@ -40,7 +53,7 @@ th { background: #f4f4f2; }
 <figure><img src="quality_vs_compute.png" alt="F3"><figcaption><strong>F3</strong>　F3 品質對計算（w = 2）。橫軸是每張影像的 GFLOPs，等於單次前向的 GFLOPs 乘以 NFE。四個軸向的成本結構不同——潛空間讓單次前向便宜、DDIM 讓步數變少——只比品質或只比速度都會得到片面的結論。FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的 256 維特徵空間裡，只在本專案內部可比，不能與論文的 Inception-FID 或 DINO 數字比較（§4.7 第 3 項）。</figcaption></figure>
 <figure><img src="confusion.png" alt="F4"><figcaption><strong>F4</strong>　F4 混淆矩陣（w = 2，種子 0），列已正規化，格內是百分比（≥ 1% 才標）。上排 TSTR：用生成資料訓練的分類器在真實測試集上把什麼弄混。下排 TRTS：模型被要求畫某個類別時，judge 實際讀成了什麼——<strong>列是要求的類別、行是 judge 的判斷</strong>，所以「叫它畫 4 卻畫成 9」有固定的位置。只有下排是生成端的錯誤。</figcaption></figure>
 <figure><img src="per_class.png" alt="F5"><figcaption><strong>F5</strong>　F5 逐類準確率（w = 2），長條是各設定、橫槓是 judge 在真實測試集上的逐類值。整體準確率會把「某一類特別差」平均掉；MNIST 的 4／9 與 3／5／8 本來就容易混，逐類看才知道生成器是全面均勻地差一點，還是壞在特定幾類。</figcaption></figure>
-<figure><img src="loss_curves.png" alt="F6"><figcaption><strong>F6</strong>　F6 訓練損失曲線，一個模型一格、一個種子一條。<strong>只比同一格內的收斂形狀，不要比跨格的水平</strong>——四個面板是四個不同的訓練目標。四條虛線是各格的<strong>內容盲地板</strong>：ε／像素 0.1223、ε／潛空間 0.2055、velocity／像素 0.6070（DiT 與基準共用同一個地板）。地板的定義是：只知道每個座標的邊際均值與變異數、且對 x_t 線性的最佳預測子，其 MSE 對座標與 t 取平均。各模型最後一個 epoch 的損失佔自己地板的比例：ddpm_unet_pixel 17%、fm_unet_pixel 25%、ddpm_unet_latent 60%、ddpm_dit_pixel 17%。<strong>這個比值量的是目標在邊際統計之外還剩多少結構可學，不是模型品質</strong>：逐座標恰為 N(0, 1) 的目標，再完美的模型也停在 100 %。水平只在目標與操作空間都相同的面板之間可比，也就是基準與 DiT 這一對。像素空間有 17.1% 的座標在訓練集上是常數，那裡的 ε 可以由 x_t 精確反解、地板恰好是 0，這就是像素 ε 地板遠低於 mean(ᾱ)（0.2755）的原因；而 KL 正規化刻意把潛碼推向 N(0, I)，等於移除了讓 ε 可預測的結構，所以潛空間的地板反而更高。</figcaption></figure>
+<figure><img src="loss_curves.png" alt="F6"><figcaption><strong>F6</strong>　F6 訓練損失曲線，一個模型一格、一個種子一條。<strong>只比同一格內的收斂形狀，不要比跨格的水平</strong>——四個面板是四個不同的訓練目標。四條虛線是各格的<strong>內容盲地板</strong>：ε／像素 0.1223、ε／潛空間 0.2055、velocity／像素 0.6070（DiT 與基準共用同一個地板）。地板的定義是：只知道每個座標的邊際均值與變異數、且對 x_t 線性的最佳預測子，其 MSE 對座標與 t 取平均。各模型最後一個 epoch 的損失佔自己地板的比例：ddpm_unet_pixel 17%、fm_unet_pixel 25%、ddpm_unet_latent 59%、ddpm_dit_pixel 17%。<strong>這個比值量的是目標在邊際統計之外還剩多少結構可學，不是模型品質</strong>：逐座標恰為 N(0, 1) 的目標，再完美的模型也停在 100 %。水平只在目標與操作空間都相同的面板之間可比，也就是基準與 DiT 這一對。像素空間有 17.1% 的座標在訓練集上是常數，那裡的 ε 可以由 x_t 精確反解、地板恰好是 0，這就是像素 ε 地板遠低於 mean(ᾱ)（0.2755）的原因；而 KL 正規化刻意把潛碼推向 N(0, I)，等於移除了讓 ε 可預測的結構，所以潛空間的地板反而更高。</figcaption></figure>
 <figure><img src="memorization_hist.png" alt="F7"><figcaption><strong>F7</strong>　F7 最近鄰距離分布（w = 2，種子 0）。灰色是真實測試影像的 null 分布（已依張數縮放），藍色是生成影像，紅色虛線是 τ_mem。`mem_rate` 只是紅線左邊的比例，它分不出「少數幾張近似複製」（左尾多一小撮）與「整個分布往訓練集偏移」（整條左移）——直方圖分得出。CFG 的 w 越大分布越往左，原因是樣本趨於典型樣貌而不是抄襲（§4.7 第 4 項）。</figcaption></figure>
 <figure><img src="fd_floor.png" alt="F8"><figcaption><strong>F8</strong>　F8 FD 的有限樣本地板。黑線是兩批<strong>同分布</strong>的真實測試影像之間的 FD——它不是 0，而且 n 越小越高，這是 FD 的系統性正偏差。紅星是實際的操作點（n = 10,000，訓練子集對測試集），格位的 FD 就在那個規模上量的；§4.7 第 3 項指定的地板是這一點，不是 5,000 那一列（後者的偏差約為兩倍）。虛線是各設定的 FD：只有明顯高出地板的差距才代表分布真的不同。FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的 256 維特徵空間裡，只在本專案內部可比，不能與論文的 Inception-FID 或 DINO 數字比較（§4.7 第 3 項）。</figcaption></figure>
 <h2>V 系列：影像圖</h2>
@@ -98,7 +111,7 @@ th { background: #f4f4f2; }
 <figure><img src="steps_visual.png" alt="V5"><figcaption><strong>V5</strong>　V5 步數視覺掃描（種子 0，w = 2）。上半五列是基準 DDPM 權重上的 DDIM，每一列共用同一個 x_T，欄位是不同的取樣步數——η = 0 的 DDIM 是確定性的，所以這四欄是同一條軌跡的四種離散化，而不是四次獨立取樣。這是 F2 的視覺版：F2 說 TSTR 在 20 步就飽和，這裡看得出影像本身是否也停止變化。下半五列是 Flow Matching 權重上的 Euler，類別與上半相同。<strong>共用的那個張量對 DDIM 是 x_T、對 Euler 是 x_0</strong>：同一個高斯抽樣，位在路徑的相反兩端，所以兩個區塊的起點在數值上完全一樣。並排比較時要記得 §1.2 對軸向 B 的提醒——目標函數、它導出的機率路徑與一階積分器是<strong>一起</strong>換掉的，兩個區塊的差距不能只歸給其中任何一項。<br><small>取樣器 ddim10/20/50/100 + euler10/20/50/100．種子鍵 <code>figure|V5</code>．2.3 秒</small></figcaption></figure>
 <figure><img src="same_noise_models.png" alt="V7"><figcaption><strong>V7</strong>　V7 四個模型、同一批噪音（種子 0，w = 2）。欄位由左到右是<strong>基準 DDPM、Flow Matching、DiT、潛空間</strong>；每兩列一個類別，由上而下是 0 到 9。前三個模型都在像素空間，<strong>共用同一個 x_T</strong>（Flow Matching 那一欄是同一個張量，只是它位在路徑的另一端），視覺化取樣器依 §4.10 規則 3 分別是 DDIM-50 與 Euler-50。潛空間的噪音形狀是 (4, 7, 7)，與像素的 (1, 28, 28) 不同，所以它用的是<strong>同一個種子抽出的另一個張量</strong>，那一欄與其他三欄不是同一個起點。這張圖是整個單一變因設計的一句話總結：同一份資料、同一套訓練配方、同一組參數預算，只換一個東西，看它把同一個起點帶到哪裡。<br><small>取樣器 ddim50 + euler50．種子鍵 <code>figure|V7</code>．2.4 秒</small></figcaption></figure>
 <h2>格位</h2>
-<p>共 11 格，其中有效 11 格。</p>
+<p>共 18 格，其中有效 18 格。</p>
 <h2>參考數值</h2>
 <p>judge 測試準確率 <strong>0.9948</strong>（門檻 0.99）。TSTR 的每一格都用同一份配方另訓一個分類器，所以這個數字是所有分類指標的上界參考。</p>
 <p>基準 U-Net 12,517,761 參數、每次前向 2.824 GFLOPs。</p>
