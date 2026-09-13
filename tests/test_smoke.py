@@ -568,3 +568,99 @@ def test_dit_parameter_count_matches_the_unet_within_tolerance() -> None:
     assert abs(dit - unet) / unet <= 0.10, (
         f"DiT {dit:,} 與 U-Net {unet:,} 的參數量相差 {abs(dit - unet) / unet:.1%}，超過 §4.4 的 ±10%"
     )
+
+
+def test_vae_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) -> None:
+    """設定 E 的路徑：共用迴圈訓練 → 載入 EMA（= 最終權重）→ prior 與 gmm 取樣 → 生成集合 → 完整評估。
+
+    與擴散的四條冒煙走同一條鏈，只換模型與取樣器；取樣器與像素轉換都問登錄表，
+    所以這裡驗的就是 `evaluate.py` 對 E 格位實際會做的事（§4.6、§4.8）。
+    """
+    import genlab.training as training_module
+    from genlab import registry
+    from genlab.baselines.samplers import unit_to_signed
+    from genlab.baselines.vae import negative_elbo_loss_fn
+    from genlab.nn.vae import CVAE
+
+    monkeypatch.setattr(training_module, "CHECKPOINT_DIR", tmp_path / "checkpoints")
+    profile = smoke_profile()
+    device = "cpu"
+    split = Split(images=fake_train.images, labels=fake_train.labels)
+    test_split = Split(images=fake_test.images, labels=fake_test.labels)
+
+    summary = train(
+        model_factory=lambda: CVAE(profile.vae),
+        model_name="smoke_cvae_cb_pixel",
+        train_seed=0,
+        split=split,
+        loss_fn=negative_elbo_loss_fn(profile.vae),
+        config=profile.vae_train,
+        device=device,
+    )
+    assert summary["steps"] == summary["expected_steps"] > 0
+    assert summary["final_loss"] is not None and summary["final_loss"] == summary["final_loss"]
+
+    network = load_ema_model(CVAE(profile.vae), summary["checkpoint"], device)
+    loaded = registry.LoadedModel(registry.spec("cvae_cb_pixel"), profile, network, None)
+    assert registry.sample_shape(loaded) == (profile.vae.d_z,)
+    assert registry.pixel_transform(loaded) is unit_to_signed
+    assert registry.sampling_params(loaded) == parameter_count(network.decoder)
+
+    judge, _ = train_classifier(
+        split, epochs=profile.judge.epochs, lr=profile.judge.lr, batch_size=profile.judge.batch_size,
+        seed=profile.judge.seed, device=device, cosine_decay=profile.judge.cosine_decay,
+        config=profile.classifier,
+    )
+
+    for sampler_name in ("prior", "gmm"):
+        cell = Cell.of("cvae_cb_pixel", sampler_name, 1, "tau", profile.evaluation.tau_main, 0)
+        assert cell.axis == "E" and cell.nfe == 1
+        build = registry.build_sampler(cell, loaded, None, device=device, fit_split=split)
+        images, labels, generation = generate_set(
+            build.sampler,
+            sample_shape=registry.sample_shape(loaded),
+            n_per_class=profile.evaluation.images_per_class,
+            batch_size=profile.evaluation.generation_batch,
+            gen_seed=cell.gen_seed,
+            w=cell.value,
+            device=device,
+            to_pixels=registry.pixel_transform(loaded),
+        )
+        assert images.shape == (10 * profile.evaluation.images_per_class, 1, 28, 28)
+        assert images.dtype == torch.uint8
+        # sigmoid 的輸出經 unit_to_signed 落在 [-1, 1] 內：量化時不會截斷（§4.6）
+        assert generation["clip_fraction"] == 0.0 and generation["nonfinite_count"] == 0
+
+        report = evaluate_generated_set(
+            cell,
+            Split(images=from_uint8(images), labels=labels),
+            generation=generation,
+            judge=judge,
+            real_train=split,
+            real_test=test_split,
+            profile=profile,
+            efficiency=efficiency_report(
+                params=registry.sampling_params(loaded),
+                gflops_forward=registry.probe_gflops(loaded, device),
+                nfe=cell.nfe,
+                train_seconds=summary["total_seconds"],
+                gen_seconds=generation["generation_seconds"],
+                gen_seconds_per_image=generation["generation_seconds_per_image"],
+            ),
+            metadata=metadata_block(
+                start_timestamp=utc_timestamp(), config=profile,
+                seeds={"train": 0, "gen": cell.gen_seed, "tstr": cell.tstr_seed,
+                       "fit": build.fit["seed"] if build.fit else None},
+                checkpoint=summary["checkpoint"],
+            ),
+        )
+        assert set(report) == set(CELL_KEYS)
+        assert report["valid"] is True
+        assert report["axis"] == "E" and report["knob"] == "tau"
+        assert report["knob_value"] == profile.evaluation.tau_main and report["w"] is None
+        assert report["efficiency"]["nfe"] == 1 and report["efficiency"]["gflops_forward"] > 0
+        if sampler_name == "gmm":
+            assert build.fit["kind"] == "gmm"
+            assert report["metadata"]["seeds"]["fit"] == build.fit["seed"]
+        else:
+            assert build.fit is None and report["metadata"]["seeds"]["fit"] is None

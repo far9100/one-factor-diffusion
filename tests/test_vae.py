@@ -386,3 +386,43 @@ def test_active_units_counts_latents_whose_posterior_mean_varies() -> None:
     images, labels = _images(40)
     v = posterior_mean_variances(model, images, labels, batch_size=16)
     assert v.shape == (4,) and bool((v >= 0).all())
+
+
+# --------------------------------------------------------------------------------------
+# 共用訓練迴圈上的 VAE：續跑與 EMA = 0
+# --------------------------------------------------------------------------------------
+
+
+def test_vae_training_resumes_on_the_same_trajectory(tmp_path, monkeypatch) -> None:
+    """VAE 走共用迴圈（不裁剪、EMA 0、不丟標籤）：中斷後續跑的最終損失與一路跑完相同，
+    而且 checkpoint 的 `ema` 就是最終權重（§4.5）。"""
+    import genlab.training as training_module
+    from genlab.config import vae_train_config
+    from genlab.data import Split
+    from genlab.training import train
+
+    images, labels = _images(64, seed=3)
+    split = Split(images=images, labels=labels)
+    config = _small_config()
+
+    def run(directory, epochs: int, resume: bool) -> dict:  # noqa: ANN001
+        monkeypatch.setattr(training_module, "CHECKPOINT_DIR", directory)
+        return train(
+            model_factory=lambda: CVAE(config),
+            model_name="cvae_cb_pixel",
+            train_seed=0,
+            split=split,
+            loss_fn=negative_elbo_loss_fn(config),
+            config=vae_train_config(batch_size=32, epochs=epochs),
+            device="cpu",
+            resume=resume,
+        )
+
+    run(tmp_path / "a", 1, False)
+    resumed = run(tmp_path / "a", 2, True)
+    straight = run(tmp_path / "b", 2, False)
+    assert resumed["steps"] == straight["steps"] == 4
+    assert resumed["final_loss"] == pytest.approx(straight["final_loss"], rel=1e-5)
+    assert math.isfinite(straight["final_loss"])  # CB 是密度，−ELBO 可以是負的，只要求有限
+    payload = torch.load(straight["checkpoint"], map_location="cpu", weights_only=False)
+    assert all(torch.equal(payload["ema"][k], payload["model"][k]) for k in payload["ema"])

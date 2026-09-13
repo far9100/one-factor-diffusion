@@ -32,6 +32,7 @@ SCRIPTS = [
     "sample",
     "train",
     "train_ae",
+    "train_vae",
 ]
 
 
