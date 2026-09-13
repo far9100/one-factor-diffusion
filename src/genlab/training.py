@@ -29,7 +29,6 @@ from genlab.utils import derive_seed, seed_everything
 
 
 CHECKPOINT_DIR = Path("checkpoints")
-TRAIN_RESULTS_DIR = Path("results/train")
 # 訓練途中的取樣快照（V9）。§3.3 忽略 samples/，所以這些 PNG 不入版控；
 # figures.py 之後把它們合成為一張圖。
 SAMPLES_DIR = Path("samples")
@@ -378,7 +377,6 @@ __all__ = [
     "EMA",
     "LossCurve",
     "SAMPLES_DIR",
-    "TRAIN_RESULTS_DIR",
     "TrainState",
     "checkpoint_paths",
     "run_snapshot",

@@ -15,7 +15,6 @@ TRTS 用真實資料訓練的 judge 去讀生成資料（生成的影像像不�
 from __future__ import annotations
 
 import torch
-from torch import Tensor
 
 from genlab.config import ClassifierConfig
 from genlab.data import Split, iter_batches

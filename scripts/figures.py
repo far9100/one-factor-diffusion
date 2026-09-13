@@ -45,6 +45,8 @@ from genlab.nn.unet import UNet
 from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR, load_ema_model
 from genlab.generate import generated_paths, load_generated
 from genlab.utils import (
+    CELLS_DIR,
+    FIGURES_DIR,
     derive_seed,
     git_commit,
     read_json,
@@ -53,9 +55,7 @@ from genlab.utils import (
     write_json,
 )
 
-FIGURES_DIR = Path("figures")
 LOG_PATH = FIGURES_DIR / "figures_log.json"
-CELLS_DIR = Path("results/cells")
 
 # 每個模型的**協定取樣器**。V1、V3、V11 都是「每個模型一張」，所以要用這張表
 # 而不是五個主設定——五個主設定裡 baseline 與 ddim50 是同一個模型，
@@ -79,7 +79,7 @@ def model_axis(model_name: str) -> str:
 
 
 def is_protocol_cell(cell: dict, profile: Profile) -> bool:
-    """這一格是不是某個模型在 w_main、seed 0 上的協定設定。"""
+    """這一格是不是某個模型在 w_main、種子 0 上的協定設定。"""
     if cell["w"] != profile.evaluation.w_main or cell["train_seed"] != 0:
         return False
     return PROTOCOL_CELLS.get(cell["model"]) == (cell["sampler"], cell["steps"])
@@ -427,7 +427,7 @@ def _flow_trajectory(model_name, model, profile: Profile, device) -> dict:
         stacked, path, rows=10, cols=len(wanted),
         col_labels=[f"t={k / steps:.1f}" for k in wanted],
         row_labels=[str(c) for c in range(10)],
-        col_title=f"flow time (euler-{steps})",
+        col_title=f"flow time (Euler-{steps})",
         row_title="class",
     )
     return {

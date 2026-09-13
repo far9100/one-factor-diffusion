@@ -146,8 +146,5 @@ class UNet(nn.Module):
         """
         return self.conditioning.label.null_index
 
-    def num_parameters(self) -> int:
-        return sum(p.numel() for p in self.parameters())
-
 
 __all__ = ["UNet"]

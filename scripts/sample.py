@@ -22,13 +22,14 @@ from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample
 from genlab.diffusion.flow import euler_sample
 from genlab.diffusion.schedule import NoiseSchedule
+from genlab.matrix import SAMPLERS
 from genlab.nn.unet import UNet
-from genlab.training import load_ema_model
+from genlab.training import SAMPLES_DIR, load_ema_model
 from genlab.utils import clip_stats, save_image_grid, setup_runtime, timed
 
 
-SAMPLERS = ("ancestral", "ddim", "euler")  # §4.6 的三個取樣器
-SAMPLES_DIR = Path("samples")
+# §5 Phase 1 任務 5 規定的 10×8 類別網格：每類八張。
+PER_CLASS = 8
 
 
 def main() -> int:
@@ -38,7 +39,6 @@ def main() -> int:
     parser.add_argument("--sampler", default="ancestral", choices=list(SAMPLERS))
     parser.add_argument("--steps", type=int, default=None, help="預設：ancestral 用協定的 T，ddim 與 euler 用 50")
     parser.add_argument("--w", type=float, default=2.0)
-    parser.add_argument("--per-class", type=int, default=8)
     parser.add_argument("--out", default=None, help="輸出路徑；未給則放在 samples/ 下")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
@@ -54,7 +54,7 @@ def main() -> int:
     print(f"checkpoint : {args.checkpoint}")
     print(f"sampler    : {args.sampler}  steps {steps}")
     print(f"w          : {args.w}")
-    print(f"per class  : {args.per_class}")
+    print(f"per class  : {PER_CLASS}")
     print(f"device     : {device}")
 
     if args.sampler == "ancestral" and steps != schedule.num_timesteps:
@@ -65,7 +65,7 @@ def main() -> int:
     model = load_ema_model(UNet(profile.unet), args.checkpoint, device)
 
     # 每列一個類別：labels 依類別排序，網格的 nrow 設為每類張數。
-    labels = torch.arange(10, dtype=torch.int64, device=device).repeat_interleave(args.per_class)
+    labels = torch.arange(10, dtype=torch.int64, device=device).repeat_interleave(PER_CLASS)
     generator = torch.Generator(device=device).manual_seed(0)
 
     print("\n=== 取樣 ===")
@@ -92,7 +92,7 @@ def main() -> int:
     images = from_uint8(to_uint8(samples))
 
     out = Path(args.out) if args.out else SAMPLES_DIR / f"grid_{args.sampler}{steps}_w{args.w:.1f}.png"
-    save_image_grid(images, out, nrow=args.per_class)
+    save_image_grid(images, out, nrow=PER_CLASS)
     print(f"已寫入 {out}")
 
     # 真正該量的是「量化時被截斷的比例」，也就是取樣器輸出落在 [-1, 1] 之外的部分。

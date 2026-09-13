@@ -76,20 +76,6 @@ class ClassEmbedding(nn.Module):
     def forward(self, labels: Tensor) -> Tensor:
         return self.embedding(labels)
 
-    def null_labels(self, n: int, device: torch.device | str) -> Tensor:
-        return torch.full((n,), self.null_index, dtype=torch.int64, device=device)
-
-    def drop_to_null(self, labels: Tensor, p_uncond: float, generator: torch.Generator | None = None) -> Tensor:
-        """以機率 p_uncond 逐樣本獨立把標籤換成 null token。
-
-        逐樣本獨立（而非整批一起換）很重要：整批換的話，同一個 batch 內的梯度
-        全部來自條件或全部來自無條件，兩種模式的更新就被人為地分開了。
-        """
-        if p_uncond <= 0.0:
-            return labels
-        mask = torch.rand(labels.shape, device=labels.device, generator=generator) < p_uncond
-        return torch.where(mask, torch.full_like(labels, self.null_index), labels)
-
 
 class ConditioningEmbedding(nn.Module):
     """時間與類別的和，就是 §4.4 說的「條件向量」。

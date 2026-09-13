@@ -25,10 +25,9 @@ from genlab.eval.efficiency import forward_gflops
 from genlab.matrix import MODELS
 from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
-from genlab.utils import metadata_block, read_json, setup_runtime, utc_timestamp, write_json
+from genlab.utils import REFERENCE_DIR, metadata_block, read_json, setup_runtime, utc_timestamp, write_json
 
 
-REFERENCE_DIR = Path("results/reference")
 
 # 哪個模型用哪個骨幹、在哪個空間跑。潛空間的 U-Net 用同一份 UNetConfig，
 # 只把輸入與輸出通道換成 z_ch——這正是軸向 C「只改變操作空間」的意思。

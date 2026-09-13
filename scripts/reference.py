@@ -1,11 +1,11 @@
-# 參考數值：judge、真實天花板、指標健全性檢查（plan.md §3.4、§4.7、§5 Phase 1／Phase 2）。
+# 參考數值：judge、真實天花板、指標健全性檢查、訓練目標的損失地板（plan.md §3.4、§4.7、§4.8）。
 """所有比較的刻度都來自這裡。
 
 沒有這些參考線，TSTR 的數字是沒有意義的：92% 是好是壞，取決於同樣資料量下
 真實影像能到多少（真實天花板），以及一個看過完整訓練集的分類器能到多少（judge）。
 
-Phase 1 只實作 `--judge`；`--ceiling` 與 `--sanity` 屬於 §5 Phase 2；
-`--floors` 給 F6 用，它是唯一不需要 judge 的一項。
+四個模式：`--judge` 訓練 judge；`--ceiling` 與 `--sanity` 需要 judge；`--floors` 給 F6 用，
+是唯一不需要 judge 的一項（`eps_latent` 那一格則要有 `ae_s0.pt`）；`--all` 依序跑全部。
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from genlab.matrix import (
 from genlab.nn.classifier import embed
 from genlab.training import CHECKPOINT_DIR
 from genlab.utils import (
+    REFERENCE_DIR,
     derive_seed,
     metadata_block,
     setup_runtime,
@@ -42,7 +43,6 @@ from genlab.utils import (
 )
 
 
-REFERENCE_DIR = Path("results/reference")
 
 
 def build_judge(profile, device: torch.device) -> int:

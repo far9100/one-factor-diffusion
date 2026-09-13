@@ -24,6 +24,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor, nn
 
+from genlab.diffusion.cfg import drop_labels
 from genlab.nn.autoencoder import Autoencoder
 
 
@@ -93,8 +94,7 @@ def latent_loss_fn(wrapper: LatentWrapper, schedule, loss_fn, p_uncond: float, n
 
     def wrapped(model: nn.Module, images: Tensor, labels: Tensor, generator: torch.Generator) -> Tensor:
         latents = wrapper.encode(images, sample=True, generator=generator)
-        mask = torch.rand(labels.shape, device=labels.device, generator=generator) < p_uncond
-        dropped = torch.where(mask, torch.full_like(labels, null_index), labels)
+        dropped = drop_labels(labels, p_uncond, null_index, generator)
         return loss_fn(model, latents, dropped, schedule, generator)
 
     return wrapped

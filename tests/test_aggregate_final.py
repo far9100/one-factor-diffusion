@@ -79,6 +79,20 @@ def test_configuration_points_gives_one_point_per_configuration() -> None:
     assert aggregate.configuration_points(_step_family(), 8.0) == {}
 
 
+def test_main_table_csv_header_uses_section_4_8_identifiers(tmp_path, monkeypatch) -> None:
+    """CSV 的欄名是識別字，不是顯示標題（§2.2 第 2 條、§4.8）。
+
+    `.md` 可以寫「訓練秒數」，`.csv` 是給程式讀的：一個中文欄名或一個大寫的 `FD_mean`
+    等於要下游自己再對一次名字。`all_cells.csv` 用的是 `fd`，主表不能是第二種拼法。
+    """
+    monkeypatch.setattr(aggregate, "TABLES_DIR", tmp_path)
+    path = aggregate.write_main_table_csv([], 2.0)
+    header = path.read_text(encoding="utf-8").splitlines()[0].split(",")
+    assert header[:6] == ["label", "model", "sampler", "steps", "w", "n_seeds"]
+    assert all(name.isascii() and name == name.lower() for name in header), header
+    assert {"fd_mean", "fd_std", "params", "gflops_per_image", "train_seconds"} <= set(header)
+
+
 def test_slow_epoch_warning_fires_only_above_the_ratio(tmp_path, monkeypatch) -> None:
     train_dir = tmp_path / "train"
     train_dir.mkdir()
@@ -86,7 +100,7 @@ def test_slow_epoch_warning_fires_only_above_the_ratio(tmp_path, monkeypatch) ->
     write_json(train_dir / "flat_s0.json", {"model": "flat", "epoch_seconds": [10.0] * 9 + [12.0]})
     write_json(train_dir / "slow_s0.json", {"model": "slow", "epoch_seconds": [10.0] * 9 + [20.0]})
     write_json(train_dir / "short_s0.json", {"model": "short", "epoch_seconds": [10.0]})
-    monkeypatch.setattr(aggregate, "TRAIN_DIR", train_dir)
+    monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", train_dir)
     warnings = aggregate.slow_epoch_warnings()
     assert len(warnings) == 1
     assert "slow_s0.json" in warnings[0] and "2.00" in warnings[0]

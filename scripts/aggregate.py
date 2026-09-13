@@ -34,14 +34,19 @@ import torch
 
 from genlab.config import get_profile
 from genlab.matrix import MODELS, build_matrix
-from genlab.utils import git_commit, read_json, setup_runtime, utc_timestamp
+from genlab.utils import (
+    CELLS_DIR,
+    FIGURES_DIR,
+    REFERENCE_DIR,
+    RESULTS_DIR,
+    TABLES_DIR,
+    TRAIN_RESULTS_DIR,
+    git_commit,
+    read_json,
+    setup_runtime,
+    utc_timestamp,
+)
 
-RESULTS_DIR = Path("results")
-CELLS_DIR = RESULTS_DIR / "cells"
-TRAIN_DIR = RESULTS_DIR / "train"
-REFERENCE_DIR = RESULTS_DIR / "reference"
-TABLES_DIR = RESULTS_DIR / "tables"
-FIGURES_DIR = Path("figures")
 INDEX_PATH = FIGURES_DIR / "index.html"
 
 
@@ -258,6 +263,20 @@ MAIN_SINGLE = [
     ("訓練秒數", "efficiency.train_seconds", "{:.0f}"),
     ("生成秒數", "efficiency.gen_seconds", "{:.0f}"),
 ]
+# `.md` 用顯示標題，`.csv` 的欄名是 §4.8 的識別字（§2.2 第 2 條：JSON 鍵與欄位名一律英文）。
+CSV_KEYS = {
+    "TSTR": "tstr",
+    "TRTS": "trts",
+    "FD": "fd",
+    "density": "density",
+    "coverage": "coverage",
+    "mem_rate": "mem_rate",
+    "參數": "params",
+    "GFLOPs/張": "gflops_per_image",
+    "NFE": "nfe",
+    "訓練秒數": "train_seconds",
+    "生成秒數": "gen_seconds",
+}
 
 
 def per_image_gflops(cell: dict) -> float | None:
@@ -312,8 +331,8 @@ def write_main_table_csv(rows: list[dict], w_main: float) -> Path:
     TABLES_DIR.mkdir(parents=True, exist_ok=True)
     header = ["label", "model", "sampler", "steps", "w", "n_seeds"]
     for title, _, _ in MAIN_COLUMNS:
-        header += [f"{title}_mean", f"{title}_std"]
-    header += [title for title, _, _ in MAIN_SINGLE]
+        header += [f"{CSV_KEYS[title]}_mean", f"{CSV_KEYS[title]}_std"]
+    header += [CSV_KEYS[title] for title, _, _ in MAIN_SINGLE]
 
     path = TABLES_DIR / "main_table.csv"
     with path.open("w", encoding="utf-8", newline="") as handle:
@@ -789,7 +808,7 @@ def make_f6(cells: list[dict]) -> dict | None:
     曲線與虛線之間的固定垂直距離，一眼可比。
     """
     runs: dict[str, list[dict]] = {}
-    for path in sorted(TRAIN_DIR.glob("*.json")) if TRAIN_DIR.exists() else []:
+    for path in sorted(TRAIN_RESULTS_DIR.glob("*.json")) if TRAIN_RESULTS_DIR.exists() else []:
         data = read_json(path)
         model = data.get("model")
         if model and data.get("loss_curve"):
@@ -1068,13 +1087,13 @@ def f_series_section(log: dict) -> list[str]:
     return out
 
 def cell_section() -> list[str]:
-    """格位瀏覽器。Phase 2 之前 `results/cells/` 是空的。"""
+    """格位瀏覽器：`results/cells/` 裡每一格一列。"""
     cells = sorted(CELLS_DIR.glob("*.json")) if CELLS_DIR.exists() else []
     out = ["<h2>格位</h2>"]
     if not cells:
         out.append(
-            '<p class="empty">尚無格位結果。評估流程屬 Phase 2，'
-            "屆時這裡會列出 §6 的 108 格，含有效性與各自的 V2 縮圖連結。</p>"
+            '<p class="empty">尚無格位結果。跑過 <code>scripts/run_matrix.py --run</code> 之後，'
+            "這裡會列出 §6 的 108 格，含有效性與各自的 V2 縮圖連結。</p>"
         )
         return out
     valid = sum(1 for path in cells if read_json(path).get("valid", True))
@@ -1084,7 +1103,7 @@ def cell_section() -> list[str]:
 
 def training_section() -> list[str]:
     """訓練摘要：`results/train/` 裡的每一份 JSON 一列。"""
-    runs = sorted(TRAIN_DIR.glob("*.json")) if TRAIN_DIR.exists() else []
+    runs = sorted(TRAIN_RESULTS_DIR.glob("*.json")) if TRAIN_RESULTS_DIR.exists() else []
     out = ["<h2>訓練</h2>"]
     if not runs:
         out.append('<p class="empty">尚無訓練摘要。</p>')
@@ -1189,7 +1208,7 @@ def progress_paragraph() -> str:
     """
     networks = []
     autoencoder = False
-    for path in sorted(TRAIN_DIR.glob("*.json")) if TRAIN_DIR.exists() else []:
+    for path in sorted(TRAIN_RESULTS_DIR.glob("*.json")) if TRAIN_RESULTS_DIR.exists() else []:
         data = read_json(path)
         if data.get("model"):
             networks.append(f"{data['model']}_s{data.get('train_seed')}")
@@ -1296,7 +1315,7 @@ def slow_epoch_warnings() -> list[str]:
     訓練秒數欄）而且不會自己現形——曲線與損失都看不出來，只有逐 epoch 的秒數看得出來。
     """
     warnings: list[str] = []
-    for path in sorted(TRAIN_DIR.glob("*.json")) if TRAIN_DIR.exists() else []:
+    for path in sorted(TRAIN_RESULTS_DIR.glob("*.json")) if TRAIN_RESULTS_DIR.exists() else []:
         epochs = read_json(path).get("epoch_seconds") or []
         if len(epochs) < 2:
             continue

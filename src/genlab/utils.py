@@ -21,6 +21,19 @@ from typing import Any, Iterator
 
 
 # --------------------------------------------------------------------------------------
+# 目錄（plan.md §3.2）。一個目錄一個名字、一個定義，腳本一律從這裡匯入（§2.2 第 4 條）；
+# checkpoints/、samples/、generated/ 是忽略的工件，各自定義在產生它們的模組裡。
+# --------------------------------------------------------------------------------------
+
+RESULTS_DIR = Path("results")
+CELLS_DIR = RESULTS_DIR / "cells"
+TRAIN_RESULTS_DIR = RESULTS_DIR / "train"
+REFERENCE_DIR = RESULTS_DIR / "reference"
+TABLES_DIR = RESULTS_DIR / "tables"
+FIGURES_DIR = Path("figures")
+
+
+# --------------------------------------------------------------------------------------
 # 執行環境
 # --------------------------------------------------------------------------------------
 
@@ -252,7 +265,8 @@ class ClipStats:
     坐在 −1.0 這個邊界上，模型輸出在它附近抖動，越界像素有 97–99% 是背景而不是筆畫，
     而越界量的中位數只有 2e-3，是一個量化階（2/255 ≈ 7.8e-3）的四分之一：那些像素
     不論截不截斷都量化到同一個值，clamp 其實什麼也沒丟。改成只數「越界超過一個階」
-    之後，同樣四個設定給出 0.012 到 0.140，差 11 倍，而且意思變成可以直接讀的
+    之後，設計當時量的那四個設定給出 0.012 到 0.140，差 11 倍（那是選門檻時的量測，
+    不是矩陣的範圍），而且意思變成可以直接讀的
     「截斷真的改變了儲存值的像素比例」。
 
     這是同一個陷阱的第二次修正：Phase 1 任務 7 原本數「uint8 為 0 或 255 的像素」，
@@ -357,9 +371,15 @@ def timed(label: str = "") -> Iterator[dict[str, float]]:
 
 
 __all__ = [
+    "CELLS_DIR",
     "ClipStats",
+    "FIGURES_DIR",
     "METADATA_KEYS",
+    "REFERENCE_DIR",
+    "RESULTS_DIR",
     "SEED_KEYS",
+    "TABLES_DIR",
+    "TRAIN_RESULTS_DIR",
     "clip_stats",
     "derive_seed",
     "force_utf8_console",

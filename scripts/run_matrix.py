@@ -36,9 +36,8 @@ from genlab.diffusion.schedule import NoiseSchedule
 from genlab.generate import balanced_labels, generated_is_stale, generated_paths, generated_root
 from genlab.matrix import Cell, build_matrix
 from genlab.training import CHECKPOINT_DIR
-from genlab.utils import read_json, setup_runtime
+from genlab.utils import CELLS_DIR, read_json, setup_runtime
 
-CELLS_DIR = Path("results/cells")
 EVALUATE = Path(__file__).resolve().parent / "evaluate.py"
 
 

@@ -28,6 +28,7 @@ SCRIPTS = [
     "figures",
     "model_report",
     "reference",
+    "run_matrix",
     "sample",
     "train",
     "train_ae",

@@ -115,7 +115,7 @@ def main() -> int:
         b = torch.randn(512, 512, device=device)
         c = a @ b
         torch.cuda.synchronize()
-        print(f"matmul      : ok，輸出 {tuple(c.shape)}，總和有限={bool(torch.isfinite(c.sum()))}")
+        print(f"matmul      : 正常，輸出 {tuple(c.shape)}，總和有限={bool(torch.isfinite(c.sum()))}")
     except Exception as exc:  # noqa: BLE001 - 這裡就是要把任何失敗都回報成環境問題
         failures.append(f"GPU 矩陣乘法失敗：{type(exc).__name__}: {exc}")
 
@@ -125,7 +125,7 @@ def main() -> int:
         conv = torch.nn.Conv2d(1, 64, kernel_size=3, padding=1).to(device)
         y = conv(x)
         torch.cuda.synchronize()
-        print(f"conv2d      : ok，輸出 {tuple(y.shape)}，總和有限={bool(torch.isfinite(y.sum()))}")
+        print(f"conv2d      : 正常，輸出 {tuple(y.shape)}，總和有限={bool(torch.isfinite(y.sum()))}")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"GPU 卷積失敗：{type(exc).__name__}: {exc}")
 
@@ -138,9 +138,9 @@ def _report(failures: list[str]) -> None:
     print("=== 結果 ===")
     if failures:
         for item in failures:
-            print(f"FAIL: {item}")
+            print(f"失敗：{item}")
     else:
-        print("PASS: 環境符合 plan.md §3.1")
+        print("通過：環境符合 plan.md §3.1")
 
 
 if __name__ == "__main__":

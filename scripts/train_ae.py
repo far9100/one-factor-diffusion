@@ -29,8 +29,10 @@ from genlab.eval.classifier_metrics import load_judge, tstr
 from genlab.matrix import ae_scale_seed, real_ceiling_subset_seed, real_ceiling_tstr_seed
 from genlab.nn.autoencoder import Autoencoder, ae_loss
 from genlab.nn.classifier import accuracy, predict
-from genlab.training import CHECKPOINT_DIR, TRAIN_RESULTS_DIR
+from genlab.training import CHECKPOINT_DIR
 from genlab.utils import (
+    REFERENCE_DIR,
+    TRAIN_RESULTS_DIR,
     derive_seed,
     metadata_block,
     read_json,
@@ -40,7 +42,6 @@ from genlab.utils import (
     write_json,
 )
 
-REFERENCE_DIR = Path("results/reference")
 
 
 @torch.no_grad()

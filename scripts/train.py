@@ -22,6 +22,7 @@ import torch
 
 from genlab.config import get_profile, replace
 from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
+from genlab.diffusion.cfg import drop_labels
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ddpm_loss
 from genlab.diffusion.flow import euler_sample, flow_loss
@@ -30,8 +31,9 @@ from genlab.diffusion.schedule import NoiseSchedule
 from genlab.matrix import MODELS
 from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
-from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR, TRAIN_RESULTS_DIR, train
+from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR, train
 from genlab.utils import (
+    TRAIN_RESULTS_DIR,
     derive_seed,
     metadata_block,
     save_image_grid,
@@ -117,8 +119,7 @@ def main() -> int:
 
     def pixel_loss_fn(net, images, labels, generator):  # noqa: ANN001
         # 標籤丟棄用的是同一個 generator，所以它也由訓練種子決定（§2.3 第 3 條）。
-        mask = torch.rand(labels.shape, device=labels.device, generator=generator) < p_uncond
-        dropped = torch.where(mask, torch.full_like(labels, null_index), labels)
+        dropped = drop_labels(labels, p_uncond, null_index, generator)
         # 軸向 B 換掉的就是這一個分支：路徑與被回歸的量不同，其餘（丟棄的機率、
         # generator 的用法、抽樣的順序）完全相同。§1.2 的「單一變因」在程式上長這樣。
         if is_flow:

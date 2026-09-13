@@ -46,10 +46,16 @@ from genlab.matrix import Cell, parse_cell_id
 from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
 from genlab.training import CHECKPOINT_DIR, load_ema_model
-from genlab.utils import metadata_block, read_json, setup_runtime, utc_timestamp, write_json
+from genlab.utils import (
+    CELLS_DIR,
+    TRAIN_RESULTS_DIR,
+    metadata_block,
+    read_json,
+    setup_runtime,
+    utc_timestamp,
+    write_json,
+)
 
-CELLS_DIR = Path("results/cells")
-TRAIN_RESULTS_DIR = Path("results/train")
 
 
 def build_sampler(cell: Cell, model, schedule: NoiseSchedule):

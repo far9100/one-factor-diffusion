@@ -196,7 +196,7 @@ def _write_index(tmp_path, monkeypatch, log: dict) -> Path:
     monkeypatch.setattr(aggregate, "FIGURES_DIR", figures_dir)
     monkeypatch.setattr(aggregate, "INDEX_PATH", figures_dir / "index.html")
     monkeypatch.setattr(aggregate, "CELLS_DIR", tmp_path / "results" / "cells")
-    monkeypatch.setattr(aggregate, "TRAIN_DIR", tmp_path / "results" / "train")
+    monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", tmp_path / "results" / "train")
     monkeypatch.setattr(aggregate, "REFERENCE_DIR", tmp_path / "results" / "reference")
 
     import json
@@ -258,7 +258,7 @@ def test_index_is_valid_when_a_logged_figure_file_is_missing(tmp_path, monkeypat
     figures_dir.mkdir()
     monkeypatch.setattr(aggregate, "FIGURES_DIR", figures_dir)
     monkeypatch.setattr(aggregate, "CELLS_DIR", tmp_path / "cells")
-    monkeypatch.setattr(aggregate, "TRAIN_DIR", tmp_path / "train")
+    monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", tmp_path / "train")
     monkeypatch.setattr(aggregate, "REFERENCE_DIR", tmp_path / "reference")
 
     import json
@@ -284,7 +284,7 @@ def test_index_lists_every_file_of_a_multi_file_figure(tmp_path, monkeypatch) ->
     (figures_dir / "cells").mkdir(parents=True)
     monkeypatch.setattr(aggregate, "FIGURES_DIR", figures_dir)
     monkeypatch.setattr(aggregate, "CELLS_DIR", tmp_path / "cells")
-    monkeypatch.setattr(aggregate, "TRAIN_DIR", tmp_path / "train")
+    monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", tmp_path / "train")
     monkeypatch.setattr(aggregate, "REFERENCE_DIR", tmp_path / "reference")
     monkeypatch.setattr(aggregate, "AXIS_GROUPS", [("shared", "基準")])
 
@@ -345,7 +345,7 @@ def _fake_results(tmp_path, monkeypatch, *, trained: list[dict], cells: list[dic
         (train_dir / f"{name}.json").write_text(json.dumps(data), encoding="utf-8")
     for data in cells:
         (cells_dir / f"{data['cell_id']}.json").write_text(json.dumps(data), encoding="utf-8")
-    monkeypatch.setattr(aggregate, "TRAIN_DIR", train_dir)
+    monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", train_dir)
     monkeypatch.setattr(aggregate, "CELLS_DIR", cells_dir)
 
 

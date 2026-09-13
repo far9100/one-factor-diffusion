@@ -15,6 +15,8 @@ import pytest
 import torch
 
 from genlab.config import UNetConfig
+from genlab.diffusion.cfg import drop_labels
+from genlab.eval.efficiency import parameter_count
 from genlab.nn.blocks import AttentionBlock, ResidualBlock, Upsample, naive_attention_reference
 from genlab.nn.embeddings import ClassEmbedding, ConditioningEmbedding, sinusoidal_embedding
 from genlab.nn.unet import UNet
@@ -59,14 +61,12 @@ def test_class_embedding_has_a_null_token() -> None:
     emb = ClassEmbedding(num_classes=10, dim=8)
     assert emb.embedding.num_embeddings == 11
     assert emb.null_index == 10
-    assert emb.null_labels(4, "cpu").tolist() == [10] * 4
 
 
 def test_label_dropping_is_per_sample_and_hits_the_target_rate() -> None:
-    emb = ClassEmbedding(num_classes=10, dim=8)
     labels = torch.randint(0, 10, (20_000,))
     generator = torch.Generator().manual_seed(0)
-    dropped = emb.drop_to_null(labels, p_uncond=0.1, generator=generator)
+    dropped = drop_labels(labels, 0.1, 10, generator)
     rate = float((dropped == 10).float().mean())
     assert rate == pytest.approx(0.1, abs=0.01)
     # 未被換掉的樣本必須原封不動
@@ -75,9 +75,8 @@ def test_label_dropping_is_per_sample_and_hits_the_target_rate() -> None:
 
 
 def test_label_dropping_is_a_noop_at_zero_probability() -> None:
-    emb = ClassEmbedding(num_classes=10, dim=8)
     labels = torch.randint(0, 10, (32,))
-    assert torch.equal(emb.drop_to_null(labels, p_uncond=0.0), labels)
+    assert torch.equal(drop_labels(labels, 0.0, 10), labels)
 
 
 def test_conditioning_is_the_sum_of_time_and_class() -> None:
@@ -197,7 +196,7 @@ def test_unet_responds_to_timestep_and_label() -> None:
 
 
 def test_unet_parameter_count_is_in_the_expected_range() -> None:
-    """完整設定的參數量：§4.4 估計「約 12 M」，Phase 5 會拿實測值當 DiT 的配對目標。"""
+    """完整設定的參數量：§4.4 估計「約 12 M」，Phase 5 拿實測值當 DiT 的配對目標。"""
     net = UNet(UNetConfig())
-    params = net.num_parameters()
+    params = parameter_count(net)
     assert 8_000_000 < params < 16_000_000, f"參數量 {params} 落在預期範圍外"

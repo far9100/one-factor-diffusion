@@ -57,4 +57,19 @@ def guided_prediction(model: ConditionalModel, x: Tensor, t: Tensor, y: Tensor, 
     return out_u + w * (out_c - out_u)
 
 
-__all__ = ["ConditionalModel", "guided_prediction"]
+def drop_labels(
+    labels: Tensor, p_uncond: float, null_index: int, generator: torch.Generator | None = None
+) -> Tensor:
+    """訓練端的 CFG：以機率 p_uncond 逐樣本獨立把標籤換成 null token（§4.2）。
+
+    逐樣本獨立（而非整批一起換）很重要：整批換的話，同一個 batch 內的梯度全部來自
+    條件或全部來自無條件，兩種模式的更新就被人為地分開了。四個模型的訓練都走這裡，
+    像素與潛空間的損失函式只是各自呼叫它；用的是訓練迴圈的 generator，所以丟棄也由
+    訓練種子決定（§2.3 第 3 條）。p_uncond = 0 時仍抽一次亂數：這正是訓練那 12 個
+    網路時的程式所做的，generator 的消耗因此逐位元相同，網路才能從種子重現。
+    """
+    mask = torch.rand(labels.shape, device=labels.device, generator=generator) < p_uncond
+    return torch.where(mask, torch.full_like(labels, null_index), labels)
+
+
+__all__ = ["ConditionalModel", "drop_labels", "guided_prediction"]

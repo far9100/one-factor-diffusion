@@ -8,7 +8,6 @@ TSTR 對真實資料的複本應該接近真實天花板、對打亂標籤的資
 
 from __future__ import annotations
 
-import pytest
 import torch
 
 from genlab.config import ClassifierConfig
