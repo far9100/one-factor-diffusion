@@ -34,7 +34,7 @@ import matplotlib.pyplot as plt
 import torch
 
 from genlab.config import get_profile
-from genlab.matrix import MODELS, build_matrix
+from genlab.matrix import DIFFUSION_MODELS, build_matrix
 from genlab.utils import (
     CELLS_DIR,
     FIGURES_DIR,
@@ -921,8 +921,10 @@ def make_f6(cells: list[dict]) -> dict | None:
     floors = read_json(REFERENCE_DIR / "loss_floors.json") if (REFERENCE_DIR / "loss_floors.json").exists() else {}
     ratios: dict[str, float] = {}
 
-    figure, axes = plt.subplots(1, len(MODELS), figsize=(16, 3.6))
-    for axis, model in zip(axes, MODELS):
+    # F6 只畫四個擴散網路：地板（§4.8 的 loss_floors）只對 ε 與速度目標有定義，
+    # Phase 8 的 VAE 與 GAN 沒有內容盲地板，它們的損失曲線不在這張圖裡（§4.10）。
+    figure, axes = plt.subplots(1, len(DIFFUSION_MODELS), figsize=(16, 3.6))
+    for axis, model in zip(axes, DIFFUSION_MODELS):
         axis.set_title(model, fontsize=9)
         axis.set_xlabel("optimiser step", fontsize=8)
         axis.tick_params(labelsize=8)
@@ -1195,7 +1197,7 @@ def cell_section() -> list[str]:
     if not cells:
         out.append(
             '<p class="empty">尚無格位結果。跑過 <code>scripts/run_matrix.py --run</code> 之後，'
-            "這裡會列出 §6 的 108 格，含有效性與各自的 V2 縮圖連結。</p>"
+            f"這裡會列出 §6 的 {len(build_matrix())} 格，含有效性與各自的 V2 縮圖連結。</p>"
         )
         return out
     valid = sum(1 for path in cells if read_json(path).get("valid", True))

@@ -22,7 +22,7 @@ import torch
 
 from genlab.config import UNetConfig, get_profile, replace
 from genlab.eval.efficiency import forward_gflops
-from genlab.matrix import MODELS
+from genlab.matrix import DIFFUSION_MODELS
 from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
 from genlab.utils import REFERENCE_DIR, metadata_block, read_json, setup_runtime, utc_timestamp, write_json
@@ -43,7 +43,7 @@ def build_model(model_name: str, profile) -> tuple[torch.nn.Module, tuple[int, i
         return UNet(cfg), (z, 7, 7)
     if model_name == "ddpm_dit_pixel":
         return DiT(profile.dit), PIXEL_SHAPE
-    raise ValueError(f"未知模型 {model_name!r}；§4.8 定義的是 {MODELS}")
+    raise ValueError(f"未知模型 {model_name!r}；這支目前只認得 {DIFFUSION_MODELS}")
 
 
 # §5 Phase 5 任務 2 的配對規則：d、heads、p 固定，只動 N。
@@ -95,7 +95,7 @@ def match_dit(profile, target: int) -> dict:
 def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="量測模型參數量與前向 FLOPs（plan.md §5 Phase 1／Phase 5）")
-    parser.add_argument("--model", required=True, choices=list(MODELS))
+    parser.add_argument("--model", required=True, choices=list(DIFFUSION_MODELS))
     parser.add_argument("--match-unet", action="store_true", help="Phase 5：搜尋與 U-Net 參數量相配的 DiT 設定")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()

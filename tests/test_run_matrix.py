@@ -182,7 +182,7 @@ def test_run_skips_cells_whose_checkpoint_is_missing(isolated, monkeypatch) -> N
 
 def test_filter_is_a_glob_over_cell_ids() -> None:
     cells = build_matrix()
-    assert len(run_matrix.select(cells, None)) == 108
+    assert len(run_matrix.select(cells, None)) == 147
     dit = run_matrix.select(cells, "ddpm_dit_*")
     assert len(dit) == 18 and all(c.model == "ddpm_dit_pixel" for c in dit)
     w_main = run_matrix.select(cells, "*-w2.0-s0")
@@ -202,5 +202,13 @@ def test_families_group_by_model_and_sampler() -> None:
         ("fm_unet_pixel", "euler"),
         ("ddpm_unet_latent", "ancestral"),
         ("ddpm_dit_pixel", "ancestral"),
+        # Phase 8
+        ("cvae_cb_pixel", "prior"),
+        ("cvae_cb_pixel", "gmm"),
+        ("cgan_sn_pixel", "direct"),
+        ("cgan_mlp2014_pixel", "direct"),
+        ("ae_prior_latent", "prior"),
+        ("ae_prior_latent", "gauss"),
+        ("ae_prior_latent", "gmm"),
     }
-    assert sum(len(v) for v in grouped.values()) == 108
+    assert sum(len(v) for v in grouped.values()) == 147

@@ -368,7 +368,7 @@ def test_progress_paragraph_is_derived_from_results(tmp_path, monkeypatch) -> No
 
     assert "ddpm_unet_pixel_s0" in text
     assert "ae_s0" in text
-    assert "1/108" in text
+    assert "1/147" in text
     # 沒有格位的軸向要列進「尚未開始」，有格位的不能列。
     assert "軸向 B" in text and "軸向 C" in text and "軸向 D" in text
     assert "基準 DDPM" not in text

@@ -1,14 +1,20 @@
-# 實驗矩陣：§6 的 108 個格位、cell id 的文法，以及全部推導種子。
+# 實驗矩陣：§6 的 147 個格位（Phase 8 之前的 108 格在前）、cell id 的文法、消融格位，以及全部推導種子。
 """每個 cell 的身分與它用到的種子。
 
 cell id 是整個專案的主鍵：檔名（`generated/{cell_id}.pt`、`results/cells/{cell_id}.json`）、
 `tstr_seed` 的來源、以及聚合表的每一列都靠它。所以它必須能無歧義地反解回欄位，
 而且不能有兩個不同的設定映到同一個 id——否則在「永不覆寫」的規則下，
 第二次執行會被靜默跳過並沿用第一次的數字。
+
+Phase 8 把文法從 `{model}-{sampler}{steps}-w{w}-s{seed}` 推廣成
+`{model}-{sampler}{steps}-{knob}{value}-s{seed}`（§4.8）：擴散模型的旋鈕是 guidance 權重 w，
+VAE 與 C-link 的是先驗溫度 tau，GAN 的是截斷閾值 psi。旋鈕由取樣器決定，不是自由欄位；
+108 個既有的 id 一字不變。
 """
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 
@@ -16,9 +22,31 @@ from genlab.config import EvalConfig, default_profile
 from genlab.utils import derive_seed
 
 
-MODELS = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent", "ddpm_dit_pixel")
-SAMPLERS = ("ancestral", "ddim", "euler")
+# 四個擴散模型（Phase 1 到 6）與 Phase 8 的四個家族。`ae_prior_latent` 沒有自己的網路：
+# 它是軸向 C 的自編碼器 `ae_s0.pt` 配上三種先驗（§1.2 的 C-link）。它不叫 `ae_s0`，
+# 因為 checkpoint 的命名會在模型名後面再接 `_s{seed}`，模型名本身不能帶那個後綴。
+DIFFUSION_MODELS = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent", "ddpm_dit_pixel")
+PHASE8_MODELS = ("cvae_cb_pixel", "cgan_sn_pixel", "cgan_mlp2014_pixel", "ae_prior_latent")
+MODELS = DIFFUSION_MODELS + PHASE8_MODELS
+
+DIFFUSION_SAMPLERS = ("ancestral", "ddim", "euler")
+# 一次前向的取樣器（§4.6）：NFE 恆為 1，cell id 裡的 steps 固定寫 1。
+ONE_SHOT_SAMPLERS = ("prior", "gauss", "gmm", "direct")
+SAMPLERS = DIFFUSION_SAMPLERS + ONE_SHOT_SAMPLERS
 TRAIN_SEEDS = (0, 1, 2)
+
+# 旋鈕由取樣器決定（§4.2、§4.8）。`gauss` 與 `gmm` 沒有旋鈕，id 裡帶 `tau1.0` 只是為了
+# 讓文法只有一種形狀。
+KNOBS = ("w", "tau", "psi")
+KNOB_BY_SAMPLER = {
+    "ancestral": "w",
+    "ddim": "w",
+    "euler": "w",
+    "prior": "tau",
+    "gauss": "tau",
+    "gmm": "tau",
+    "direct": "psi",
+}
 
 # axis 無法從模型名或取樣器名單獨推出來：ddpm_unet_pixel 配 ancestral 是基準，
 # 配 ddim 就是軸向 A。§4.8 把這張對照表定為規範，這裡是它的唯一實作。
@@ -28,59 +56,228 @@ AXIS_BY_MODEL_SAMPLER = {
     ("fm_unet_pixel", "euler"): "B",
     ("ddpm_unet_latent", "ancestral"): "C",
     ("ddpm_dit_pixel", "ancestral"): "D",
+    ("cvae_cb_pixel", "prior"): "E",
+    ("cvae_cb_pixel", "gmm"): "E",
+    ("cvae_cb_pixel", "gauss"): "E",
+    ("cgan_sn_pixel", "direct"): "F",
+    ("cgan_mlp2014_pixel", "direct"): "F0",
+    ("ae_prior_latent", "prior"): "C-link",
+    ("ae_prior_latent", "gauss"): "C-link",
+    ("ae_prior_latent", "gmm"): "C-link",
 }
 
-# 取樣器名是純字母、步數是純數字，兩者相連仍可切開；模型名只含底線不含連字號，
-# 所以用連字號切欄位不會誤傷模型名。
-_CELL_RE = re.compile(r"^(?P<model>[a-z_]+)-(?P<sampler>[a-z]+)(?P<steps>\d+)-w(?P<w>[\d.]+)-s(?P<seed>\d+)$")
+
+# --------------------------------------------------------------------------------------
+# 消融變體（§6）：一個名字 = 一個基底模型 + 恰好一個被改掉的設定
+# --------------------------------------------------------------------------------------
 
 
-def format_w(w: float) -> str:
-    """把 guidance 權重格式化成 cell id 用的一位小數。
+@dataclass(frozen=True)
+class Variant:
+    """消融變體：`base` 的哪一個設定區塊（`profile_field`）覆寫哪些欄位。
 
-    這個格式是有損的：2.25 會變成 "2.2"（Python 用 banker's rounding）。
-    在「永不覆寫」的規則下，那會讓 w = 2.25 的執行被當成 w = 2.2 而靜默跳過，
-    然後繼承另一格的數字。所以這裡拒絕任何一位小數表示不了的權重。
+    變體有自己的 checkpoint 與訓練摘要（檔名就是變體名），評估時 `registry.config_for`
+    把 `overrides` 套在 `profile` 的對應區塊上，所以一份 cell JSON 的 `metadata.config`
+    就完整描述了它跑的是什麼。`trained = False` 的變體沿用基底的 checkpoint，
+    只在取樣端改設定（`cvae_cb_pixel_gmm30` 只換 GMM 的分量數）。
     """
-    text = f"{w:.1f}"
-    if float(text) != float(w):
-        raise ValueError(
-            f"guidance 權重 {w!r} 無法用一位小數無損表示（會變成 {text}），"
-            "而 cell id 用的就是一位小數；請改用一位小數的權重，或先修改 §4.8 的文法"
-        )
-    return text
+
+    base: str
+    profile_field: str
+    overrides: tuple[tuple[str, object], ...]
+    trained: bool = True
 
 
-def make_cell_id(model: str, sampler: str, steps: int, w: float, train_seed: int) -> str:
-    if model not in MODELS:
-        raise ValueError(f"未知模型 {model!r}；§4.8 定義的是 {MODELS}")
+def _v(base: str, field_name: str, *pairs: tuple[str, object], trained: bool = True) -> Variant:
+    return Variant(base, field_name, tuple(pairs), trained)
+
+
+VARIANTS: dict[str, Variant] = {
+    # E-dz：潛碼維度（Kingma & Welling 2014 Fig. 2）
+    "cvae_cb_pixel_dz2": _v("cvae_cb_pixel", "vae", ("d_z", 2)),
+    "cvae_cb_pixel_dz10": _v("cvae_cb_pixel", "vae", ("d_z", 10)),
+    "cvae_cb_pixel_dz50": _v("cvae_cb_pixel", "vae", ("d_z", 50)),
+    "cvae_cb_pixel_dz200": _v("cvae_cb_pixel", "vae", ("d_z", 200)),
+    # E-beta：KL 權重（Higgins et al. 2017）
+    "cvae_cb_pixel_beta025": _v("cvae_cb_pixel", "vae", ("beta", 0.25)),
+    "cvae_cb_pixel_beta05": _v("cvae_cb_pixel", "vae", ("beta", 0.5)),
+    "cvae_cb_pixel_beta2": _v("cvae_cb_pixel", "vae", ("beta", 2.0)),
+    "cvae_cb_pixel_beta4": _v("cvae_cb_pixel", "vae", ("beta", 4.0)),
+    # E-lik：似然（Loaiza-Ganem & Cunningham 2019；Rybkin et al. 2021）
+    "cvae_cb_pixel_bern": _v("cvae_cb_pixel", "vae", ("likelihood", "bernoulli")),
+    "cvae_cb_pixel_sigma": _v("cvae_cb_pixel", "vae", ("likelihood", "gaussian")),
+    # E-gate：事後密度的分量數（Ghosh et al. 2020）；K = 1 的全共變異高斯就是 `gauss` 取樣器
+    "cvae_cb_pixel_gmm30": _v("cvae_cb_pixel", "gmm", ("components", 30), trained=False),
+    # F-ema：沒有 G-EMA 就沒有「平均後的權重配 live 統計量」的錯配，standing statistics 一併關掉
+    "cgan_sn_pixel_noema": _v("cgan_sn_pixel", "gan", ("ema_decay", 0.0), ("standing_stats_batches", 0)),
+    # F-sn：拿掉 spectral norm（保留 hinge）；拿掉 spectral norm 且換非飽和損失
+    "cgan_sn_pixel_nosn": _v("cgan_sn_pixel", "gan", ("spectral_norm", False)),
+    "cgan_sn_pixel_nosnns": _v("cgan_sn_pixel", "gan", ("spectral_norm", False), ("loss", "ns")),
+    # F-ndis：D／G 更新比
+    "cgan_sn_pixel_ndis1": _v("cgan_sn_pixel", "gan", ("n_dis", 1)),
+    "cgan_sn_pixel_ndis5": _v("cgan_sn_pixel", "gan", ("n_dis", 5)),
+    # F-cond：Mirza 式的串接條件
+    "cgan_sn_pixel_concat": _v("cgan_sn_pixel", "gan", ("conditioning", "concat")),
+    # F-orth：G 的正交正則（Brock et al. 2019）
+    "cgan_sn_pixel_orth": _v("cgan_sn_pixel", "gan", ("orthogonal_beta", 1e-4)),
+    # F-r1：原版 GAN 加 R1、換 Adam、用 minimax 損失
+    "cgan_mlp2014_pixel_r1": _v("cgan_mlp2014_pixel", "gan2014", ("r1_gamma", 10.0)),
+    "cgan_mlp2014_pixel_adam": _v(
+        "cgan_mlp2014_pixel", "gan2014",
+        ("optimizer", "adam"), ("lr", 2e-4), ("betas", (0.5, 0.999)), ("lr_decay", 1.0), ("lr_min", 0.0),
+    ),
+    "cgan_mlp2014_pixel_minimax": _v("cgan_mlp2014_pixel", "gan2014", ("loss", "minimax")),
+}
+
+
+def known_models() -> tuple[str, ...]:
+    """§4.8 的模型名加上全部的變體名。"""
+    return MODELS + tuple(VARIANTS)
+
+
+def base_model(model: str) -> str:
+    """變體回到它的基底模型；非變體回傳自己。未知名字丟 ValueError。"""
+    if model in MODELS:
+        return model
+    if model in VARIANTS:
+        return VARIANTS[model].base
+    raise ValueError(f"未知模型 {model!r}；§4.8 定義的是 {MODELS}，變體是 {tuple(VARIANTS)}")
+
+
+# --------------------------------------------------------------------------------------
+# cell id 文法（§4.8）
+# --------------------------------------------------------------------------------------
+
+# 模型名允許數字（`cgan_mlp2014_pixel`、`cvae_cb_pixel_dz2`）：連字號是唯一的欄位分隔符，
+# 模型名不含連字號、取樣器名只有字母，所以仍可無歧義切開。value 是最多兩位的小數或 `inf`。
+_CELL_RE = re.compile(
+    r"^(?P<model>[a-z][a-z0-9_]*)-(?P<sampler>[a-z]+)(?P<steps>\d+)"
+    r"-(?P<knob>w|tau|psi)(?P<value>[\d.]+|inf)-s(?P<seed>\d+)$"
+)
+
+
+def format_knob_value(value: float) -> str:
+    """把旋鈕值格式化成 cell id 用的最短無損小數（一位，不夠才兩位）；正無限大寫成 `inf`。
+
+    定長格式是有損的：2.125 印成兩位會變成 "2.12"（Python 用 banker's rounding）。
+    在「永不覆寫」的規則下，那會讓 w = 2.125 的執行被當成 w = 2.12 而靜默跳過，
+    然後繼承另一格的數字。所以這裡拒絕任何兩位小數表示不了的值。
+
+    允許第二位小數是 Phase 8 才加的：`tau_grid` 的 0.85 一位小數印不出來，而它是
+    §4.9 的 protocol constant。一位小數優先，所以 Phase 6 的 108 個 id 一字不變。
+    """
+    if math.isinf(value) and value > 0:
+        return "inf"
+    for digits in (1, 2):
+        text = f"{value:.{digits}f}"
+        if float(text) == float(value):
+            return text
+    raise ValueError(
+        f"旋鈕值 {value!r} 無法用兩位以內的小數無損表示（會變成 {value:.2f}），"
+        "而 cell id 用的就是那個字串；請改用兩位以內小數的值，或先修改 §4.8 的文法"
+    )
+
+
+# 舊名字保留：w 就是旋鈕的一種。
+format_w = format_knob_value
+
+
+def _validate(model: str, sampler: str, steps: int, knob: str, value: float) -> None:
+    if model not in known_models():
+        raise ValueError(f"未知模型 {model!r}；§4.8 定義的是 {MODELS}，變體是 {tuple(VARIANTS)}")
     if sampler not in SAMPLERS:
         raise ValueError(f"未知取樣器 {sampler!r}；§4.8 定義的是 {SAMPLERS}")
     if steps <= 0:
         raise ValueError(f"步數必須為正，收到 {steps}")
-    return f"{model}-{sampler}{steps}-w{format_w(w)}-s{train_seed}"
+    expected = KNOB_BY_SAMPLER[sampler]
+    if knob != expected:
+        raise ValueError(f"取樣器 {sampler!r} 的旋鈕是 {expected!r}，不是 {knob!r}（§4.8）")
+    if sampler in ONE_SHOT_SAMPLERS and steps != 1:
+        raise ValueError(f"取樣器 {sampler!r} 是一次前向，steps 必須是 1，收到 {steps}")
+    if math.isinf(value) and knob != "psi":
+        raise ValueError(f"只有 psi 可以是無限大，旋鈕 {knob!r} 不行")
+    if math.isnan(value) or value < 0:
+        raise ValueError(f"旋鈕值必須是非負的實數，收到 {value!r}")
+
+
+def make_cell_id(
+    model: str, sampler: str, steps: int, value: float, train_seed: int, *, knob: str | None = None
+) -> str:
+    """組 cell id。第四個位置引數是旋鈕值（擴散模型就是 w）；旋鈕名由取樣器決定。"""
+    knob = KNOB_BY_SAMPLER.get(sampler, "w") if knob is None else knob
+    _validate(model, sampler, steps, knob, float(value))
+    return f"{model}-{sampler}{steps}-{knob}{format_knob_value(float(value))}-s{train_seed}"
 
 
 def axis_of(model: str, sampler: str) -> str:
+    """變體繼承基底模型的 axis。"""
     try:
-        return AXIS_BY_MODEL_SAMPLER[(model, sampler)]
+        return AXIS_BY_MODEL_SAMPLER[(base_model(model), sampler)]
     except KeyError:
         raise ValueError(f"(model, sampler) = ({model!r}, {sampler!r}) 不在 §4.8 的 axis 對照表內") from None
 
 
+def main_knob_value(knob: str, evaluation: EvalConfig | None = None) -> float:
+    """每個旋鈕的主值：w_main、tau_main、psi_main（§4.7 結尾）。"""
+    cfg = evaluation if evaluation is not None else default_profile().evaluation
+    return {"w": cfg.w_main, "tau": cfg.tau_main, "psi": cfg.psi_main}[knob]
+
+
 @dataclass(frozen=True)
 class Cell:
-    """矩陣裡的一格：一個生成集合加上一次完整評估。"""
+    """矩陣裡的一格：一個生成集合加上一次完整評估。
+
+    `w` 保留為第四個位置欄位，既有的呼叫點與測試都不必改；非 w 旋鈕的格位 `w` 是 None，
+    `knob` 與 `knob_value` 說明它是哪個旋鈕的哪個值。w 格位的 `knob_value` 在建構時
+    自動等於 `w`，所以讀旋鈕值一律用 `value`，不必分家族。
+    """
 
     model: str
     sampler: str
     steps: int
-    w: float
+    w: float | None
     train_seed: int
+    knob: str = "w"
+    knob_value: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.knob == "w":
+            if self.w is None:
+                raise ValueError("旋鈕是 w 的格位必須給 w")
+            object.__setattr__(self, "knob_value", float(self.w))
+        else:
+            if self.knob_value is None:
+                raise ValueError(f"旋鈕是 {self.knob!r} 的格位必須給 knob_value")
+            if self.w is not None:
+                raise ValueError("非 w 旋鈕的格位 w 必須是 None：兩個欄位不能同時有值")
+            object.__setattr__(self, "knob_value", float(self.knob_value))
+        _validate(self.model, self.sampler, self.steps, self.knob, self.knob_value)
+
+    @classmethod
+    def of(cls, model: str, sampler: str, steps: int, knob: str, value: float, train_seed: int) -> "Cell":
+        """依旋鈕名建格位；w 走位置欄位，其餘走 `knob_value`。"""
+        if knob == "w":
+            return cls(model, sampler, steps, float(value), train_seed)
+        return cls(model, sampler, steps, None, train_seed, knob=knob, knob_value=float(value))
+
+    @property
+    def value(self) -> float:
+        """旋鈕值，不分家族。"""
+        assert self.knob_value is not None
+        return self.knob_value
+
+    @property
+    def knob_value_json(self) -> float | None:
+        """寫進 JSON 的旋鈕值：JSON 沒有無限大，ψ = ∞ 寫成 null，讀取端由 cell_id 還原（§4.8）。"""
+        return None if math.isinf(self.value) else self.value
+
+    def is_main(self, evaluation: EvalConfig | None = None) -> bool:
+        """是不是這個旋鈕的主值格位（主表、`memorization.nearest`、V1／V11／V12 的選格條件）。"""
+        return self.value == main_knob_value(self.knob, evaluation)
 
     @property
     def cell_id(self) -> str:
-        return make_cell_id(self.model, self.sampler, self.steps, self.w, self.train_seed)
+        return make_cell_id(self.model, self.sampler, self.steps, self.value, self.train_seed, knob=self.knob)
 
     @property
     def axis(self) -> str:
@@ -99,28 +296,45 @@ class Cell:
         """每張影像的網路呼叫次數。
 
         w = 1 就是純條件生成，conditional 與 unconditional 的組合會化簡成
-        conditional 本身，所以那一次雙倍前向可以省掉（§4.2）。
+        conditional 本身，所以那一次雙倍前向可以省掉（§4.2）。一次前向的取樣器
+        沒有 guidance，NFE 恆為 1（§4.6）。
         """
+        if self.sampler in ONE_SHOT_SAMPLERS:
+            return 1
         return self.steps * (2 if self.w != 1.0 else 1)
 
 
 def parse_cell_id(cell_id: str) -> Cell:
     m = _CELL_RE.match(cell_id)
     if m is None:
-        raise ValueError(f"cell id {cell_id!r} 不符合 §4.8 的文法 {{model}}-{{sampler}}{{steps}}-w{{w}}-s{{seed}}")
+        raise ValueError(
+            f"cell id {cell_id!r} 不符合 §4.8 的文法 {{model}}-{{sampler}}{{steps}}-{{knob}}{{value}}-s{{seed}}"
+        )
     model = m.group("model")
     sampler = m.group("sampler")
-    if model not in MODELS:
-        raise ValueError(f"cell id {cell_id!r} 內的模型 {model!r} 不在 {MODELS}")
+    if model not in known_models():
+        raise ValueError(f"cell id {cell_id!r} 內的模型 {model!r} 不在 {MODELS} 也不是變體")
     if sampler not in SAMPLERS:
         raise ValueError(f"cell id {cell_id!r} 內的取樣器 {sampler!r} 不在 {SAMPLERS}")
-    return Cell(
-        model=model,
-        sampler=sampler,
-        steps=int(m.group("steps")),
-        w=float(m.group("w")),
-        train_seed=int(m.group("seed")),
+    return Cell.of(
+        model,
+        sampler,
+        int(m.group("steps")),
+        m.group("knob"),
+        float(m.group("value")),
+        int(m.group("seed")),
     )
+
+
+def cell_knob(cell_json: dict) -> tuple[str, float]:
+    """從一份 cell JSON 讀回 (旋鈕名, 旋鈕值)。
+
+    一律由 `cell_id` 反解，不信任 `knob`／`knob_value` 兩個鍵：Phase 8 之前寫出的 108 份
+    JSON 沒有那兩個鍵（且依 §2.4 第 3 條永不手改），而 ψ = ∞ 的 `knob_value` 是 null。
+    `cell_id` 是主鍵，兩種情況都由它還原。
+    """
+    cell = parse_cell_id(cell_json["cell_id"])
+    return cell.knob, cell.value
 
 
 # --------------------------------------------------------------------------------------
@@ -131,11 +345,12 @@ def parse_cell_id(cell_id: str) -> Cell:
 def gen_seed(model: str, train_seed: int) -> int:
     """生成用的初始雜訊種子。
 
-    刻意「不」依賴 steps 與 w：DDIM（η = 0）與 Euler 都是確定性映射 x_T → x_0，
+    刻意「不」依賴 steps 與旋鈕值：DDIM（η = 0）與 Euler 都是確定性映射 x_T → x_0，
     步數圖想看的正是同一條軌跡隨 N 收斂。如果每個步數點各自抽一批獨立的 x_T，
     點與點之間的差異就混進了與 FD 有限樣本地板同量級的蒙地卡羅噪音，
     而 guidance 圖的誤差棒只含訓練種子的散布，吸收不了這一項。
     改成每個訓練網路一批雜訊，整組曲線就變成配對比較，而且不花任何額外成本。
+    Phase 8 的 τ 與 ψ 曲線同理：同一批 ε 乘不同的 τ、同一批 u 反解到不同的 ψ（§4.6）。
     """
     return derive_seed(f"gen|{model}|s{train_seed}")
 
@@ -143,6 +358,11 @@ def gen_seed(model: str, train_seed: int) -> int:
 def tstr_seed(cell_id: str) -> int:
     """TSTR 分類器的種子。這一個仍逐 cell 變動：每格本來就要從頭訓練一個新分類器。"""
     return derive_seed(f"tstr|{cell_id}")
+
+
+def fit_seed(model: str, train_seed: int) -> int:
+    """`gauss`／`gmm` 取樣器在生成時擬合事後密度所用的種子（§4.6、§4.8）。"""
+    return derive_seed(f"fit|{model}|s{train_seed}")
 
 
 def real_ceiling_subset_seed(index: int) -> int:
@@ -175,10 +395,9 @@ def memorization_split_seed() -> int:
 
 
 def build_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
-    """回傳 §6 的全部 108 格，順序固定。
+    """回傳 §6 的全部格位，順序固定：Phase 8 之前的七族 108 格在前，Phase 8 的五族接在後面。
 
-    七個家族：四個模型各自在自己的原生取樣器上掃 guidance，
-    再加上 DDIM 與 Euler 在 w_main 上的步數掃描。
+    前 108 個位置永遠不變（測試釘住它們的 id），Phase 8 的家族只能往後附加。
     """
     cfg = evaluation if evaluation is not None else default_profile().evaluation
     w_grid = cfg.w_grid
@@ -202,20 +421,83 @@ def build_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
             for w in w_values:
                 for train_seed in TRAIN_SEEDS:
                     cells.append(Cell(model, sampler, steps, w, train_seed))
+
+    # Phase 8（§6）：E 的 τ 掃描、E 的 GMM 先驗、F 的 ψ 掃描、F0、C-link。
+    for tau in cfg.tau_grid:
+        for train_seed in TRAIN_SEEDS:
+            cells.append(Cell.of("cvae_cb_pixel", "prior", 1, "tau", tau, train_seed))
+    for train_seed in TRAIN_SEEDS:
+        cells.append(Cell.of("cvae_cb_pixel", "gmm", 1, "tau", cfg.tau_main, train_seed))
+    for psi in cfg.psi_grid:
+        for train_seed in TRAIN_SEEDS:
+            cells.append(Cell.of("cgan_sn_pixel", "direct", 1, "psi", psi, train_seed))
+    for train_seed in TRAIN_SEEDS:
+        cells.append(Cell.of("cgan_mlp2014_pixel", "direct", 1, "psi", cfg.psi_main, train_seed))
+    for sampler in ("prior", "gauss", "gmm"):
+        cells.append(Cell.of("ae_prior_latent", sampler, 1, "tau", cfg.tau_main, 0))
+    return cells
+
+
+def build_ablation_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
+    """§6 的 43 個消融格位：每個變體在旋鈕主值與一個銳利化點各一格，F0 系只在主值。
+
+    它們寫到 `results/phase8/ablation/`，不進主表、F1 到 F10 與等效 w 表。
+    """
+    cfg = evaluation if evaluation is not None else default_profile().evaluation
+    taus = (cfg.tau_main, cfg.ablation_tau)
+    psis = (cfg.psi_main, cfg.ablation_psi)
+
+    cells: list[Cell] = []
+    e_variants = [name for name, v in VARIANTS.items() if v.base == "cvae_cb_pixel" and v.trained]
+    for name in e_variants:
+        for tau in taus:
+            cells.append(Cell.of(name, "prior", 1, "tau", tau, 0))
+    # E-gate：K = 1 的全共變異高斯（`gauss`）與 K = 30 的 GMM，都在基底的 checkpoint 上
+    cells.append(Cell.of("cvae_cb_pixel", "gauss", 1, "tau", cfg.tau_main, 0))
+    cells.append(Cell.of("cvae_cb_pixel_gmm30", "gmm", 1, "tau", cfg.tau_main, 0))
+    # F-ema 三種子：主張是離散
+    for train_seed in TRAIN_SEEDS:
+        for psi in psis:
+            cells.append(Cell.of("cgan_sn_pixel_noema", "direct", 1, "psi", psi, train_seed))
+    f_variants = [
+        name for name, v in VARIANTS.items()
+        if v.base == "cgan_sn_pixel" and name != "cgan_sn_pixel_noema"
+    ]
+    for name in f_variants:
+        for psi in psis:
+            cells.append(Cell.of(name, "direct", 1, "psi", psi, 0))
+    f0_variants = [name for name, v in VARIANTS.items() if v.base == "cgan_mlp2014_pixel"]
+    for name in f0_variants:
+        cells.append(Cell.of(name, "direct", 1, "psi", cfg.psi_main, 0))
     return cells
 
 
 __all__ = [
     "AXIS_BY_MODEL_SAMPLER",
+    "DIFFUSION_MODELS",
+    "DIFFUSION_SAMPLERS",
+    "KNOBS",
+    "KNOB_BY_SAMPLER",
     "MODELS",
+    "ONE_SHOT_SAMPLERS",
+    "PHASE8_MODELS",
     "SAMPLERS",
     "TRAIN_SEEDS",
+    "VARIANTS",
     "Cell",
+    "Variant",
     "ae_scale_seed",
     "axis_of",
+    "base_model",
+    "build_ablation_matrix",
     "build_matrix",
+    "cell_knob",
+    "fit_seed",
+    "format_knob_value",
     "format_w",
     "gen_seed",
+    "known_models",
+    "main_knob_value",
     "make_cell_id",
     "memorization_split_seed",
     "parse_cell_id",
