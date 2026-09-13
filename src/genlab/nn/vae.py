@@ -1,0 +1,153 @@
+# 設定 E 的類別條件卷積 VAE（plan.md §4.4）：M2 式的標籤條件、輸出 logits 的解碼器。
+"""Kingma & Welling 2014 的 VAE，標籤依 Kingma et al. 2014 的 M2 接進來：
+p(y) = 1/10、p(z) = N(0, I)、解碼器 p(x | y, z)、編碼器 q(z | x, y)。
+
+網路只負責形狀：編碼器把影像與 10 個 one-hot 常數通道一起卷成 (μ, log σ²)，
+解碼器把 [z ⊕ Embedding(y)] 放大回 28×28 的 **logits** ℓ。似然（continuous Bernoulli、
+Bernoulli、高斯）與 ELBO 全在 `baselines/vae.py`，因為它們是「怎麼給這些 logits 打分」，
+不是網路的一部分——三個消融變體共用同一個網路、只換似然，正是這個分工的用意。
+
+解碼器參數 λ = σ(ℓ) 是生成影像本身（§4.4：存的是 λ，不從 CB 抽樣）；`decode` 回 λ，
+`decode_logits` 回 ℓ 給似然用——似然在 logits 上算才不會在 λ 貼近 0／1 時失去精度。
+
+編碼器吃的是與其他網路相同的 [-1, 1] 影像；只有似然把目標映到 [0, 1]（§4.4）。
+"""
+
+from __future__ import annotations
+
+import torch
+import torch.nn.functional as F
+from torch import Tensor, nn
+
+from genlab.config import VAEConfig
+from genlab.nn.blocks import normalization
+
+LIKELIHOODS = ("cb", "bernoulli", "gaussian")
+SPATIAL = 7  # 兩次 stride-2 之後的邊長：28 → 14 → 7
+
+
+def one_hot_channels(labels: Tensor, num_classes: int, height: int, width: int, dtype: torch.dtype) -> Tensor:
+    """(B,) 的標籤展成 (B, num_classes, H, W) 的常數 one-hot 通道（M2 的條件進編碼器的方式）。"""
+    onehot = F.one_hot(labels, num_classes).to(dtype)
+    return onehot[:, :, None, None].expand(-1, -1, height, width)
+
+
+class CVAEEncoder(nn.Module):
+    """影像 ⊕ one-hot 通道 → conv 4×4 s2 → conv 4×4 s2 → conv 3×3 → FC → (μ, log σ²)。
+
+    前兩層 stride 2 把 28 壓到 7，之後的卷積維持 7×7；每層卷積後接 GroupNorm 與 SiLU
+    （沿用 `nn/blocks.py` 的慣例）。通道數由 `encoder_channels` 給，主設定是 (32, 64, 128)。
+    """
+
+    def __init__(self, config: VAEConfig) -> None:
+        super().__init__()
+        if len(config.encoder_channels) < 2:
+            raise ValueError("編碼器至少要兩層 stride-2 卷積才能把 28 壓到 7")
+        self.config = config
+        layers: list[nn.Module] = []
+        in_ch = 1 + config.num_classes
+        for index, out_ch in enumerate(config.encoder_channels):
+            if index < 2:
+                layers.append(nn.Conv2d(in_ch, out_ch, kernel_size=4, stride=2, padding=1))
+            else:
+                layers.append(nn.Conv2d(in_ch, out_ch, kernel_size=3, padding=1))
+            layers += [normalization(out_ch, config.num_groups), nn.SiLU()]
+            in_ch = out_ch
+        self.convs = nn.Sequential(*layers)
+        self.fc = nn.Linear(in_ch * SPATIAL * SPATIAL, config.fc_dim)
+        # 一個線性層同時吐出 μ 與 log σ²（與自編碼器的 `to_moments` 同一個作法）。
+        self.to_moments = nn.Linear(config.fc_dim, 2 * config.d_z)
+
+    def forward(self, x: Tensor, labels: Tensor) -> tuple[Tensor, Tensor]:
+        channels = one_hot_channels(labels, self.config.num_classes, x.shape[-2], x.shape[-1], x.dtype)
+        h = self.convs(torch.cat([x, channels], dim=1)).flatten(1)
+        h = F.silu(self.fc(h))
+        mu, logvar = self.to_moments(h).chunk(2, dim=1)
+        return mu, logvar
+
+
+class CVAEDecoder(nn.Module):
+    """[z ⊕ Embedding(10 → 10)(y)] → FC → FC (C·7·7) → convT 4×4 s2 → convT 4×4 s2 → conv 3×3 → logits。
+
+    瓶頸的通道數沿用編碼器最後一層（主設定 128），所以 FC 的輸出是 128·7·7；
+    兩個轉置卷積各把邊長加倍（7 → 14 → 28），通道由 `decoder_channels` 給（主設定 (64, 32)）。
+    轉置卷積是 §2.1 為 Phase 8 放行的基本層；棋盤格紋路是它的已知缺點，
+    但這是 DCGAN／VAE 時代的典型寫法，複刻的就是它。
+    """
+
+    def __init__(self, config: VAEConfig) -> None:
+        super().__init__()
+        if SPATIAL * 2 ** len(config.decoder_channels) != 28:
+            raise ValueError(f"decoder_channels 要恰好兩層才能從 7 放大到 28，收到 {config.decoder_channels}")
+        self.config = config
+        self.bottleneck = config.encoder_channels[-1]
+        self.label_embedding = nn.Embedding(config.num_classes, config.num_classes)
+        self.fc1 = nn.Linear(config.d_z + config.num_classes, config.fc_dim)
+        self.fc2 = nn.Linear(config.fc_dim, self.bottleneck * SPATIAL * SPATIAL)
+        layers: list[nn.Module] = []
+        in_ch = self.bottleneck
+        for out_ch in config.decoder_channels:
+            layers += [
+                nn.ConvTranspose2d(in_ch, out_ch, kernel_size=4, stride=2, padding=1),
+                normalization(out_ch, config.num_groups),
+                nn.SiLU(),
+            ]
+            in_ch = out_ch
+        self.deconvs = nn.Sequential(*layers)
+        self.to_logits = nn.Conv2d(in_ch, 1, kernel_size=3, padding=1)
+
+    def forward(self, z: Tensor, labels: Tensor) -> Tensor:
+        h = torch.cat([z, self.label_embedding(labels)], dim=1)
+        h = F.silu(self.fc1(h))
+        h = F.silu(self.fc2(h)).view(-1, self.bottleneck, SPATIAL, SPATIAL)
+        return self.to_logits(self.deconvs(h))
+
+
+class CVAE(nn.Module):
+    """編碼器加解碼器，外加重參數化。
+
+    `likelihood == "gaussian"` 時多一個全域可學的 log σ（Rybkin et al. 2021 的 σ-VAE 的
+    最簡形式：一個純量）；其他兩種似然沒有這個參數，所以 state_dict 只在那個變體多一個鍵。
+    """
+
+    def __init__(self, config: VAEConfig | None = None) -> None:
+        super().__init__()
+        cfg = config if config is not None else VAEConfig()
+        if cfg.likelihood not in LIKELIHOODS:
+            raise ValueError(f"未知似然 {cfg.likelihood!r}；可用的是 {LIKELIHOODS}")
+        self.config = cfg
+        self.encoder = CVAEEncoder(cfg)
+        self.decoder = CVAEDecoder(cfg)
+        self.log_sigma: nn.Parameter | None
+        if cfg.likelihood == "gaussian":
+            self.log_sigma = nn.Parameter(torch.zeros(()))
+        else:
+            self.log_sigma = None
+
+    def encode(self, x: Tensor, labels: Tensor) -> tuple[Tensor, Tensor]:
+        return self.encoder(x, labels)
+
+    def decode_logits(self, z: Tensor, labels: Tensor) -> Tensor:
+        return self.decoder(z, labels)
+
+    def decode(self, z: Tensor, labels: Tensor) -> Tensor:
+        """解碼器參數 λ = σ(ℓ) ∈ (0, 1)：就是生成影像（§4.4），`to_pixels` 再映到 [-1, 1]。"""
+        return torch.sigmoid(self.decoder(z, labels))
+
+    @staticmethod
+    def reparameterise(mu: Tensor, logvar: Tensor, generator: torch.Generator | None = None) -> Tensor:
+        """z = μ + σ·ε，ε 由呼叫端的 generator 抽（訓練才由種子決定，§2.3 第 3 條）。"""
+        std = (0.5 * logvar).exp()
+        noise = torch.randn(mu.shape, generator=generator, device=mu.device, dtype=mu.dtype)
+        return mu + std * noise
+
+    def forward(
+        self, x: Tensor, labels: Tensor, generator: torch.Generator | None = None
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """回 (logits, μ, log σ²)；L = 1 個後驗樣本（§4.5）。"""
+        mu, logvar = self.encode(x, labels)
+        z = self.reparameterise(mu, logvar, generator)
+        return self.decode_logits(z, labels), mu, logvar
+
+
+__all__ = ["CVAE", "CVAEDecoder", "CVAEEncoder", "LIKELIHOODS", "one_hot_channels"]

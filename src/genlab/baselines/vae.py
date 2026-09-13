@@ -1,0 +1,375 @@
+# 設定 E 的似然與估計量（plan.md §4.4、§4.7、§4.8）：continuous Bernoulli、ELBO、IWAE、動態二值化。
+"""VAE 的「怎麼打分」都在這裡；網路在 `nn/vae.py`。
+
+**Continuous Bernoulli**（Loaiza-Ganem & Cunningham 2019）。對 [0, 1] 的灰階像素，
+Bernoulli 似然 x log λ + (1 − x) log(1 − λ) 不是一個歸一的密度——它漏了正規化常數
+C(λ) = 2 atanh(1 − 2λ) / (1 − 2λ)（λ = 1/2 時為 2）。以 logits 參數化，λ = σ(ℓ)，
+1 − 2λ = −tanh(ℓ/2)，atanh(1 − 2λ) = −ℓ/2，所以 C(σ(ℓ)) = ℓ / tanh(ℓ/2)：
+在 |ℓ| < 0.1 這個 0/0 附近用級數 2·(1 + u²/3 − u⁴/45 + 2u⁶/945)，u = ℓ/2，
+截斷誤差在 u⁸ 的量級（< 1e-16）。兩個分支都用 `torch.where` 的「雙重 where」寫法，
+未被選中的分支在任何 ℓ 上都有限，梯度才不會帶進 NaN。
+
+**ELBO 與 IWAE**（Kingma & Welling 2014；Burda et al. 2016）。ELBO 用解析 KL；
+IWAE-k 是 log (1/k) Σ_k p(x | z_k, y) p(z_k) / q(z_k | x, y)，z_k ~ q。
+兩者都逐張影像以 nats 計；類別邊際化 log p(x) = log Σ_y (1/10) p(x | y) 在外層對十個類別跑
+（§4.8 的 `vae_likelihood`）。Jensen 不等式保證同一批權重上的 IWAE 不小於它們的平均
+（單樣本 ELBO 的蒙地卡羅估計），`likelihood_report` 拿這個當執行期的一致性斷言。
+
+**動態二值化**（Burda et al. 2016）：Bernoulli 變體每批用 Bernoulli(x) 重抽一次二值影像，
+編碼器看到的也是二值影像（映回 [-1, 1]），與文獻的設定一致；CB 與高斯不二值化。
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Callable
+
+import torch
+import torch.nn.functional as F
+from torch import Tensor, nn
+
+from genlab.config import VAEConfig
+from genlab.nn.autoencoder import kl_divergence
+
+# |ℓ| 小於這個值用級數算 log C（見模組說明）。
+LOG_C_SERIES_BOUND = 0.1
+LOG_2PI = math.log(2.0 * math.pi)
+
+
+# --------------------------------------------------------------------------------------
+# 資料的值域
+# --------------------------------------------------------------------------------------
+
+
+def to_unit(images: Tensor) -> Tensor:
+    """儲存的 [-1, 1] 影像 → 似然用的 [0, 1]。"""
+    return ((images + 1.0) * 0.5).clamp(0.0, 1.0)
+
+
+def dynamic_binarise(x_unit: Tensor, generator: torch.Generator | None) -> Tensor:
+    """Bernoulli(x) 的一次抽樣：每個像素以機率 x 為 1。"""
+    u = torch.rand(x_unit.shape, generator=generator, device=x_unit.device, dtype=x_unit.dtype)
+    return (u < x_unit).to(x_unit.dtype)
+
+
+def prepare_inputs(
+    images: Tensor, likelihood: str, generator: torch.Generator | None
+) -> tuple[Tensor, Tensor]:
+    """回 (編碼器輸入, 似然的目標)。
+
+    CB 與高斯：編碼器看原始的 [-1, 1] 影像，目標是它映到 [0, 1] 的版本。
+    Bernoulli：先動態二值化，目標是二值影像 b，編碼器看 2b − 1——模型從頭到尾只看二值資料，
+    測試集的似然才能與文獻的「動態二值化 MNIST」對照。
+    """
+    x = to_unit(images)
+    if likelihood == "bernoulli":
+        b = dynamic_binarise(x, generator)
+        return b * 2.0 - 1.0, b
+    return images, x
+
+
+# --------------------------------------------------------------------------------------
+# continuous Bernoulli
+# --------------------------------------------------------------------------------------
+
+
+def log_c_from_logits(logits: Tensor) -> Tensor:
+    """log C(σ(ℓ)) = log(ℓ / tanh(ℓ/2))；|ℓ| < 0.1 用級數。"""
+    small = logits.abs() < LOG_C_SERIES_BOUND
+    safe = torch.where(small, torch.ones_like(logits), logits)
+    closed = torch.log(safe / torch.tanh(safe * 0.5))
+    u2 = (logits * 0.5).pow(2)
+    series = math.log(2.0) + torch.log1p(u2 / 3.0 - u2.pow(2) / 45.0 + 2.0 * u2.pow(3) / 945.0)
+    return torch.where(small, series, closed)
+
+
+def log_c_from_lambda(lam: Tensor) -> Tensor:
+    """封閉式 log C(λ) = log(2 atanh(1 − 2λ) / (1 − 2λ))，只給測試對照用；λ = 1/2 會是 0/0。"""
+    t = 1.0 - 2.0 * lam
+    return torch.log(2.0 * torch.atanh(t) / t)
+
+
+def continuous_bernoulli_log_prob(x: Tensor, logits: Tensor) -> Tensor:
+    """log CB(x | σ(ℓ)) 逐張影像在像素上加總。x ∈ [0, 1]。
+
+    x log λ + (1 − x) log(1 − λ) 就是 −BCE-with-logits，在 logits 上算才穩定；再加 log C。
+    """
+    per_pixel = -F.binary_cross_entropy_with_logits(logits, x, reduction="none") + log_c_from_logits(logits)
+    return per_pixel.flatten(1).sum(dim=1)
+
+
+def bernoulli_log_prob(x: Tensor, logits: Tensor) -> Tensor:
+    """log Bern(x | σ(ℓ)) 逐張影像加總（x 為二值時是密度，灰階時只是文獻裡那個不歸一的分數）。"""
+    return (-F.binary_cross_entropy_with_logits(logits, x, reduction="none")).flatten(1).sum(dim=1)
+
+
+def gaussian_log_prob(x: Tensor, logits: Tensor, log_sigma: Tensor) -> Tensor:
+    """log N(x | σ(ℓ), σ²) 逐張影像加總；σ 是一個全域可學的純量（Rybkin et al. 2021）。"""
+    mean = torch.sigmoid(logits)
+    per_pixel = -0.5 * ((x - mean) / log_sigma.exp()).pow(2) - log_sigma - 0.5 * LOG_2PI
+    return per_pixel.flatten(1).sum(dim=1)
+
+
+def reconstruction_log_prob(
+    target: Tensor, logits: Tensor, likelihood: str, log_sigma: Tensor | None = None
+) -> Tensor:
+    if likelihood == "cb":
+        return continuous_bernoulli_log_prob(target, logits)
+    if likelihood == "bernoulli":
+        return bernoulli_log_prob(target, logits)
+    if likelihood == "gaussian":
+        if log_sigma is None:
+            raise ValueError("高斯似然需要 log_sigma")
+        return gaussian_log_prob(target, logits, log_sigma)
+    raise ValueError(f"未知似然 {likelihood!r}")
+
+
+# --------------------------------------------------------------------------------------
+# 高斯的 KL 與對數密度
+# --------------------------------------------------------------------------------------
+
+
+def gaussian_kl(mu: Tensor, logvar: Tensor) -> Tensor:
+    """KL(N(μ, σ²) ‖ N(0, I))，逐張影像在潛碼維度上加總（與自編碼器同一個封閉式）。"""
+    return kl_divergence(mu, logvar)
+
+
+def gaussian_log_density(z: Tensor, mu: Tensor, logvar: Tensor) -> Tensor:
+    """log N(z | μ, diag σ²) 在維度上加總；IWAE 的 log q(z | x, y)。"""
+    return (-0.5 * ((z - mu).pow(2) / logvar.exp() + logvar + LOG_2PI)).flatten(1).sum(dim=1)
+
+
+def standard_normal_log_density(z: Tensor) -> Tensor:
+    """log N(z | 0, I)；IWAE 的 log p(z)。"""
+    return (-0.5 * (z.pow(2) + LOG_2PI)).flatten(1).sum(dim=1)
+
+
+# --------------------------------------------------------------------------------------
+# ELBO（訓練損失）
+# --------------------------------------------------------------------------------------
+
+
+def elbo_terms(
+    model: nn.Module, encoder_input: Tensor, target: Tensor, labels: Tensor, generator: torch.Generator | None
+) -> tuple[Tensor, Tensor]:
+    """一個後驗樣本（L = 1）的 (log p(x | z, y), KL)，都是 (B,)。"""
+    mu, logvar = model.encode(encoder_input, labels)
+    z = model.reparameterise(mu, logvar, generator)
+    logits = model.decode_logits(z, labels)
+    log_px = reconstruction_log_prob(target, logits, model.config.likelihood, model.log_sigma)
+    return log_px, gaussian_kl(mu, logvar)
+
+
+def negative_elbo_loss_fn(config: VAEConfig) -> Callable[[nn.Module, Tensor, Tensor, torch.Generator], Tensor]:
+    """`training.train()` 用的損失：每張影像的 −log p(x | z, y) + β·KL，對批次取平均（§4.5）。
+
+    重參數化的雜訊與（Bernoulli 變體的）二值化都用訓練迴圈給的 generator，
+    所以整條軌跡由訓練種子決定。β ≠ 1 只影響訓練目標；評估用的 ELBO 永遠是 β = 1 的真下界。
+    """
+
+    def loss_fn(net: nn.Module, images: Tensor, labels: Tensor, generator: torch.Generator) -> Tensor:
+        encoder_input, target = prepare_inputs(images, config.likelihood, generator)
+        log_px, kl = elbo_terms(net, encoder_input, target, labels, generator)
+        return (-log_px + config.beta * kl).mean()
+
+    return loss_fn
+
+
+# --------------------------------------------------------------------------------------
+# IWAE 與測試集似然
+# --------------------------------------------------------------------------------------
+
+
+def iwae_from_log_weights(log_w: Tensor) -> Tensor:
+    """(B, k) 的對數重要性權重 → IWAE-k 的 log p(x) 估計 (B,)：logsumexp 減 log k。"""
+    return torch.logsumexp(log_w, dim=1) - math.log(log_w.shape[1])
+
+
+@torch.no_grad()
+def importance_log_weights(
+    model: nn.Module,
+    encoder_input: Tensor,
+    target: Tensor,
+    labels: Tensor,
+    k: int,
+    *,
+    generator: torch.Generator,
+    chunk_samples: int = 100,
+) -> tuple[Tensor, Tensor, Tensor]:
+    """回 (log w, log p(x | z, y), KL)：前兩個是 (B, k)，第三個是 (B,) 的解析 KL。
+
+    k 個樣本分成每塊 `chunk_samples` 個：一塊要跑 B × chunk_samples 次解碼器，
+    50 張 × 100 個樣本是 5,000 次、約 0.75 GB 的啟動值（§4.8）。
+    """
+    mu, logvar = model.encode(encoder_input, labels)
+    batch = mu.shape[0]
+    std = (0.5 * logvar).exp()
+    log_w_chunks: list[Tensor] = []
+    log_px_chunks: list[Tensor] = []
+    for start in range(0, k, chunk_samples):
+        m = min(chunk_samples, k - start)
+        eps = torch.randn((m, *mu.shape), generator=generator, device=mu.device, dtype=mu.dtype)
+        z = (mu[None] + std[None] * eps).reshape(m * batch, -1)
+        # (m, B) 攤平後是「樣本優先」的順序，標籤與目標各重複 m 次就對得上。
+        flat_labels = labels.repeat(m)
+        logits = model.decode_logits(z, flat_labels)
+        log_px = reconstruction_log_prob(
+            target.repeat(m, *([1] * (target.ndim - 1))), logits, model.config.likelihood, model.log_sigma
+        )
+        log_ratio = standard_normal_log_density(z) - gaussian_log_density(z, mu.repeat(m, 1), logvar.repeat(m, 1))
+        log_w_chunks.append((log_px + log_ratio).view(m, batch).t())
+        log_px_chunks.append(log_px.view(m, batch).t())
+    return torch.cat(log_w_chunks, dim=1), torch.cat(log_px_chunks, dim=1), gaussian_kl(mu, logvar)
+
+
+def iwae_log_marginal(
+    model: nn.Module, encoder_input: Tensor, target: Tensor, labels: Tensor, k: int,
+    *, generator: torch.Generator, chunk_samples: int = 100,
+) -> Tensor:
+    """IWAE-k 的 log p(x | y) 估計，(B,)。"""
+    log_w, _, _ = importance_log_weights(
+        model, encoder_input, target, labels, k, generator=generator, chunk_samples=chunk_samples
+    )
+    return iwae_from_log_weights(log_w)
+
+
+def class_marginal(per_class: Tensor) -> Tensor:
+    """(N, C) 的 log p(x | y = c) → log p(x) = log Σ_c (1/C) p(x | c)，(N,)。"""
+    return torch.logsumexp(per_class, dim=1) - math.log(per_class.shape[1])
+
+
+@torch.no_grad()
+def per_class_bounds(
+    model: nn.Module,
+    encoder_input: Tensor,
+    target: Tensor,
+    *,
+    k: int,
+    generator: torch.Generator,
+    chunk_images: int = 50,
+    chunk_samples: int = 100,
+    num_classes: int = 10,
+) -> dict[str, Tensor]:
+    """對每張影像與每個類別 c 算三個量，各是 (N, C)：
+
+    - `iwae`：IWAE-k 的 log p(x | c)；
+    - `elbo`：解析 KL 的 ELBO，E_q[log p(x | z, c)] 以同一批 k 個樣本平均；
+    - `elbo_mc`：同一批對數權重的平均（單樣本 ELBO 的蒙地卡羅估計），恆 ≤ `iwae`。
+
+    類別迴圈在最外層、影像分塊在內層（§4.8）：同一個類別的一塊影像共用一次編碼。
+    """
+    n = encoder_input.shape[0]
+    device = encoder_input.device
+    out = {key: torch.empty(n, num_classes, dtype=torch.float64, device=device) for key in ("iwae", "elbo", "elbo_mc")}
+    for c in range(num_classes):
+        for start in range(0, n, chunk_images):
+            stop = min(start + chunk_images, n)
+            labels = torch.full((stop - start,), c, dtype=torch.int64, device=device)
+            log_w, log_px, kl = importance_log_weights(
+                model, encoder_input[start:stop], target[start:stop], labels, k,
+                generator=generator, chunk_samples=chunk_samples,
+            )
+            out["iwae"][start:stop, c] = iwae_from_log_weights(log_w).double()
+            out["elbo"][start:stop, c] = (log_px.mean(dim=1) - kl).double()
+            out["elbo_mc"][start:stop, c] = log_w.mean(dim=1).double()
+    return out
+
+
+@torch.no_grad()
+def likelihood_report(
+    model: nn.Module,
+    images: Tensor,
+    labels: Tensor,
+    *,
+    k: int,
+    generator: torch.Generator,
+    chunk_images: int = 50,
+    chunk_samples: int = 100,
+    binarise_generator: torch.Generator | None = None,
+) -> dict:
+    """測試集的似然摘要（§4.8 的 `vae_likelihood`），全部是每張影像的平均 nats。
+
+    給的是 [-1, 1] 的影像與真實標籤；Bernoulli 變體先用 `binarise_generator` 把整個集合
+    二值化**一次**（不是每個類別各抽一次，否則十個類別看到的不是同一張影像）。
+    `*_true_label` 以真實標籤為條件；`*_class_marginal` 對十個類別邊際化。
+    執行期斷言：每個 (影像, 類別) 上 IWAE ≥ 同一批權重的平均——這是 Jensen 不等式，
+    不成立只可能是估計量寫錯。
+    """
+    if model.config.likelihood == "bernoulli":
+        b = dynamic_binarise(to_unit(images), binarise_generator)
+        encoder_input, target, binarised = b * 2.0 - 1.0, b, True
+    else:
+        encoder_input, target, binarised = images, to_unit(images), False
+
+    bounds = per_class_bounds(
+        model, encoder_input, target, k=k, generator=generator,
+        chunk_images=chunk_images, chunk_samples=chunk_samples,
+    )
+    if not bool((bounds["iwae"] >= bounds["elbo_mc"] - 1e-6).all()):
+        raise AssertionError("IWAE 小於同一批權重的平均；估計量與 Jensen 不等式矛盾")
+
+    index = labels.view(-1, 1)
+    true_label = {key: value.gather(1, index).squeeze(1) for key, value in bounds.items()}
+    marginal = {key: class_marginal(value) for key, value in bounds.items()}
+    report = {
+        "n_images": int(images.shape[0]),
+        "k": int(k),
+        "elbo_samples": int(k),
+        "binarised": binarised,
+        "likelihood": model.config.likelihood,
+        "elbo_true_label": float(true_label["elbo"].mean()),
+        "elbo_mc_true_label": float(true_label["elbo_mc"].mean()),
+        "iwae_true_label": float(true_label["iwae"].mean()),
+        "elbo_class_marginal": float(marginal["elbo"].mean()),
+        "elbo_mc_class_marginal": float(marginal["elbo_mc"].mean()),
+        "iwae_class_marginal": float(marginal["iwae"].mean()),
+    }
+    report["nll_class_marginal"] = -report["iwae_class_marginal"]
+    report["nll_true_label"] = -report["iwae_true_label"]
+    return report
+
+
+# --------------------------------------------------------------------------------------
+# 閘門 G-E(ii) 用的統計量
+# --------------------------------------------------------------------------------------
+
+
+@torch.no_grad()
+def posterior_mean_variances(model: nn.Module, images: Tensor, labels: Tensor, *, batch_size: int = 512) -> Tensor:
+    """Var_x[μ_j(x, y)]，(d_z,)：Burda et al. 2016 §5.2 的 active units 統計量。"""
+    means = []
+    for start in range(0, images.shape[0], batch_size):
+        mu, _ = model.encode(images[start : start + batch_size], labels[start : start + batch_size])
+        means.append(mu.double())
+    return torch.cat(means).var(dim=0, unbiased=False)
+
+
+def active_units(variances: Tensor, threshold: float = 0.01) -> int:
+    return int((variances > threshold).sum())
+
+
+__all__ = [
+    "LOG_C_SERIES_BOUND",
+    "active_units",
+    "bernoulli_log_prob",
+    "class_marginal",
+    "continuous_bernoulli_log_prob",
+    "dynamic_binarise",
+    "elbo_terms",
+    "gaussian_kl",
+    "gaussian_log_density",
+    "gaussian_log_prob",
+    "importance_log_weights",
+    "iwae_from_log_weights",
+    "iwae_log_marginal",
+    "likelihood_report",
+    "log_c_from_lambda",
+    "log_c_from_logits",
+    "negative_elbo_loss_fn",
+    "per_class_bounds",
+    "posterior_mean_variances",
+    "prepare_inputs",
+    "reconstruction_log_prob",
+    "standard_normal_log_density",
+    "to_unit",
+]
