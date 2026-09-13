@@ -16,6 +16,10 @@ def test_metadata_block_has_every_key_of_section_4_8() -> None:
     meta = metadata_block(start_timestamp=utc_timestamp(), config=default_profile())
     assert set(meta) == set(METADATA_KEYS)
     assert set(meta["seeds"]) == set(SEED_KEYS)
+    # Phase 8：密度擬合的種子；沒給就是 None，不是缺鍵
+    assert "fit" in SEED_KEYS and meta["seeds"]["fit"] is None
+    with_fit = metadata_block(start_timestamp=utc_timestamp(), config=default_profile(), seeds={"fit": 7})
+    assert with_fit["seeds"]["fit"] == 7
 
 
 def test_metadata_block_serialises_the_config() -> None:

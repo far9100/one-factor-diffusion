@@ -32,6 +32,12 @@ TRAIN_RESULTS_DIR = RESULTS_DIR / "train"
 REFERENCE_DIR = RESULTS_DIR / "reference"
 TABLES_DIR = RESULTS_DIR / "tables"
 FIGURES_DIR = Path("figures")
+# Phase 8（§3.2、§4.8）：消融格位與變體網路的摘要不進 results/cells/ 與 results/train/，
+# 主表、F1 到 F10 與等效 w 表才不會把它們當成主矩陣的一部分；VAE 的似然另放一個目錄。
+PHASE8_DIR = RESULTS_DIR / "phase8"
+ABLATION_CELLS_DIR = PHASE8_DIR / "ablation" / "cells"
+ABLATION_TRAIN_DIR = PHASE8_DIR / "ablation" / "train"
+VAE_LIKELIHOOD_DIR = PHASE8_DIR / "vae_likelihood"
 
 
 # --------------------------------------------------------------------------------------
@@ -177,7 +183,8 @@ METADATA_KEYS = (
     "generated_file",
 )
 
-SEED_KEYS = ("train", "gen", "tstr")
+# `fit` 是 Phase 8 的 `gauss`／`gmm` 取樣器在生成時擬合事後密度的種子（§4.8）；其他格位為 None。
+SEED_KEYS = ("train", "gen", "tstr", "fit")
 
 
 def metadata_block(
@@ -380,15 +387,19 @@ def timed(label: str = "") -> Iterator[dict[str, float]]:
 
 
 __all__ = [
+    "ABLATION_CELLS_DIR",
+    "ABLATION_TRAIN_DIR",
     "CELLS_DIR",
     "ClipStats",
     "FIGURES_DIR",
     "METADATA_KEYS",
+    "PHASE8_DIR",
     "REFERENCE_DIR",
     "RESULTS_DIR",
     "SEED_KEYS",
     "TABLES_DIR",
     "TRAIN_RESULTS_DIR",
+    "VAE_LIKELIHOOD_DIR",
     "clip_stats",
     "derive_seed",
     "force_utf8_console",

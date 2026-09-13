@@ -173,7 +173,16 @@ def prdc_per_class(
     """
     per_class: dict[str, list[float]] = {n: [] for n in ("precision", "recall", "density", "coverage")}
     for c in range(num_classes):
-        values = prdc(generated[generated_labels == c], real[real_labels == c], k)
+        gen_c = generated[generated_labels == c]
+        if gen_c.shape[0] <= k:
+            # 這一類的生成樣本不到 k + 1 張，連自己的第 k 近鄰半徑都定義不了。
+            # 條件生成每類固定 1000 張，走不到這裡；只有無條件格位以 judge 的預測當類別時
+            # （§4.7 第 3 項）可能整類缺席。沒有樣本就沒有任何真實球被蓋到、也沒有樣本落進
+            # 真實球：四個值都記 0，而不是讓整格失敗。
+            for name in per_class:
+                per_class[name].append(0.0)
+            continue
+        values = prdc(gen_c, real[real_labels == c], k)
         for name, value in values.items():
             per_class[name].append(value)
 

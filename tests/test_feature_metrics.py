@@ -173,3 +173,25 @@ def test_prdc_rejects_k_not_smaller_than_the_set() -> None:
     x = torch.randn(4, 3)
     with pytest.raises(ValueError):
         knn_radius(x, k=4)
+
+
+def test_prdc_per_class_records_zeros_for_a_class_with_too_few_generated_samples() -> None:
+    """無條件格位以 judge 的預測分類時，某一類可能整類缺席（§4.7 第 3 項）。
+
+    那一類的四個值記 0：沒有樣本就沒有真實球被蓋到，也沒有樣本落進真實球；
+    其餘九類照常算，頂層平均仍是十類的未加權平均。
+    """
+    torch.manual_seed(0)
+    gen = torch.randn(270, 4)
+    real = torch.randn(300, 4)
+    gen_labels = torch.arange(1, 10).repeat_interleave(30)  # 類別 0 一張都沒有
+    real_labels = torch.arange(10).repeat_interleave(30)
+
+    out = prdc_per_class(gen, gen_labels, real, real_labels, k=5)
+    for name in ("precision", "recall", "density", "coverage"):
+        assert out["per_class"][name][0] == 0.0
+        assert len(out["per_class"][name]) == 10
+        assert out[name] == pytest.approx(sum(out["per_class"][name]) / 10)
+    # 只有 3 張（≤ k）也走同一條路
+    few = prdc_per_class(gen[:3], torch.zeros(3, dtype=torch.int64), real, real_labels, k=5)
+    assert few["per_class"]["coverage"][0] == 0.0

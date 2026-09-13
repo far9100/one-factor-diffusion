@@ -49,6 +49,81 @@ def test_report_carries_the_cell_identity() -> None:
     assert report["cell_id"] == "ddpm_unet_pixel-ddim50-w2.0-s0"
     assert report["axis"] == "A"
     assert (report["sampler"], report["steps"], report["w"], report["train_seed"]) == ("ddim", 50, 2.0, 0)
+    # 擴散格位的旋鈕就是 w，兩個欄位一致
+    assert (report["knob"], report["knob_value"]) == ("w", 2.0)
+
+
+def test_report_carries_the_knob_of_a_phase8_cell() -> None:
+    """Phase 8 的格位：`w` 是 null，旋鈕名與值在 `knob`／`knob_value`（§4.8）。"""
+    cell = Cell.of("cvae_cb_pixel", "prior", 1, "tau", 1.0, 0)
+    report = build_cell_report(cell, **_blocks())
+    assert report["cell_id"] == "cvae_cb_pixel-prior1-tau1.0-s0"
+    assert report["axis"] == "E"
+    assert report["w"] is None
+    assert (report["knob"], report["knob_value"]) == ("tau", 1.0)
+    assert set(report) == set(CELL_KEYS)
+
+
+def test_infinite_knob_value_is_stored_as_null() -> None:
+    """JSON 沒有無限大：ψ = ∞ 的格位 `knob_value` 寫 null，值由 `cell_id` 還原。"""
+    import math
+
+    from genlab.matrix import cell_knob
+
+    cell = Cell.of("cgan_sn_pixel", "direct", 1, "psi", math.inf, 2)
+    report = build_cell_report(cell, **_blocks())
+    assert report["cell_id"].endswith("-psiinf-s2")
+    assert report["knob"] == "psi" and report["knob_value"] is None
+    assert cell_knob(report) == ("psi", math.inf)
+
+
+def test_unconditional_report_keeps_the_keys_with_null_blocks() -> None:
+    """無條件格位的 `tstr`／`trts` 是 null，鍵集不變（§4.7 第 3 項）。"""
+    cell = Cell.of("ae_prior_latent", "prior", 1, "tau", 1.0, 0)
+    blocks = _blocks()
+    blocks["tstr_block"] = None
+    blocks["trts_block"] = None
+    report = build_cell_report(cell, **blocks)
+    assert set(report) == set(CELL_KEYS)
+    assert report["tstr"] is None and report["trts"] is None
+    assert report["axis"] == "C-link" and report["valid"] is True
+
+
+def test_unconditional_evaluation_uses_judge_labels_for_prdc(fake_train, fake_test) -> None:
+    """`conditional=False` 的完整路徑：跳過 TSTR／TRTS，逐類 PRDC 用 judge 的預測分類。
+
+    judge 用一個未訓練的分類器就夠：這裡測的是路徑與記錄，不是數字。
+    """
+    import torch
+
+    from genlab.config import ClassifierConfig, smoke_profile
+    from genlab.data import Split
+    from genlab.eval.report import evaluate_generated_set
+    from genlab.nn.classifier import Classifier
+
+    torch.manual_seed(0)
+    judge = Classifier(ClassifierConfig()).eval()
+    generated = Split(images=fake_test.images[:80], labels=torch.arange(10).repeat_interleave(8))
+    cell = Cell.of("ae_prior_latent", "prior", 1, "tau", 1.0, 0)
+    report = evaluate_generated_set(
+        cell,
+        generated,
+        generation=_blocks()["generation"],
+        judge=judge,
+        real_train=fake_train,
+        real_test=fake_test,
+        profile=smoke_profile(),
+        efficiency={"params": 1, "gflops_forward": 1.0, "nfe": 1},
+        metadata={},
+        conditional=False,
+    )
+    assert set(report) == set(CELL_KEYS)
+    assert report["tstr"] is None and report["trts"] is None
+    prdc = report["features"]["prdc"]
+    assert prdc["labels_source"] == "judge"
+    assert len(prdc["per_class"]["coverage"]) == 10
+    # 主旋鈕值、種子 0：nearest 要記 16 筆，與條件格位相同
+    assert len(report["memorization"]["nearest"]) == 16
 
 
 def test_a_finite_generation_is_valid() -> None:
