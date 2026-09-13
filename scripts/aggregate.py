@@ -412,6 +412,15 @@ SERIES_STYLE = {
     "D: DiT": ("#ff7f0e", "v"),
 }
 
+# F3 依模型分標記與顏色（§4.10）：顏色沿用 SERIES_STYLE 同一個模型的顏色，
+# 基準與 DDIM 是同一組權重，所以是同一個模型、同一個標記，靠標籤分辨。
+MODEL_STYLE = {
+    "ddpm_unet_pixel": ("#1f77b4", "o"),
+    "fm_unet_pixel": ("#2ca02c", "^"),
+    "ddpm_unet_latent": ("#9467bd", "D"),
+    "ddpm_dit_pixel": ("#ff7f0e", "v"),
+}
+
 # PNG 內只放數字與 ASCII（規則 2）：matplotlib 的預設字型沒有中文字符。
 CAPTION_CAVEAT = (
     "FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的 256 維特徵空間裡，"
@@ -432,6 +441,36 @@ def group_by_configuration(cells: list[dict]) -> dict:
             if (cell["model"], cell["sampler"], cell["steps"]) == (model, sampler, steps):
                 groups.setdefault(label, {}).setdefault(cell["w"], []).append(cell)
     return groups
+
+
+def seed_mean(cells: list[dict], path_: str) -> tuple[float | None, float | None]:
+    """同一個設定的多個種子在某個欄位上的 (平均, 樣本標準差)；一個種子時標準差是 None。"""
+    return mean_std([dig(c, path_) for c in cells])
+
+
+def family_curve(
+    cells: list[dict], model: str, sampler: str, w: float, path_: str
+) -> list[tuple[int, float | None, float | None]]:
+    """一個 (模型, 取樣器) 家族在 w 下逐步數的 (steps, 種子平均, 種子標準差)，步數遞增。
+
+    Phase 2 只有一個種子，「一個步數一格」是對的；三個種子到齊之後同一個步數有三格，
+    以 `{steps: cell}` 收集會讓最後讀到的種子蓋掉前面的，而祖先取樣的參考線又取第一格——
+    同一張圖裡混著兩個種子，圖本身看不出來。這裡明確地對種子取平均，與 F1 同一個做法。
+    """
+    by_steps: dict[int, list[dict]] = {}
+    for cell in cells:
+        if cell["model"] == model and cell["sampler"] == sampler and cell["w"] == w:
+            by_steps.setdefault(cell["steps"], []).append(cell)
+    return [(steps, *seed_mean(group, path_)) for steps, group in sorted(by_steps.items())]
+
+
+def configuration_points(cells: list[dict], w: float) -> dict[tuple[str, str, int], list[dict]]:
+    """w 下每個 (模型, 取樣器, 步數) 設定的格位。F3 每個設定畫一點（§4.10），不是每格一點。"""
+    points: dict[tuple[str, str, int], list[dict]] = {}
+    for cell in cells:
+        if cell["w"] == w:
+            points.setdefault((cell["model"], cell["sampler"], cell["steps"]), []).append(cell)
+    return points
 
 
 def _save(figure, path: Path) -> Path:
@@ -541,20 +580,17 @@ def make_f2(cells: list[dict]) -> dict | None:
     figure, axes = plt.subplots(1, 3, figsize=(13, 4))
     for axis, (title, path_, logy) in zip(axes, panels):
         for label, (model, sampler) in families.items():
-            points = sorted(
-                {c["steps"]: c for c in good
-                 if c["model"] == model and c["sampler"] == sampler and c["w"] == w_main}.items()
-            )
-            if not points:
+            curve = family_curve(good, model, sampler, w_main, path_)
+            if not curve:
                 continue
             drawn = True
-            axis.plot([s for s, _ in points], [dig(c, path_) for _, c in points],
-                      marker="o", label=label, linewidth=1.4)
-        # 祖先取樣是水平參考：它沒有步數可掃，走的一定是完整的 T。
-        ancestral = [c for c in good if c["sampler"] == "ancestral"
-                     and c["model"] == "ddpm_unet_pixel" and c["w"] == w_main]
+            axis.errorbar([steps for steps, _, _ in curve], [mean for _, mean, _ in curve],
+                          yerr=[std or 0.0 for _, _, std in curve],
+                          marker="o", label=label, linewidth=1.4, capsize=3)
+        # 祖先取樣是水平參考：它沒有步數可掃，走的一定是完整的 T。同樣取種子的平均。
+        ancestral = family_curve(good, "ddpm_unet_pixel", "ancestral", w_main, path_)
         if ancestral and title in ("TSTR", "FD"):
-            axis.axhline(dig(ancestral[0], path_), color="#555", linestyle="--",
+            axis.axhline(ancestral[0][1], color="#555", linestyle="--",
                          linewidth=1, label="ancestral-1000")
         axis.set_xscale("log")
         if logy:
@@ -573,7 +609,8 @@ def make_f2(cells: list[dict]) -> dict | None:
         "figure_id": "F2",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "caption": (
-            "F2 步數掃描（w = 2）。橫軸是取樣步數（對數）。第三個面板是每張影像的生成秒數——"
+            "F2 步數掃描（w = 2）。橫軸是取樣步數（對數）；點是三個訓練種子的平均、誤差棒是標準差，"
+            "祖先取樣的參考線也是三個種子的平均。第三個面板是每張影像的生成秒數——"
             "沒有它，「DDIM 掉了多少品質」就沒有對照的「換到了多少速度」。"
             "Euler 與 DDIM 在相同步數下的差距**不能**歸因於目標函數本身："
             "目標、它導出的機率路徑與一階積分器是一起換掉的（§1.2 軸向 B）。" + CAPTION_CAVEAT
@@ -587,21 +624,28 @@ def make_f3(cells: list[dict]) -> dict | None:
     這張圖回答「哪個技術用同樣的計算換到最多品質」——四個軸向的成本結構完全不同，
     只比品質或只比速度都會得到片面的結論。
     """
-    good = [c for c in valid_cells(cells) if c["w"] == 2.0]
-    if not good:
+    points = configuration_points(valid_cells(cells), 2.0)
+    if not points:
         return None
     refs = reference_lines()
     figure, axes = plt.subplots(1, 2, figsize=(11, 4.2))
     for axis, (title, path_) in zip(axes, [("TSTR", "tstr.accuracy"), ("FD", "features.fd")]):
-        for cell in good:
-            gflops = dig(cell, "efficiency.gflops_forward") * dig(cell, "efficiency.nfe")
-            axis.scatter(gflops, dig(cell, path_), s=45, alpha=0.85)
-            axis.annotate(f"{cell['sampler']}{cell['steps']}", (gflops, dig(cell, path_)),
+        seen: set[str] = set()
+        for (model, sampler, steps), group in sorted(points.items(), key=lambda kv: kv[0]):
+            # 橫軸與主表的「GFLOPs/張」同一個定義：單次前向 × NFE，軸向 C 再加一次解碼器。
+            gflops = per_image_gflops(group[0])
+            mean, std = seed_mean(group, path_)
+            colour, marker = MODEL_STYLE[model]
+            axis.errorbar(gflops, mean, yerr=std or 0.0, marker=marker, color=colour,
+                          markersize=6, capsize=3, linestyle="none", alpha=0.9,
+                          label=model if model not in seen else "_nolegend_")
+            seen.add(model)
+            axis.annotate(f"{sampler}{steps}", (gflops, mean),
                           fontsize=6, xytext=(4, 3), textcoords="offset points")
         if title == "TSTR" and refs.get("ceiling"):
             axis.axhline(refs["ceiling"], color="#555", linestyle="--", linewidth=1,
                          label="real ceiling")
-            axis.legend(fontsize=7)
+        axis.legend(fontsize=7)
         axis.set_xscale("log")
         axis.set_title(title, fontsize=10)
         axis.set_xlabel("GFLOPs per image (forward x NFE)", fontsize=8)
@@ -613,7 +657,9 @@ def make_f3(cells: list[dict]) -> dict | None:
         "figure_id": "F3",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "caption": (
-            "F3 品質對計算（w = 2）。橫軸是每張影像的 GFLOPs，等於單次前向的 GFLOPs 乘以 NFE。"
+            "F3 品質對計算（w = 2）。每個設定一點：縱軸是三個訓練種子的平均、誤差棒是標準差，"
+            "標記形狀代表模型，標籤是取樣器與步數。橫軸是每張影像的 GFLOPs，與主表同一個定義："
+            "單次前向的 GFLOPs 乘以 NFE，軸向 C 再加一次解碼器。"
             "四個軸向的成本結構不同——潛空間讓單次前向便宜、DDIM 讓步數變少——"
             "只比品質或只比速度都會得到片面的結論。" + CAPTION_CAVEAT
         ),
@@ -681,6 +727,13 @@ def make_f5(cells: list[dict]) -> dict | None:
         return None
     refs = REFERENCE_DIR / "judge.json"
     judge_per_class = read_json(refs)["test_per_class"] if refs.exists() else None
+    # 真實天花板的逐類值：三次抽樣（索引 0/1/2）的平均，與整體天花板同一個來源。
+    ceiling_path = REFERENCE_DIR / "real_ceiling.json"
+    ceiling_runs = (read_json(ceiling_path).get("runs") or []) if ceiling_path.exists() else []
+    ceiling_per_class = (
+        [mean_std([run["per_class"][k] for run in ceiling_runs])[0] for k in range(10)]
+        if ceiling_runs else None
+    )
 
     figure, axes = plt.subplots(1, 2, figsize=(13, 4))
     width = 0.8 / max(len(groups), 1)
@@ -695,23 +748,29 @@ def make_f5(cells: list[dict]) -> dict | None:
             colour, _ = SERIES_STYLE[label]
             axis.bar([k + offset * width - 0.4 for k in range(10)], per_class,
                      width=width, label=label, color=colour, alpha=0.85)
-        if judge_per_class is not None:
-            axis.scatter(range(10), judge_per_class, marker="_", s=140, color="#333",
-                         label="judge on real", zorder=5)
+        # 每個面板放自己的參考（§4.7）：TSTR 對真實天花板，TRTS 對 judge 在真實測試集上的準確率。
+        markers, marker_label = (
+            (ceiling_per_class, "real ceiling") if key == "tstr" else (judge_per_class, "judge on real")
+        )
+        if markers is not None:
+            axis.scatter(range(10), markers, marker="_", s=140, color="#333",
+                         label=marker_label, zorder=5)
         axis.set_title(f"{title} per class (w = 2)", fontsize=10)
         axis.set_xticks(range(10))
         axis.set_xlabel("class", fontsize=8)
         axis.set_ylim(0, 1.02)
         axis.grid(alpha=0.3, axis="y")
         axis.tick_params(labelsize=8)
-    axes[0].legend(fontsize=7)
+    for axis in axes:
+        axis.legend(fontsize=7)
     figure.tight_layout()
     path = _save(figure, FIGURES_DIR / "per_class.png")
     return {
         "figure_id": "F5",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "caption": (
-            "F5 逐類準確率（w = 2），長條是各設定、橫槓是 judge 在真實測試集上的逐類值。"
+            "F5 逐類準確率（w = 2），長條是各設定三個種子的平均；橫槓在 TSTR 面板是真實天花板的"
+            "逐類值（三次抽樣的平均），在 TRTS 面板是 judge 在真實測試集上的逐類值。"
             "整體準確率會把「某一類特別差」平均掉；MNIST 的 4／9 與 3／5／8 本來就容易混，"
             "逐類看才知道生成器是全面均勻地差一點，還是壞在特定幾類。"
         ),
@@ -815,14 +874,19 @@ def make_f7(cells: list[dict]) -> dict | None:
     `mem_rate` 只是一個比例，它分不出「少數幾張近似複製」與「整個分布往訓練集偏移」。
     直方圖分得出：前者是左尾多了一小撮，後者是整條分布往左平移。
     """
-    good = [c for c in valid_cells(cells) if c["w"] == 2.0 and c["train_seed"] == 0]
-    if not good:
+    # 五個主設定、種子 0（§4.10 F7）；步數家族的其餘格位不進這張圖。
+    at_main = {(c["model"], c["sampler"], c["steps"]): c
+               for c in valid_cells(cells) if c["w"] == 2.0 and c["train_seed"] == 0}
+    present = [(label, at_main[(m, s, st)]) for label, m, s, st in MAIN_CONFIGURATIONS
+               if (m, s, st) in at_main]
+    if not present:
         return None
     sanity_path = REFERENCE_DIR / "metric_sanity.json"
     null_hist = read_json(sanity_path).get("null_hist") if sanity_path.exists() else None
 
-    figure, axes = plt.subplots(1, len(good), figsize=(3.2 * len(good) + 1, 3.4), squeeze=False)
-    for axis, cell in zip(axes[0], good):
+    figure, axes = plt.subplots(1, len(present), figsize=(3.2 * len(present) + 1, 3.4),
+                                squeeze=False)
+    for axis, (label, cell) in zip(axes[0], present):
         hist = cell["memorization"]["hist"]
         edges = [i * 8.0 / len(hist) for i in range(len(hist))]
         if null_hist:
@@ -832,10 +896,7 @@ def make_f7(cells: list[dict]) -> dict | None:
         axis.bar(edges, hist, width=8.0 / len(hist), color="#1f77b4", alpha=0.7,
                  label="generated", align="edge")
         axis.axvline(cell["memorization"]["tau"], color="#d62728", linestyle="--", linewidth=1.2)
-        axis.set_title(
-            f"{cell['sampler']}{cell['steps']}\nmem_rate {cell['memorization']['mem_rate']:.4f}",
-            fontsize=8,
-        )
+        axis.set_title(f"{label}\nmem_rate {cell['memorization']['mem_rate']:.4f}", fontsize=8)
         axis.set_xlabel("L2 to nearest training image", fontsize=7)
         axis.tick_params(labelsize=7)
         axis.grid(alpha=0.3, axis="y")
@@ -846,7 +907,7 @@ def make_f7(cells: list[dict]) -> dict | None:
         "figure_id": "F7",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "caption": (
-            "F7 最近鄰距離分布（w = 2，種子 0）。灰色是真實測試影像的 null 分布（已依張數縮放），"
+            "F7 最近鄰距離分布（五個主設定，w = 2，種子 0）。灰色是真實測試影像的 null 分布（已依張數縮放），"
             "藍色是生成影像，紅色虛線是 τ_mem。`mem_rate` 只是紅線左邊的比例，"
             "它分不出「少數幾張近似複製」（左尾多一小撮）與「整個分布往訓練集偏移」（整條左移）——"
             "直方圖分得出。CFG 的 w 越大分布越往左，原因是樣本趨於典型樣貌而不是抄襲（§4.7 第 4 項）。"
@@ -880,9 +941,14 @@ def make_f8(cells: list[dict]) -> dict | None:
                      color="#d62728", zorder=5,
                      label=f"operating point n={refs['real_vs_real_n']} (train subset vs test)")
 
-    for cell in [c for c in valid_cells(cells) if c["w"] == 2.0 and c["train_seed"] == 0]:
-        axis.axhline(dig(cell, "features.fd"), linestyle="--", linewidth=1, alpha=0.7,
-                     label=f"{cell['sampler']}{cell['steps']}")
+    # 五個主設定的 FD（§4.10 F8），三個種子的平均；顏色與 F1 的同一個設定一致。
+    for label, by_w in group_by_configuration(valid_cells(cells)).items():
+        at_main = by_w.get(2.0, [])
+        if not at_main:
+            continue
+        colour, _ = SERIES_STYLE[label]
+        axis.axhline(seed_mean(at_main, "features.fd")[0], linestyle="--", linewidth=1,
+                     alpha=0.8, color=colour, label=label)
     axis.set_xscale("log")
     axis.set_xlabel("n per side", fontsize=9)
     axis.set_ylabel("FD", fontsize=9)
@@ -898,7 +964,7 @@ def make_f8(cells: list[dict]) -> dict | None:
             "它不是 0，而且 n 越小越高，這是 FD 的系統性正偏差。"
             "紅星是實際的操作點（n = 10,000，訓練子集對測試集），格位的 FD 就在那個規模上量的；"
             "§4.7 第 3 項指定的地板是這一點，不是 5,000 那一列（後者的偏差約為兩倍）。"
-            "虛線是各設定的 FD：只有明顯高出地板的差距才代表分布真的不同。" + CAPTION_CAVEAT
+            "虛線是五個主設定的 FD（w = 2，三個種子的平均）：只有明顯高出地板的差距才代表分布真的不同。" + CAPTION_CAVEAT
         ),
     }
 
@@ -1220,6 +1286,32 @@ def write_portable_index(page: str) -> Path:
     return path
 
 
+EPOCH_TIME_WARNING_RATIO = 1.3
+
+
+def slow_epoch_warnings() -> list[str]:
+    """§4.10：最長的 epoch 超過中位數 1.3 倍的訓練紀錄，一筆一行；不畫圖。
+
+    一個慢很多的 epoch 幾乎都是同時段有別的負載，它會直接進 `train_seconds`（主表的
+    訓練秒數欄）而且不會自己現形——曲線與損失都看不出來，只有逐 epoch 的秒數看得出來。
+    """
+    warnings: list[str] = []
+    for path in sorted(TRAIN_DIR.glob("*.json")) if TRAIN_DIR.exists() else []:
+        epochs = read_json(path).get("epoch_seconds") or []
+        if len(epochs) < 2:
+            continue
+        ordered = sorted(epochs)
+        half = len(ordered) // 2
+        median = ordered[half] if len(ordered) % 2 else (ordered[half - 1] + ordered[half]) / 2
+        slowest = max(epochs)
+        if median > 0 and slowest > EPOCH_TIME_WARNING_RATIO * median:
+            warnings.append(
+                f"警告：{path.name} 最長的 epoch {slowest:.1f} 秒是中位數 {median:.1f} 秒的 "
+                f"{slowest / median:.2f} 倍（第 {epochs.index(slowest) + 1} 個 epoch）"
+            )
+    return warnings
+
+
 def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="產生表格、F 系列圖與 index.html")
@@ -1233,6 +1325,8 @@ def main() -> int:
     cells = load_cells()
     valid_count = sum(1 for c in cells if c.get("valid", True))
     print(f"cells   : {len(cells)} 格（有效 {valid_count}）")
+    for warning in slow_epoch_warnings():
+        print(warning)
     f_records = build_f_series(cells)
     print(f"F 系列  : {len(f_records)} 張")
     merge_f_series_into_log(f_records)
