@@ -33,6 +33,7 @@ SCRIPTS = [
     "train",
     "train_ae",
     "train_vae",
+    "train_gan",
 ]
 
 

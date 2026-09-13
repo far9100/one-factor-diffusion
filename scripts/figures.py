@@ -974,7 +974,7 @@ def make_v9(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
             for spine in axis.spines.values():
                 spine.set_visible(False)
             axis.set_xlabel(f"epoch {epoch}", fontsize=8)
-        axes[0].set_ylabel(f"class (2 samples each), {model_name}", fontsize=8)
+        axes[0].set_ylabel(f"class (4 samples each), {model_name}", fontsize=8)
         figure.tight_layout()
 
         path = FIGURES_DIR / f"training_progress_{model_name}.png"
@@ -982,17 +982,27 @@ def make_v9(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         figure.savefig(path, bbox_inches="tight", facecolor="white")
         plt.close(figure)
 
-        vis = "Euler" if model_name in FLOW_MODELS else "DDIM"
+        # 快照的取樣器依家族：擴散是 DDIM／Euler 在 vis_w（§4.10 規則 3），VAE 是先驗在 τ_main，GAN 是一次前向在 ψ = ∞。
+        family = registry.spec(model_name).family
+        if family == "diffusion":
+            vis = "Euler" if model_name in FLOW_MODELS else "DDIM"
+            sampler_text = f"{vis.lower()}{profile.figures.vis_steps}"
+            setting_text = f"w = {profile.figures.vis_w:g}，{vis}-{profile.figures.vis_steps}"
+        elif family == "vae":
+            sampler_text = "prior1"
+            setting_text = f"先驗取樣，τ = {main_knob_value('tau', profile.evaluation):g}"
+        else:
+            sampler_text = "direct1"
+            setting_text = "一次前向，ψ = ∞（不截斷）"
         records.append({
             "figure_id": "V9",
             "axis": model_axis(model_name),
             "file": path.relative_to(FIGURES_DIR).as_posix(),
             "inputs": [str(directory)],
-            "sampler": f"{vis.lower()}{profile.figures.vis_steps}",
+            "sampler": sampler_text,
             "caption": (
-                f"V9 訓練途中的樣本（{model_name}，**種子 {seed}**，"
-                f"w = {profile.figures.vis_w:g}，{vis}-{profile.figures.vis_steps}）。"
-                f"欄位是 epoch {'、'.join(str(e) for e in epochs)}，每一欄是十個類別各兩張。"
+                f"V9 訓練途中的樣本（{model_name}，**種子 {seed}**，{setting_text}）。"
+                f"欄位是 epoch {'、'.join(str(e) for e in epochs)}，每一欄是十個類別各四張。"
                 "這張圖**不是事後重新取樣的**：每個格子都是訓練當下的 EMA 權重畫的，"
                 "訓練結束後那些權重已經不存在，所以它是唯一能看見「模型何時學會什麼」的東西——"
                 "指標只有訓練結束時的一個數字。各欄共用同一批圖用噪音，"

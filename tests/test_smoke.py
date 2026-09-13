@@ -664,3 +664,91 @@ def test_vae_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) -> None:
             assert report["metadata"]["seeds"]["fit"] == build.fit["seed"]
         else:
             assert build.fit is None and report["metadata"]["seeds"]["fit"] is None
+
+
+def test_gan_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) -> None:
+    """設定 F 的路徑：`train_gan` 四次 G 更新 → 載入 G-EMA → 登錄表的 direct 取樣器（ψ = ∞ 與 ψ = 1）→ 生成集合 → 完整評估。"""
+    import genlab.training as training_module
+    from genlab import registry
+    from genlab.nn.gan import Generator
+    from genlab.training_gan import train_gan
+
+    monkeypatch.setattr(training_module, "CHECKPOINT_DIR", tmp_path / "checkpoints")
+    profile = smoke_profile()
+    cfg = profile.gan
+    device = "cpu"
+    split = Split(images=fake_train.images, labels=fake_train.labels)
+    test_split = Split(images=fake_test.images, labels=fake_test.labels)
+
+    summary = train_gan(
+        config=cfg, model_name="smoke_cgan_sn_pixel", train_seed=0, split=split, device=device,
+    )
+    assert summary["steps"] == summary["expected_steps"] == cfg.budget_updates
+    assert summary["standing_stats"] is not None
+
+    network = load_ema_model(Generator(cfg), summary["checkpoint"], device)
+    loaded = registry.LoadedModel(registry.spec("cgan_sn_pixel"), profile, network, None)
+    assert registry.sample_shape(loaded) == (cfg.z_dim,)
+    assert registry.pixel_transform(loaded) is None  # tanh 已在 [-1, 1]
+    assert registry.sampling_params(loaded) == parameter_count(network)
+
+    judge, _ = train_classifier(
+        split, epochs=profile.judge.epochs, lr=profile.judge.lr, batch_size=profile.judge.batch_size,
+        seed=profile.judge.seed, device=device, cosine_decay=profile.judge.cosine_decay,
+        config=profile.classifier,
+    )
+
+    generated_sets = {}
+    for psi in (profile.evaluation.psi_main, 1.0):
+        cell = Cell.of("cgan_sn_pixel", "direct", 1, "psi", psi, 0)
+        assert cell.axis == "F" and cell.nfe == 1
+        build = registry.build_sampler(cell, loaded, None, device=device)
+        assert build.fit is None
+        images, labels, generation = generate_set(
+            build.sampler,
+            sample_shape=registry.sample_shape(loaded),
+            n_per_class=profile.evaluation.images_per_class,
+            batch_size=profile.evaluation.generation_batch,
+            gen_seed=cell.gen_seed,
+            w=cell.value,
+            device=device,
+            to_pixels=registry.pixel_transform(loaded),
+        )
+        assert images.shape == (10 * profile.evaluation.images_per_class, 1, 28, 28)
+        assert generation["clip_fraction"] == 0.0 and generation["nonfinite_count"] == 0
+        generated_sets[psi] = images
+
+        report = evaluate_generated_set(
+            cell,
+            Split(images=from_uint8(images), labels=labels),
+            generation=generation,
+            judge=judge,
+            real_train=split,
+            real_test=test_split,
+            profile=profile,
+            efficiency=efficiency_report(
+                params=registry.sampling_params(loaded),
+                gflops_forward=registry.probe_gflops(loaded, device),
+                nfe=cell.nfe,
+                train_seconds=summary["total_seconds"],
+                gen_seconds=generation["generation_seconds"],
+                gen_seconds_per_image=generation["generation_seconds_per_image"],
+            ),
+            metadata=metadata_block(
+                start_timestamp=utc_timestamp(), config=profile,
+                seeds={"train": 0, "gen": cell.gen_seed, "tstr": cell.tstr_seed},
+                checkpoint=summary["checkpoint"],
+            ),
+        )
+        assert set(report) == set(CELL_KEYS) and report["valid"] is True
+        assert report["axis"] == "F" and report["knob"] == "psi" and report["w"] is None
+        assert report["knob_value"] == (None if psi == float("inf") else psi)
+        assert report["efficiency"]["nfe"] == 1
+
+    # 同一個 gen_seed 在兩個 ψ 下逐張配對：兩個集合不同（截斷改了 z）但不是完全無關（同一批均勻亂數）
+    a = generated_sets[profile.evaluation.psi_main].float()
+    b = generated_sets[1.0].float()
+    assert not torch.equal(a, b)
+    same_image_gap = (a - b).abs().mean()
+    shuffled_gap = (a - b.roll(1, dims=0)).abs().mean()
+    assert same_image_gap < shuffled_gap
