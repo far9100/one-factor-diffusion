@@ -4,6 +4,10 @@
 區段 `## YYYY-MM-DD` 由新到舊，`NN` 為當日流水號，`action` 取 plan／add／debug／refactor／test／audit。
 日期是紀錄識別碼，不是時程。
 
+## 2026-09-14
+
+- `2026-09-14-01` add — Phase 8 任務 1(d)：一次前向的取樣器與事後密度。`baselines/samplers.py`：`prior_sampler`（z = τ·ε，同一批 ε 乘不同 τ）、`direct_sampler`（G(z, y)，z 由同一批均勻亂數經截斷常態的反 CDF z = √2·erfinv((2u − 1)·erf(ψ/√2)) 反解，ψ = ∞ 走同一條式子等於標準常態，跨 ψ 逐張配對；F0 的均勻 z 只接受 ψ = ∞）、`density_sampler`（`gauss`／`gmm` 沒有旋鈕，id 裡的 tau 必須是 1.0 否則報錯）、`truncated_normal_from_uniform`（float64 計算、u 夾在 [2⁻²⁴, 1 − 2⁻²⁴]、有限 ψ 最後夾一次 [−ψ, ψ]）、`unit_to_signed`（[0, 1] → [−1, 1]，sigmoid 模型在 `to_pixels` 鉤子裡走它，`to_uint8` 不動）。`baselines/density.py`：`posterior_means`、`fit_class_gaussian`（float64、無偏共變異 + ridge、Cholesky、失敗不做替代）、`fit_gmm`（對角、k-means++ 初始化、固定步數、變異數地板、空分量以最解釋不了的點重播種）、`fit_class_gmm`、`ClassGaussian`／`ClassGMM.sample`（亂數在 generator 的裝置上抽）。**與 Brock et al. 2019 的差異**：原文的截斷是重抽樣，這裡用反 CDF 才能配對。測試 +24（`test_samplers.py` 12、`test_density.py` 12）：|z| ≤ ψ、ψ = ∞ 對 `torch.special.ndtri` 1e-9 內、ψ = 2 每維截掉 1 − erf(√2) ≈ 4.55 %、同 u 符號不變且 |z| 隨 ψ 單調、u 為 0 或 1 時值有限、τ = 0.5 的樣本恰為 τ = 1 的一半、sigmoid 輸出經 `unit_to_signed` 後 `clip_fraction == 0`、EM 在三分量合成混合上均值誤差 < 0.05、權重 < 0.02、對數似然逐步不減、K = 1 等於閉式 MLE、逐類高斯還原已知的均值與共變異。全套 389 個通過。
+
 ## 2026-09-13
 
 - `2026-09-13-04` add — Phase 8 任務 1(c)：schema。`report.CELL_KEYS` 在 `w` 後插入 `knob`、`knob_value`（ψ = ∞ 寫 null，讀取端由 `cell_id` 還原）；`memorization.nearest` 的選格條件由 `cell.w == w_main` 改為 `cell.is_main(cfg)`，三種旋鈕的主值格位都記 16 筆；`evaluate_generated_set(..., conditional=False)` 是無條件格位（C-link 的 `prior`）的路徑：`tstr`／`trts` 為 null、逐類 PRDC 改用 judge 對每張影像的預測分類並在 `features.prdc.labels_source` 記 `"judge"`（其餘格位記 `"conditioning"`）；`prdc_per_class` 對生成樣本不到 k + 1 張的類別記四個 0 而不是整格失敗（只有 judge 分類的無條件格位走得到）。`utils.py` 加 `PHASE8_DIR`、`ABLATION_CELLS_DIR`、`ABLATION_TRAIN_DIR`、`VAE_LIKELIHOOD_DIR`，`SEED_KEYS` 加 `fit`（密度擬合的種子；其他格位為 None）。測試 +5：Phase 8 格位的 `knob`／`knob_value`、ψ = ∞ 的 null 與還原、無條件報告的鍵集、`conditional=False` 的完整路徑（未訓練的 judge、fixture）、整類缺席的 PRDC。全套 365 個通過。
