@@ -28,7 +28,7 @@ th:first-child, td:first-child { text-align: left; }
 th { background: #f4f4f2; }
 </style></head><body>
 <h1>genlab：MNIST 上的生成模型實作</h1>
-<p class="meta">commit <code>affdb35e6ebabe9b72506b108f2b2a107f8a07f8</code>．產生於 2026-09-13T17:45:49+00:00．本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>
+<p class="meta">commit <code>6010b023b20bf5978bc5812dd17b3c4382b3dcd3</code>．產生於 2026-09-13T17:48:19+00:00．本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>
 <p>這是本地檢視頁（plan.md §4.10 的檢視頁）：只用相對路徑、不連任何外部資源。圖上的中文說明都在這裡，PNG 內只有 ASCII 標籤——matplotlib 的預設字型沒有中文字符，燒進圖裡會讓它在別台機器上變成空框。</p>
 <p><strong>目前進度：</strong>已訓練 <code>cvae_cb_pixel_s0</code>、<code>cvae_cb_pixel_s1</code>、<code>cvae_cb_pixel_s2</code>、<code>ddpm_dit_pixel_s0</code>、<code>ddpm_dit_pixel_s1</code>、<code>ddpm_dit_pixel_s2</code>、<code>ddpm_unet_latent_s0</code>、<code>ddpm_unet_latent_s1</code>、<code>ddpm_unet_latent_s2</code>、<code>ddpm_unet_pixel_s0</code>、<code>ddpm_unet_pixel_s1</code>、<code>ddpm_unet_pixel_s2</code>、<code>fm_unet_pixel_s0</code>、<code>fm_unet_pixel_s1</code>、<code>fm_unet_pixel_s2</code>（外加自編碼器 <code>ae_s0</code>）。已評估 <strong>129/147</strong> 個格位（有效 129）。尚未開始：設定 F：GAN、診斷 F0：2014 年的 MLP GAN。</p>
 <h2>訓練</h2>

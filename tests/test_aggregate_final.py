@@ -237,3 +237,18 @@ def test_f6_ignores_training_summaries_of_non_diffusion_models(tmp_path, monkeyp
     record = aggregate.make_f6([])
     assert record is not None and (tmp_path / "figures" / record["file"]).exists()
     assert "cvae" not in record["caption"]
+
+
+def test_main_table_formats_one_shot_scale_numbers_with_significant_digits() -> None:
+    """一次前向的模型每張 0.03 GFLOPs、整個集合 0.2 秒：擴散尺度的 `{:.1f}`／`{:.0f}` 會印成 0.0 與 0，
+    這兩欄改成低於 10 就用有效位數；擴散的列（數百以上）一個字都不變。"""
+    cell = _phase8_cell("cvae_cb_pixel", "prior", 1.0, 0, 0.9)
+    cell["efficiency"] = {"gflops_forward": 0.0294, "nfe": 1, "params": 1784357, "train_seconds": 84.0, "gen_seconds": 0.16}
+    body = "\n".join(aggregate.main_table_body([cell], 2.0))
+    e_row = next(line for line in body.splitlines() if line.startswith("| E: VAE"))
+    assert "| 1,784,357 | 0.0294 | 1 | 84 | 0.16 |" in e_row
+    diffusion = _cell("ddpm_unet_pixel", "ancestral", 1000, 2.0, 0, 0.97, 28.0)
+    diffusion["efficiency"] = {"gflops_forward": 2.8236, "nfe": 2000, "params": 12517761, "train_seconds": 1683.4, "gen_seconds": 4884.2}
+    body = "\n".join(aggregate.main_table_body([diffusion], 2.0))
+    base_row = next(line for line in body.splitlines() if line.startswith("| baseline"))
+    assert "| 12,517,761 | 5647.2 | 2000 | 1683 | 4884 |" in base_row

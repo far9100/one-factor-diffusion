@@ -308,13 +308,24 @@ MAIN_COLUMNS = [
     ("coverage", "features.prdc.coverage", ".3f"),
     ("mem_rate", "memorization.mem_rate", ".4f"),
 ]
+def _scaled(large: str, small: str, threshold: float = 10.0):
+    """兩段式格式：大於門檻用擴散尺度的格式，小於門檻用有效位數——
+    一次前向的模型每張 0.03 GFLOPs、整個集合 0.2 秒，用 `{:.1f}` 與 `{:.0f}` 會印成 0.0 與 0。"""
+    return lambda value: format(value, large) if abs(value) >= threshold else format(value, small)
+
+
 MAIN_SINGLE = [
     ("參數", "efficiency.params", "{:,}"),
-    ("GFLOPs/張", None, "{:.1f}"),
+    ("GFLOPs/張", None, _scaled(".1f", ".3g")),
     ("NFE", "efficiency.nfe", "{}"),
     ("訓練秒數", "efficiency.train_seconds", "{:.0f}"),
-    ("生成秒數", "efficiency.gen_seconds", "{:.0f}"),
+    ("生成秒數", "efficiency.gen_seconds", _scaled(".0f", ".2g")),
 ]
+
+
+def format_single(fmt, value) -> str:  # noqa: ANN001
+    """`MAIN_SINGLE` 的格式可以是 str.format 的樣板或一個可呼叫物。"""
+    return fmt(value) if callable(fmt) else fmt.format(value)
 # `.md` 用顯示標題，`.csv` 的欄名是 §4.8 的識別字（§2.2 第 2 條：JSON 鍵與欄位名一律英文）。
 CSV_KEYS = {
     "TSTR": "tstr",
@@ -447,7 +458,7 @@ def main_table_body(cells: list[dict], w_main: float, evaluation=None) -> list[s
             cells_out.append(format_pm(*row["metrics"][title], spec))
         for title, _, fmt in single:
             value = row["single"][title]
-            cells_out.append(fmt.format(value) if value is not None else "—")
+            cells_out.append(format_single(fmt, value) if value is not None else "—")
         lines.append("| " + " | ".join(cells_out) + " |")
 
     lines += ["", "## 參考列", ""]
