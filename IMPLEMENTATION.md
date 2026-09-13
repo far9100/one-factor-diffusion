@@ -1,0 +1,1675 @@
+# genlab 程式細節與訓練流程
+
+本文件走讀倉庫裡的每一個模組與腳本，說明四個擴散網路是怎麼被程式訓練出來、
+怎麼取樣、怎麼被評估成 108 格的結果。它與其他三份文件的分工：
+
+| 文件 | 角色 |
+|---|---|
+| `plan.md` | 規範：協定常數、實驗矩陣、phase 與驗收條件。本文件引用它的章節（§x.y）時指的都是 plan.md。 |
+| `README.md` | 使用說明：指令、主表、復現指南。 |
+| `CHANGELOG.md` | 唯一的紀錄：每個數字怎麼來、當時怎麼解讀、計畫沉默處的決定。 |
+| 本文件 | 程式怎麼寫：每個檔案做什麼、關鍵公式在哪一行、訓練迴圈的每一步順序。 |
+
+本文件只描述程式行為與協定常數，不引用任何量測結果；量測值一律指向 `results/` 下的
+JSON 或 CHANGELOG 的條目。凡程式與 plan.md 或 docstring 有出入，以程式為準，並在
+第 14 節集中列出。散文為繁體中文，識別字、旗標與 JSON 鍵保留英文（§2.2 第 2 條）。
+
+建議閱讀順序：先看第 1 節的全景與資料流，再依「設定 → 資料 → 種子 → 網路 → 擴散數學 →
+訓練 → 生成 → 評估」的順序讀；第 10 到 13 節是編排、圖表與測試，第 15 節是速查附錄。
+
+---
+
+## 1. 全景
+
+### 1.1 目錄與模組職責
+
+```
+src/genlab/
+  config.py            所有協定常數的唯一定義點；Profile 與 smoke profile
+  data.py              MNIST 載入、[-1, 1] 與 uint8 互換、類別平衡子集、批次迭代
+  utils.py             執行環境、derive_seed、metadata 區塊、JSON 讀寫、ClipStats、計時
+  matrix.py            108 格的枚舉、cell id 文法、全部推導種子
+  training.py          四個擴散網路共用的訓練迴圈（AdamW、EMA、checkpoint、續跑、快照鉤子）
+  generate.py          一個格位的生成集合：批次取樣、clamp 與 uint8 量化、sidecar JSON
+  nn/
+    embeddings.py      正弦時間步嵌入、類別嵌入（含 null token）、2-D sin-cos 位置嵌入
+    blocks.py          U-Net 元件：GroupNorm、條件殘差區塊、顯式注意力、上下採樣
+    unet.py            基準 U-Net（基準、軸向 A、B、C 共用）
+    dit.py             DiT：patchify、adaLN-Zero、顯式注意力、unpatchify（軸向 D）
+    autoencoder.py     KL 正規化自編碼器（軸向 C 第一階段）
+    classifier.py      分類器 CNN：judge、TSTR 分類器、FD/PRDC 的特徵空間
+  diffusion/
+    schedule.py        線性 β 排程與所有預算量、q_sample、後驗係數
+    cfg.py             classifier-free guidance：guided_prediction 與 drop_labels
+    ddpm.py            ε 預測損失、祖先取樣
+    ddim.py            DDIM 子序列、係數、確定性取樣（軸向 A）
+    flow.py            Flow Matching 損失、Euler 取樣（軸向 B）
+    latent.py          LatentWrapper、latent_loss_fn（軸向 C）
+  eval/
+    classifier_metrics.py  train_classifier、tstr、trts、load_judge
+    feature_metrics.py     feature_stats、frechet_distance、knn_radius、prdc、prdc_per_class
+    memorization.py        nearest_neighbour、calibrate、memorization_report
+    efficiency.py          parameter_count、FLOPs、efficiency_report
+    report.py              CELL_KEYS、evaluate_generated_set、build_cell_report
+scripts/
+  env_check.py         新機器第一個跑的：CUDA、sm_120、核心啟動
+  model_report.py      參數量與 FLOPs；DiT 的參數配平
+  reference.py         judge、真實天花板、metric sanity、損失地板
+  train.py             訓練一個擴散網路（四個 --model）
+  train_ae.py          訓練自編碼器、量 scale_factor、重建閘門
+  sample.py            從 checkpoint 取樣成 10×8 網格
+  evaluate.py          一個 cell id → 生成（若缺）→ 評估 → cell JSON
+  run_matrix.py        108 格的執行器：--list / --dry-run / --run / --missing
+  figures.py           V 系列圖（讀 checkpoint 與生成集）
+  aggregate.py         表格、F 系列圖、index.html（只讀 results/）
+  reproduce.sh         七個階段的固定順序
+tests/                 25 個測試檔，CPU、合成資料
+results/               cells/ train/ reference/ tables/（JSON 與表格入版控）
+figures/               PNG、figures_log.json、index.html（入版控）
+checkpoints/ data/ samples/ generated/   忽略
+```
+
+### 1.2 資料流
+
+```
+MNIST (torchvision) --data.load_split--> Split[-1,1] float32 (N,1,28,28)
+        |
+        |  scripts/reference.py --judge                 -> checkpoints/judge.pt, results/reference/judge.json
+        |  scripts/train_ae.py                          -> checkpoints/ae_s0.pt (含 scale_factor), results/train/ae_s0.json
+        |  scripts/train.py --model M --train-seed s    -> checkpoints/M_s{s}.pt (含 ema), results/train/M_s{s}.json, samples/M_s{s}/epoch_e.png
+        v
+scripts/evaluate.py --cell {cell_id}
+   parse_cell_id -> Cell(model, sampler, steps, w, train_seed)
+   load_ema_model(checkpoint)      [軸向 C 另載入 ae_s0 成 LatentWrapper]
+   generate.generate_set(sampler)  -> generated/{cell_id}.pt (uint8) + .json (sidecar, git_commit)
+   eval.report.evaluate_generated_set -> results/cells/{cell_id}.json   [永不覆寫]
+        |
+        |  scripts/run_matrix.py --run   對 108 格逐一以子行程呼叫 evaluate.py，已有 JSON 者跳過
+        v
+scripts/aggregate.py   只讀 results/  -> results/tables/*, figures/F*.png, figures/index.html, README 標記區塊
+scripts/figures.py     讀 checkpoint 與 generated/ -> figures/V*.png, figures/figures_log.json
+```
+
+兩條不變量貫穿全部程式（§4.10 規則 1）：表格與 F 圖裡的每個數字只來自 `results/`；
+V 圖裡的每張影像只來自儲存的生成集合，或 checkpoint 加上記錄在 `figures_log.json` 的種子。
+
+### 1.3 相依與「從零寫」的邊界
+
+`pyproject.toml` 只允許 `torch`、`torchvision`、`numpy`、`tqdm`、`matplotlib` 與開發用的
+`pytest`（§2.1）。程式碼實際用到 torchvision 的只有兩處：`data.load_split` 的
+`torchvision.datasets.MNIST`，以及 `utils.save_image_grid` 的 `make_grid` / `save_image`。
+
+以下全部在本倉庫內實作，不從函式庫匯入：正弦時間步嵌入、殘差區塊、注意力（顯式 q/k/v
+矩陣乘法與 softmax，不用 `nn.MultiheadAttention`、`nn.TransformerEncoderLayer` 或
+`F.scaled_dot_product_attention`）、U-Net、DiT、自編碼器、分類器、雜訊排程、三個取樣器、
+guidance、Flow Matching 損失、EMA、Fréchet 距離（`torch.linalg.eigh`，不用 scipy）、PRDC、
+TSTR/TRTS、記憶化檢查。允許直接用的基本層：`nn.Conv2d`、`nn.Linear`、`nn.GroupNorm`、
+`nn.LayerNorm`、`nn.Embedding`、激活函數、分類器內的 `nn.BatchNorm2d`，以及
+`torch.utils.flop_counter.FlopCounterMode`。沒有任何預訓練權重。
+
+### 1.4 執行環境
+
+每支腳本開頭呼叫 `utils.setup_runtime()`，它做兩件事：
+
+- `force_utf8_console()`：把 `sys.stdout` 與 `sys.stderr` 重設為 UTF-8 並開啟
+  `line_buffering`。前者解決 Windows cp950 下中文變亂碼，後者解決輸出被導向檔案時
+  整塊緩衝、跑一小時卻看不到任何進度。
+- `setup_numerics()`：開啟 TF32。若 `torch.backends.cuda.matmul` 有 `fp32_precision`
+  屬性（PyTorch 2.9 起），設 `matmul.fp32_precision = "tf32"` 與
+  `cudnn.conv.fp32_precision = "tf32"`；否則回退到 `allow_tf32 = True`。兩組旗標絕不同時設。
+  回傳實際用到的 API 名稱。
+
+`scripts/env_check.py` 是新機器上第一個要跑的腳本，它不匯入 `genlab`。它印出 Python、
+torch、CUDA、cuDNN、torchvision 版本，查 `torch.cuda.get_device_capability()` 並由它組出
+`sm_{major}{minor}`（RTX 5070 是 `sm_120`），檢查該字串在 `torch.cuda.get_arch_list()` 裡，
+然後真的跑一次 512×512 矩陣乘法與一次 `Conv2d(1, 64, 3)` 對 (8, 1, 28, 28) 的卷積。理由：
+wheel 缺該架構時 `import torch` 與 `is_available()` 都會成功，失敗只在第一次核心啟動時出現。
+CUDA 不可用或架構不在清單裡就非零退出。它接受 `--smoke` 但無作用，不寫任何 JSON。
+
+---
+
+## 2. 設定與常數（`src/genlab/config.py`）
+
+plan.md §4 的每個數字只在這個檔案出現一次，其他模組一律讀它；`utils.metadata_block()`
+再把整份 `Profile` 寫進每個結果 JSON 的 `metadata.config`，所以任何數字都能回推到產生它的
+參數。所有 dataclass 都是 `frozen=True`；`dataclasses.replace` 由這裡再匯出，腳本用它
+改單一欄位（例如潛空間 U-Net 的進出通道）。
+
+### 2.1 各 dataclass 與預設值
+
+`ScheduleConfig`（§4.3）
+
+| 欄位 | 預設 |
+|---|---|
+| `num_timesteps` | 1000 |
+| `beta_start` | 1e-4 |
+| `beta_end` | 0.02 |
+| `MAX_BETA` | 0.999（夾上端用） |
+
+類別方法 `for_timesteps(T)`：`scale = 1000 / T`，回傳
+`beta_start = min(1e-4 · scale, MAX_BETA)`、`beta_end = min(0.02 · scale, MAX_BETA)`。
+目的是保住 Σβ（也就是 ᾱ_T 的量級）：T = 50 而端點不縮放時 √ᾱ_T ≈ 0.78，x_T 還留著大部分
+訊號，排程索引寫反也測不出來。
+
+`UNetConfig`（§4.4）
+
+| 欄位 | 預設 |
+|---|---|
+| `in_channels` / `out_channels` | 1 / 1 |
+| `base_channels` | 64 |
+| `channel_mults` | (1, 2, 4) |
+| `num_res_blocks` | 2 |
+| `num_groups` | 8 |
+| `attention_levels` | (1,) |
+| `attention_in_bottleneck` | True |
+| `num_heads` | 4 |
+| `time_embed_dim` | 256 |
+| `num_classes` | 10（嵌入表 11 項，索引 10 是 null token） |
+
+`DiTConfig`（§4.4）
+
+| 欄位 | 預設 |
+|---|---|
+| `image_size` | 28 |
+| `in_channels` | 1 |
+| `patch_size` | 2 |
+| `hidden_size` | 256 |
+| `num_heads` | 4 |
+| `depth` | 10 |
+| `mlp_ratio` | 4.0 |
+| `time_embed_dim` | 256 |
+| `num_classes` | 10 |
+
+`depth = 10` 不是設計值，是 `scripts/model_report.py --match-unet` 在 d、heads、p 固定下
+掃 N 得到的（見第 10.5 節），候選與選中的理由記在 `results/reference/dit_matching.json`。
+
+`AEConfig`（§4.4）
+
+| 欄位 | 預設 |
+|---|---|
+| `in_channels` | 1 |
+| `channels` | (32, 64, 128) |
+| `z_channels` | 4 |
+| `beta_kl` | 1e-4 |
+| `num_groups` | 8 |
+
+`ClassifierConfig`（§4.4）
+
+| 欄位 | 預設 |
+|---|---|
+| `channels` | (32, 64, 128) |
+| `pool_after` | (True, True, False) |
+| `adaptive_size` | 4 |
+| `feature_dim` | 256 |
+| `dropout` | 0.5 |
+| `num_classes` | 10 |
+
+`TrainConfig`（§4.5，protocol constant，四個擴散網路完全相同）
+
+| 欄位 | 預設 |
+|---|---|
+| `batch_size` | 128 |
+| `epochs` | 40 |
+| `lr` | 2e-4 |
+| `betas` | (0.9, 0.999) |
+| `weight_decay` | 0.0 |
+| `grad_clip` | 1.0 |
+| `ema_decay` | 0.999 |
+| `p_uncond` | 0.1 |
+| `drop_last` | True |
+| `train_images` | None（用完整 60,000 張） |
+
+`AETrainConfig`：`batch_size = 128`、`epochs = 30`、`lr = 1e-3`，無 EMA。
+
+`JudgeConfig`：`batch_size = 64`、`epochs = 20`、`lr = 1e-3`、`cosine_decay = True`、
+`seed = 12345`、`min_test_accuracy = 0.99`、`enforce_min_accuracy = True`。
+
+`EvalConfig`（§4.6、§4.7）
+
+| 欄位 | 預設 |
+|---|---|
+| `images_per_class` | 1000 |
+| `generation_batch` | 250 |
+| `tstr_epochs` / `tstr_lr` / `tstr_batch_size` / `tstr_cosine_decay` | 20 / 1e-3 / 64 / True |
+| `prdc_k` | 5 |
+| `fd_ridge` | 1e-6 |
+| `mem_percentile` | 1.0 |
+| `mem_calibration_split` | 0.5 |
+| `mem_hist_bins` / `mem_hist_max` | 64 / 8.0 |
+| `w_grid` | (1.0, 1.5, 2.0, 3.0, 5.0, 8.0) |
+| `w_main` | 2.0 |
+| `step_grid` | (10, 20, 50, 100) |
+| `ancestral_steps` | 1000 |
+
+`generation_batch` 是 250 而不是 §4.6 寫的 1000。docstring 記的理由：注意力分數矩陣是顯式張量
+（(B·heads, 196, 196)，有 guidance 時等效批次翻倍），而且在這台 GPU 上實測 batch 250
+每張影像反而比 1000 快；§4.6 本來就允許減半並把實際批次記進 metadata（`generation.generation_batch`）。
+
+`FigureConfig`：`vis_steps = 50`、`vis_w = 2.0`、`snapshot_epochs = (1, 2, 5, 10, 20, 40)`。
+這些不是評估協定的一部分，改了不會動任何指標。
+
+`Profile` 把上面全部綁在一起：`name`、`smoke`、`schedule`、`unet`、`dit`、`ae`、
+`classifier`、`train`、`ae_train`、`judge`、`evaluation`、`figures`。
+
+### 2.2 smoke profile
+
+`get_profile(smoke)` 是每支腳本 `--smoke` 旗標的唯一入口。`smoke_profile()` 覆寫：
+
+| 項目 | 正式 | smoke | 理由 |
+|---|---|---|---|
+| 排程 | T = 1000 | `ScheduleConfig.for_timesteps(50)`，端點 2e-3 / 0.4 | 保住 √ᾱ_T ≈ 3e-3，索引錯誤仍會被抓 |
+| U-Net | base 64 | base 16 | 縮小 |
+| DiT | d 256, N 10 | d 32, N 2 | 縮小 |
+| AE | (32, 64, 128) | (8, 16, 32) | 縮小 |
+| 訓練 | 40 epoch, EMA 0.999 | 1 epoch, EMA 0.9, `train_images = 512` | 512 張只有 4 步，0.999⁴ 會讓 EMA 權重 99.6% 還是初始化值 |
+| AE 訓練 | 30 epoch | 2 epoch | |
+| judge | 20 epoch, 門檻 99% | 2 epoch, `enforce_min_accuracy = False` | 兩個 epoch 打不到 99% |
+| 評估 | 1000/類, batch 250, TSTR 20 epoch, step_grid 4 點, ancestral 1000 | 10/類, batch 50, TSTR 2 epoch, `step_grid = (10,)`, `ancestral_steps = 50` | `ancestral_steps` 必須等於 T，否則 `evaluate.build_sampler` 會擋下祖先取樣的格位 |
+| 圖 | vis 50 步, 六個快照 epoch | vis 5 步, `snapshot_epochs = (1,)` | 只跑一個 epoch |
+
+沒改的：batch 128、lr 2e-4、p_uncond 0.1、grad_clip 1.0、w_grid、AE 的 lr 與 batch、分類器設定。
+全部跑在測試的合成 fixture 上（第 13 節），不下載資料。
+
+---
+
+## 3. 資料（`src/genlab/data.py`）
+
+三件事在這裡定案：
+
+1. **數值範圍**：影像一律是 float32 的 (N, 1, 28, 28)，落在 [-1, 1]。前向過程
+   `x_t = √ᾱ_t·x_0 + √(1−ᾱ_t)·ε` 假設 x_0 的尺度與標準常態相當；[0, 1] 會讓訊號有非零均值。
+2. **uint8 是唯一的儲存格式**，真實資料與生成資料走同一條轉換路徑，量化差異才不會混進指標。
+3. **不用 `DataLoader`**：整個 split 常駐裝置記憶體，批次由一個 `torch.Generator` 的
+   permutation 切出。Windows 上 worker 是 spawn，`num_workers > 0` 每個 epoch 都要重啟行程。
+
+### 3.1 `Split`
+
+frozen dataclass，欄位 `images`、`labels`。`__post_init__` 檢查形狀 (N, 1, 28, 28)、
+標籤數相符、標籤 dtype 為 int64。方法 `__len__`、`to(device)`、`class_counts()`
+（`bincount(minlength=10)`）。
+
+### 3.2 uint8 往返
+
+```python
+def from_uint8(images):  # uint8 -> float32 [-1, 1]
+    return images.to(torch.float32).div_(255.0).mul_(2.0).sub_(1.0)
+
+def to_uint8(images):    # float [-1, 1] -> uint8；clamp 只在這裡
+    scaled = images.detach().to(torch.float32).add(1.0).mul(127.5)
+    return scaled.round_().clamp_(0.0, 255.0).to(torch.uint8)
+```
+
+`to_uint8` 是整個專案唯一 clamp 的地方（§4.6）。取樣器不 clamp，因為潛空間取樣器的輸出是潛碼。
+
+### 3.3 `load_split(split, *, root="data", download=True, device=None)`
+
+直接建 `torchvision.datasets.MNIST`；不自己實作鏡像回退，因為現行 torchvision 的
+`MNIST.mirrors` 已把 ossci 鏡像排第一並用內建 md5 驗證。下載失敗時包成 `RuntimeError`，
+訊息列出鏡像清單並說明手動放檔到 `data/MNIST/raw/` 後以 `download=False` 重跑。取
+`dataset.data`（(N, 28, 28) uint8）與 `dataset.targets`，不逐項走 PIL；斷言筆數等於
+`EXPECTED_SIZES`（train 60,000、test 10,000）；`from_uint8(raw.unsqueeze(1))` 後包成 `Split`。
+
+### 3.4 `per_class_subset(split, n_per_class, seed)`
+
+CPU `torch.Generator().manual_seed(seed)`；對每個類別取 `nonzero` 的索引池，
+`randperm` 後取前 `n_per_class`；十類串接後再用同一個 generator 打散一次（否則標籤是排序好的
+區塊，沒有 shuffle 的下游批次會看到病態排列）。真實天花板、smoke 子集、閘門的子集都靠它。
+
+### 3.5 `iter_batches(split, batch_size, *, generator, shuffle=True, drop_last=True)`
+
+```python
+order = torch.randperm(n, generator=generator, device=generator.device)  # shuffle=False 則 arange
+order = order.to(split.images.device)
+limit = (n // batch_size) * batch_size if drop_last else n
+for start in range(0, limit, batch_size):
+    index = order[start : start + batch_size]
+    yield split.images[index], split.labels[index]
+```
+
+呼叫端把同一個 generator 跨 epoch 持續使用，整個訓練的資料順序由那一個種子決定。
+`drop_last=True` 讓每個 epoch 恰好 ⌊N / batch⌋ 步，訓練預算是精確的
+40 × ⌊60000 / 128⌋ = 40 × 468 = 18,720 步。`steps_per_epoch(n, batch_size, drop_last)`
+回傳 `n // batch_size` 或向上取整。
+
+---
+
+## 4. 隨機性與種子
+
+### 4.1 `derive_seed` 與 `seed_everything`（`utils.py`）
+
+```python
+def derive_seed(key: str) -> int:
+    return int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:8], 16)
+```
+
+取 sha256 前 8 個十六進位字元（< 2³²），`numpy.random.seed` 的上限剛好是 2³²−1。
+每個種子都來自一個具名字串，看到 `gen|ddpm_unet_pixel|s0` 就知道它是什麼。
+
+`seed_everything(seed)` 播種 `random`、`numpy.random`、`torch.manual_seed`、
+`torch.cuda.manual_seed_all`。**不**強制 cuDNN deterministic：§2.3 只要求種子來源可追溯，
+結論建立在三個訓練種子的 mean ± std 上。
+
+### 4.2 訓練種子與推導種子總表
+
+訓練種子是整數 0、1、2（`matrix.TRAIN_SEEDS`）。其餘全部由 `derive_seed` 推導：
+
+| 用途 | 鍵字串 | 定義處 |
+|---|---|---|
+| 模型初始化 | 直接 `seed_everything(train_seed)` | `training.train` |
+| 訓練資料順序 | `data\|{run_name}\|s{train_seed}` | `training.data_generator_seed` |
+| 訓練的雜訊、時間步、標籤丟棄、AE 後驗取樣 | `noise\|{run_name}\|s{train_seed}` | `training.noise_generator_seed` |
+| 訓練途中快照的固定噪音（V9） | `figure\|V9` | `scripts/train.py` |
+| 生成集合的初始雜訊 | `gen\|{model}\|s{train_seed}` | `matrix.gen_seed` |
+| TSTR 分類器 | `tstr\|{cell_id}` | `matrix.tstr_seed` |
+| 真實天花板第 i 次的子集 | `real_ceiling\|subset\|{i}` | `matrix.real_ceiling_subset_seed` |
+| 真實天花板第 i 次的 TSTR | `real_ceiling\|tstr\|{i}` | `matrix.real_ceiling_tstr_seed` |
+| 估 scale_factor 那一遍 | `ae_scale\|s{train_seed}` | `matrix.ae_scale_seed` |
+| 記憶化的半分切分 | `memorization\|split` | `matrix.memorization_split_seed` |
+| AE 訓練的資料順序 / 雜訊 | `ae_data\|s{seed}` / `ae_noise\|s{seed}` | `scripts/train_ae.py` |
+| AE 重建閘門 | `ae_gate\|s{seed}` | `scripts/train_ae.py` |
+| 損失地板的潛碼取樣 | `reference\|floors` | `scripts/reference.py` |
+| sanity 的兩半 / 雜訊 / FD 地板 | `sanity\|halves`、`sanity\|noise`、`fd_floor\|n{n}\|d{draw}` | `scripts/reference.py` |
+| 每張 V 圖的噪音 | `figure\|{figure_id}` | `scripts/figures.py` |
+| judge | 固定 12345 | `JudgeConfig.seed` |
+
+`run_name` 在正式訓練等於模型名，smoke 時是 `smoke_{model}`（第 7.3 節）。
+
+三個設計要點：
+
+- `gen_seed` 刻意不依賴 `steps` 與 `w`：DDIM（η = 0）與 Euler 是確定性映射 x_T → x_0，
+  步數曲線要看的是同一條軌跡隨 N 收斂；每個訓練網路一批雜訊，整組曲線就是配對比較。
+- `real_ceiling_subset_seed(index)` 一定要把索引內插進字串，否則三次重複逐位元相同，
+  天花板的標準差恆為 0。
+- 訓練的三個亂數源分開（初始化、資料順序、雜訊），換資料順序不會連帶改變抽到的雜訊。
+
+---
+
+## 5. 網路（`src/genlab/nn/`）
+
+### 5.1 `embeddings.py`
+
+`sinusoidal_embedding(timesteps, dim, max_period=10_000.0)`：(N,) → (N, dim)。
+`dim` 必須是偶數。頻率在 log 空間建成幾何級數，從 1 到 1/max_period：
+
+```python
+half = dim // 2
+exponent = -math.log(max_period) * torch.arange(half, dtype=torch.float32) / half
+freqs = torch.exp(exponent)
+args = timesteps.to(torch.float32).unsqueeze(1) * freqs.unsqueeze(0)
+return torch.cat([torch.cos(args), torch.sin(args)], dim=1)
+```
+
+輸出順序是 **[cos, sin]**（餘弦在前）。它接受浮點輸入：DDPM/DDIM 傳 int64 的 0..T−1，
+Flow Matching 傳 `t × 1000` 的 float；兩者共用同一個嵌入。
+
+`TimestepEmbedding(dim, hidden=None, sin_dim=None)`：`sinusoidal_embedding(t, sin_dim)` 接
+`Linear(sin_dim, hidden) → SiLU → Linear(hidden, dim)`；`hidden` 與 `sin_dim` 預設等於 `dim`。
+`sin_dim` 讓 DiT 能「正弦 256 維再 MLP 到 d」，而 U-Net 那條路徑一個位元都沒變。
+
+`ClassEmbedding(num_classes, dim)`：`nn.Embedding(num_classes + 1, dim)`；
+`self.null_index = num_classes`（= 10），也就是表的最後一列。
+
+`ConditioningEmbedding(dim, num_classes, sin_dim=None)`：`forward(t, y) = time(t) + label(y)`。
+相加而非串接，每個殘差區塊只需一個投影。U-Net 用它；DiT 自己在 forward 裡做同樣的相加。
+
+`sincos_2d_embedding(height, width, dim)`：(height·width, dim)，`dim` 必須是 4 的倍數。
+前半維度編碼列座標、後半編碼行座標，各走 `sinusoidal_embedding(arange, dim // 2)`，
+攤平順序是**列優先**，必須與 `dit.patchify` 一致；不一致不會報錯，只會讓每個 patch 拿到
+別人的位置。固定而非可學。
+
+### 5.2 `blocks.py`
+
+`normalization(channels, num_groups)`：`nn.GroupNorm`；通道數不能被群數整除時退化成
+`gcd(channels, num_groups) or 1` 群。不用 BatchNorm，因為擴散的 batch 混雜各種時間步，
+且取樣時 batch 大小與訓練不同。
+
+`ResidualBlock(in_channels, out_channels, cond_dim, num_groups=8)`：
+
+```python
+h = self.conv1(F.silu(self.norm1(x)))
+h = h + self.cond_proj(F.silu(cond))[:, :, None, None]   # 條件向量投影成逐通道偏置
+h = self.conv2(F.silu(self.norm2(h)))
+return h + self.skip(x)                                    # 通道數不同時 skip 是 1×1 conv
+```
+
+`AttentionBlock(channels, num_heads=4, num_groups=8)`：`to_qkv` 是 `Conv2d(C, 3C, 1)`，
+`proj` 是 `Conv2d(C, C, 1)` 且**零初始化**（weight 與 bias），區塊在初始化時是恆等映射。
+
+```python
+qkv = self.to_qkv(self.norm(x))                                   # (B, 3C, H, W)
+qkv = qkv.reshape(b, 3, heads, head_dim, n).permute(1, 0, 2, 4, 3)  # 3 × (B, heads, N, head_dim)
+q, k, v = qkv[0], qkv[1], qkv[2]
+scores = torch.matmul(q, k.transpose(-1, -2)) / math.sqrt(head_dim)
+attn = torch.softmax(scores, dim=-1)
+out = torch.matmul(attn, v).transpose(-1, -2).reshape(b, c, h, w)
+return x + self.proj(out)
+```
+
+分數矩陣 (B·heads, N, N) 是實體張量，生成批次據此挑選。`naive_attention_reference(block, x)`
+是逐頭迴圈的對照實作，測試要求兩者逐元素相符（頭軸與空間軸弄反不會改變形狀）。
+
+`Downsample(channels)`：`Conv2d(C, C, 3, stride=2, padding=1)`。
+`Upsample(channels)`：`forward(x, size)` 先 `F.interpolate(x, size=size, mode="nearest")`
+再 `Conv2d(C, C, 3, padding=1)`。插值到**指定尺寸**而不是固定放大兩倍：28→14→7 回得去，
+7→4→2 回不去（4 的兩倍是 8）。
+
+### 5.3 `unet.py`
+
+`UNet(config)`。以預設值：`channels = [64, 128, 256]`、`cond_dim = 256`。
+
+建構順序：
+
+1. `conditioning = ConditioningEmbedding(256, 10)`。
+2. `input_conv = Conv2d(in_channels, 64, 3, padding=1)`。
+3. 下行：每層 `num_res_blocks = 2` 個 `ResidualBlock(current, ch, cond_dim)`（第一個換通道），
+   每個 block 後接 `AttentionBlock` 若 `level in attention_levels`（只有索引 1，即 14×14），否則
+   `Identity`；每層之後 `Downsample(ch)`，最後一層是 `Identity`（瓶頸在該層解析度）。
+4. 瓶頸：`mid_block1 → mid_attn（AttentionBlock）→ mid_block2`，通道 256。
+5. 上行：先算 `skip_channels = [64, 64, 128, 128, 256, 256]`（下行每個 block 一項），
+   `for level in reversed(range(3))`，每層 2 個 `ResidualBlock(current + skip_channels.pop(), ch, cond_dim)`
+   （串接發生在 block 之前，所以輸入通道是「目前通道 + skip 通道」）；注意力同下行；
+   `Upsample(ch)` 若 `level > 0`。
+6. 輸出：`out_norm = GroupNorm`、`out_conv = Conv2d(64, out_channels, 3, padding=1)` **零初始化**，
+   訓練一開始網路預測 ε ≡ 0，損失就是 ‖ε‖²。
+
+`forward(x, timesteps, labels)`：
+
+```python
+cond = self.conditioning(timesteps, labels)
+h = self.input_conv(x)
+skips = []
+for level, (blocks, attns) in enumerate(zip(self.down_blocks, self.down_attn)):
+    for block, attn in zip(blocks, attns):
+        h = attn(block(h, cond))
+        skips.append(h)                     # 推入的是注意力之後的激活；初始 conv 的輸出不當 skip
+    h = self.downsamplers[level](h)         # 下採樣後的張量不推入
+h = self.mid_block2(self.mid_attn(self.mid_block1(h, cond)), cond)
+for blocks, attns, upsampler in zip(self.up_blocks, self.up_attn, self.upsamplers):
+    for block, attn in zip(blocks, attns):
+        h = attn(block(torch.cat([h, skips.pop()], dim=1), cond))
+    if not isinstance(upsampler, nn.Identity):
+        target = skips[-1].shape[-2:]       # 對齊到下一個要串接的 skip
+        h = upsampler(h, (int(target[0]), int(target[1])))
+assert not skips
+return self.out_conv(F.silu(self.out_norm(h)))
+```
+
+6 個 skip 推入、6 個消耗。屬性 `null_label_index` 回傳 `conditioning.label.null_index`，
+是取樣器對模型的唯一額外要求（`cfg.ConditionalModel`）。
+
+同一個類別在 28×28（像素，`in/out = 1`）與 7×7（潛空間，`in/out = 4`）上都能跑，
+後者的解析度序列是 7 → 4 → 2。實測參數量見 `results/reference/unet_params.json`。
+
+### 5.4 `dit.py`
+
+`patchify(x, p)`：(B, C, H, W) → (B, L, C·p·p)，列優先：
+
+```python
+x = x.reshape(b, c, grid_h, p, grid_w, p).permute(0, 2, 4, 1, 3, 5)
+return x.reshape(b, grid_h * grid_w, c * p * p)
+```
+
+`unpatchify(tokens, p, grid_h, grid_w, channels)` 是精確的逆運算
+（`reshape(b, gh, gw, C, p, p).permute(0, 3, 1, 4, 2, 5)`）。預設 28×28、p = 2 給 196 個 4 維 token。
+
+`modulate(x, shift, scale) = x · (1 + scale.unsqueeze(1)) + shift.unsqueeze(1)`。
+寫成 `1 + scale`，「scale 的投影輸出 0」才對應恆等映射，零初始化才有意義。
+
+`Attention(dim, num_heads)`：作用在 (B, L, D) 上，`qkv = Linear(D, 3D)`、`proj = Linear(D, D)`，
+沒有正規化與殘差（由外面的 adaLN-Zero 負責）：
+
+```python
+qkv = self.qkv(x).reshape(b, L, 3, heads, head_dim).permute(2, 0, 3, 1, 4)
+q, k, v = qkv[0], qkv[1], qkv[2]
+scores = torch.matmul(q, k.transpose(-1, -2)) / math.sqrt(head_dim)
+out = torch.matmul(torch.softmax(scores, dim=-1), v).transpose(1, 2).reshape(b, L, D)
+return self.proj(out)
+```
+
+`DiTBlock(dim, num_heads, mlp_ratio)`：兩個 `LayerNorm(dim, elementwise_affine=False, eps=1e-6)`、
+`Attention`、MLP `Linear(d, 4d) → GELU(approximate="tanh") → Linear(4d, d)`，以及
+`modulation = Sequential(SiLU(), Linear(d, 6d))`，其 Linear 的 weight 與 bias **零初始化**。
+
+```python
+shift_a, scale_a, gate_a, shift_m, scale_m, gate_m = self.modulation(c).chunk(6, dim=1)
+x = x + gate_a.unsqueeze(1) * self.attn(modulate(self.norm1(x), shift_a, scale_a))
+x = x + gate_m.unsqueeze(1) * self.mlp(modulate(self.norm2(x), shift_m, scale_m))
+```
+
+零初始化讓六個向量全為 0：scale 0 是恆等調變、gate 0 關掉兩個殘差分支，整個 block 是恆等映射。
+
+`FinalLayer(dim, patch_size, out_channels)`：`LayerNorm` 無 affine、`linear = Linear(d, p·p·C)`、
+`modulation = Sequential(SiLU(), Linear(d, 2d))`；`linear` 與 `modulation[1]` 都零初始化。
+只歸零 block 的 gate 而讓最後一層帶隨機權重，初始輸出仍是 0，但一旦某個 block 開始作用，
+最後一層的隨機性就直接進入輸出。
+
+`DiT(config)`：
+
+- `grid = 28 // 2 = 14`，`num_patches = 196`；`null_label_index = config.num_classes`（普通屬性）。
+- `patch_embed = Linear(C·p·p, d)`。
+- `pos_embed` 是 **非持久 buffer**（`register_buffer(..., persistent=False)`）：跟著 `.to(device)` 搬，
+  不進 optimizer，**不算進參數量**，而參數量正是軸向 D 要配平的量。
+- `time = TimestepEmbedding(d, sin_dim=256)`、`label = ClassEmbedding(10, d)`。
+- `blocks = depth × DiTBlock`、`final = FinalLayer(d, p, C)`。
+
+```python
+def forward(self, x, t, y):
+    tokens = self.patch_embed(patchify(x, p)) + self.pos_embed
+    c = self.time(t) + self.label(y)
+    for block in self.blocks:
+        tokens = block(tokens, c)
+    return unpatchify(self.final(tokens, c), p, self.grid, self.grid, C)
+```
+
+介面與 `UNet` 相同，輸出與 x 同形狀；網路只預測 ε，沒有學習變異數的頭，損失與基準逐字相同。
+零初始化的四個位置（`DiTBlock.modulation[1]`、`FinalLayer.linear`、`FinalLayer.modulation[1]`，
+加上 U-Net 側的 `AttentionBlock.proj` 與 `UNet.out_conv`）合起來保證「初始化時輸出恰好為 0」，
+這是 `tests/test_dit.py` 釘住的性質。`naive_attention_reference` 同樣是測試用的逐頭對照。
+
+### 5.5 `autoencoder.py`
+
+這裡的 `ResidualBlock(channels, num_groups)` 與 `blocks.ResidualBlock` 是不同的類別：無條件，
+`h = conv1(silu(norm1(x))); h = conv2(silu(norm2(h))); return h + x`。
+
+`Encoder`：三個階段，`stride = 1 if index == 0 else 2`，所以 28 → 28 → 14 → 7；每階段
+`Conv2d(in, out, 3, stride, 1) → GroupNorm → SiLU → ResidualBlock`；最後
+`to_moments = Conv2d(128, 2·z_ch, 1)`，`moments.chunk(2, dim=1)` 得 `(mu, logvar)`，各 (B, 4, 7, 7)。
+
+`Decoder`：`from_latent = Conv2d(z_ch, 128, 1)`；通道倒序 [128, 64, 32]，每級
+`ResidualBlock → GroupNorm → SiLU`，非最後一級再接 `_UpsampleConv`（最近鄰放大 2 倍後
+`Conv2d(in, out, 3, 1)`），7 → 14 → 28；`to_image = Conv2d(32, 1, 3, 1)`。**最後一層線性、沒有 tanh**。
+
+```python
+def kl_divergence(mu, logvar):   # (B,)，逐張影像在潛碼維度加總
+    return 0.5 * (mu.pow(2) + logvar.exp() - 1.0 - logvar).flatten(1).sum(dim=1)
+
+@staticmethod
+def reparameterise(mu, logvar, generator=None):
+    std = (0.5 * logvar).exp()
+    noise = torch.randn(mu.shape, generator=generator, device=mu.device, dtype=mu.dtype)
+    return mu + std * noise
+
+def ae_loss(reconstruction, target, mu, logvar, beta_kl):
+    per_image_mse = (reconstruction - target).pow(2).flatten(1).sum(dim=1)   # 像素加總
+    per_image_kl = kl_divergence(mu, logvar)                                  # 潛碼加總
+    loss = (per_image_mse + beta_kl * per_image_kl).mean()                    # 對批次取平均
+    return loss, {"mse": ..., "kl": ..., "loss": ...}   # 三個 detach 後的 float，只供記錄
+```
+
+「像素加總對潛碼加總」是 β_kl = 1e-4 唯一有意義的慣例；改成平均就等於換了 β_kl。
+`Autoencoder.forward(x, generator)` = encode → reparameterise → decode，回傳 `(recon, mu, logvar)`。
+
+### 5.6 `classifier.py`
+
+`Classifier(config)`：對 `zip(channels, pool_after)` 的每一對建
+`Conv2d(in, ch, 3, 1) → BatchNorm2d → ReLU(inplace)`，`pool` 為真時再接 `MaxPool2d(2)`，
+所以 28 → 14 → 7，第三個 block 維持 7×7；`AdaptiveAvgPool2d(4)`；
+`fc1 = Linear(128·4·4 = 2048, 256)`；`Dropout(0.5)`；`fc2 = Linear(256, 10)`。
+
+```python
+def embed(self, x):      # 256 維特徵：ReLU 之後、dropout 之前
+    h = self.pool(self.features(x))
+    return torch.relu(self.fc1(h.flatten(1)))
+
+def forward(self, x):
+    return self.fc2(self.dropout(self.embed(x)))
+```
+
+模組層的 `predict(model, images, batch_size=512)` 與 `embed(model, images, batch_size=512)`
+都是 `@torch.no_grad()` 且先 `model.eval()`（BatchNorm 在 train 模式會用當批統計量，
+特徵就隨批次組成而變）。`accuracy`、`per_class_accuracy`（類別無樣本時 `nan`）、
+`confusion_matrix(predictions, targets)`：**列是 targets、行是 predictions**，以
+`index = targets · 10 + predictions` 做 `scatter_add_`。
+
+這一個網路身兼三職：judge（TRTS 的裁判）、每格從頭訓練的 TSTR 分類器、FD/PRDC 的特徵空間。
+所以 TRTS、FD、density、coverage 共用同一個失效模式，這是 caption 必須寫明的代價。
+
+---
+
+## 6. 擴散數學（`src/genlab/diffusion/`）
+
+### 6.1 `schedule.py`
+
+`NoiseSchedule(config, device)`。全部先在 float64 建表，再以 `to32` 轉成 float32 放到裝置上
+（ᾱ_T 小到 1e-5 量級，連乘的累積誤差在 float32 下可見）。
+
+```python
+betas = torch.linspace(beta_start, beta_end, T, dtype=torch.float64)
+# 檢查每個 β 落在 (0, 1)，否則 ValueError（β ≥ 1 會讓 ᾱ 變號、√ᾱ 成 NaN）
+alphas = 1.0 - betas
+alphas_cumprod = torch.cumprod(alphas, dim=0)
+alphas_cumprod_prev = torch.cat([torch.ones(1), alphas_cumprod[:-1]])        # ᾱ_{-1} := 1
+posterior_variance = betas * (1.0 - alphas_cumprod_prev) / (1.0 - alphas_cumprod)   # β̃_t
+posterior_coef_x0 = betas * torch.sqrt(alphas_cumprod_prev) / (1.0 - alphas_cumprod)
+posterior_coef_xt = (1.0 - alphas_cumprod_prev) * torch.sqrt(alphas) / (1.0 - alphas_cumprod)
+```
+
+存的屬性（全部 (T,)）：`betas`、`alphas`、`alphas_cumprod`、`alphas_cumprod_prev`、
+`sqrt_alphas_cumprod`、`sqrt_one_minus_alphas_cumprod`、`posterior_variance`、
+`posterior_log_variance`（`clamp_min(1e-20)` 後取 log）、`posterior_coef_x0`、`posterior_coef_xt`。
+索引約定 t ∈ 0..T−1 且 ᾱ_{−1} := 1，於是 β̃_0 = 0（t = 0 不加雜訊），DDIM 最後一步的 ᾱ_prev 也良定義。
+
+方法：
+
+- `_gather(values, t, ndim)`：依 t 取值並補尾端維度以便與 (B, C, H, W) 廣播。
+- `q_sample(x0, t, noise) = √ᾱ_t · x0 + √(1−ᾱ_t) · noise`。`noise` 一定由呼叫端傳入，
+  因為損失要拿同一個 ε 當目標。
+- `predict_x0_from_eps(x_t, t, eps) = (x_t − √(1−ᾱ_t) · eps) / √ᾱ_t`。
+  1/√ᾱ_t 在 t 接近 T 時很大（T = 1000 的協定下約 158），ε 的小誤差在此被放大；§4.6 規定不對 x̂_0 做 clip。
+- `posterior(x0, x_t, t)` 回傳 `(coef_x0 · x0 + coef_xt · x_t, posterior_variance[t])`。
+- `sample_timesteps(n, generator, device)`：`torch.randint(0, T, (n,), dtype=int64)`，均勻。
+- `to(device)` 重新建構一份。
+
+### 6.2 `cfg.py`
+
+`ConditionalModel` Protocol：`null_label_index: int` 加 `__call__(x, t, y) -> Tensor`。
+
+```python
+def guided_prediction(model, x, t, y, w):
+    if w == 1.0:
+        return model(x, t, y)                    # 純條件，一次前向
+    n = x.shape[0]
+    null = torch.full_like(y, model.null_label_index)
+    out = model(torch.cat([x, x]), torch.cat([t, t]), torch.cat([y, null]))   # 一次前向
+    out_c, out_u = out[:n], out[n:]
+    return out_u + w * (out_c - out_u)
+```
+
+慣例：w = 1 代表不加 guidance（對應 CFG 原文的 w_paper = 0，w = 1 + w_paper），w = 0 是純無條件。
+w = 1 的短路是 NFE 公式 `steps × (2 if w ≠ 1 else 1)` 的來源。條件與無條件沿 batch 維串接
+一次前向，條件的那一半在前。被 guide 的量對 DDPM/DDIM 是 ε、對 Flow Matching 是速度 v。
+
+```python
+def drop_labels(labels, p_uncond, null_index, generator=None):
+    mask = torch.rand(labels.shape, device=labels.device, generator=generator) < p_uncond
+    return torch.where(mask, torch.full_like(labels, null_index), labels)
+```
+
+逐樣本獨立丟棄。即使 `p_uncond = 0` 也抽一次亂數，generator 的消耗才與訓練那 12 個網路時
+逐位元相同。
+
+### 6.3 `ddpm.py`
+
+```python
+def ddpm_loss(model, x0, labels, schedule, generator):
+    t = schedule.sample_timesteps(x0.shape[0], generator, x0.device)
+    noise = torch.randn(x0.shape, generator=generator, device=x0.device, dtype=x0.dtype)
+    x_t = schedule.q_sample(x0, t, noise)
+    predicted = model(x_t, t, labels)
+    return torch.nn.functional.mse_loss(predicted, noise)   # 等權重、全元素平均
+```
+
+`labels` 由呼叫端先經 `drop_labels`。`t` 以 int64 傳給模型。
+
+`ancestral_sample(model, schedule, shape, labels, *, w, generator, device, x_init=None, on_step=None)`，
+`@torch.no_grad()`：
+
+```python
+x = torch.randn(shape, generator=generator, device=device, dtype=torch.float32)  # 或 x_init.to(device)
+for step in reversed(range(schedule.num_timesteps)):          # 全部 T 步
+    t = torch.full((n,), step, device=device, dtype=torch.int64)
+    eps = guided_prediction(model, x, t, labels, w)
+    x0_hat = schedule.predict_x0_from_eps(x, t, eps)
+    mean, variance = schedule.posterior(x0_hat, x, t)
+    if step > 0:
+        x = mean + variance.sqrt() * torch.randn(x.shape, generator=generator, ...)
+    else:
+        x = mean                                              # β̃_0 = 0，最後一步無雜訊
+    if on_step is not None:
+        on_step(step, x)                                      # V6 軌跡圖的鉤子，傳擴散時間步
+```
+
+`shape` 必須由呼叫端給定（取樣器不知道自己在像素還是潛空間），輸出不 clamp。
+
+### 6.4 `ddim.py`
+
+```python
+def ddim_timesteps(num_timesteps, steps):
+    points = torch.linspace(0, num_timesteps - 1, steps, dtype=torch.float64)
+    return sorted({int(round(float(p))) for p in points}, reverse=True)   # 四捨五入、去重、降冪
+```
+
+去重是必要的：重複的 t 會讓 ᾱ_prev = ᾱ_t，σ 裡的 `1 − ᾱ_t/ᾱ_prev = 0`，整步空轉。序列以 T−1 開頭、0 結尾。
+
+```python
+def ddim_coefficients(alpha_t, alpha_prev, eta):   # 全程 float64
+    sigma = eta * sqrt((1 - a_prev) / (1 - a_t)) * sqrt(1 - a_t / a_prev)
+    direction = sqrt((1 - a_prev - sigma**2).clamp_min(0.0))   # η = 1、t = 0 時恰為 0，防浮點負值
+    return a_prev.sqrt(), direction, sigma
+```
+
+Song et al. 式 12：`x_prev = √ᾱ_prev · x̂_0 + √(1 − ᾱ_prev − σ²) · ε̂ + σ · z`。η = 1 且走完整序列時
+σ = √β̃_t、均值等於 DDPM 後驗均值，這是 `tests/test_ddim.py` 的恆等式測試；協定只用 η = 0。
+抽成獨立函式是為了讓測試直接比對係數，而不是只比最終影像。
+
+`ddim_sample(model, schedule, shape, labels, *, steps, w, generator, device, eta=0.0, x_init=None, on_step=None)`：
+
+```python
+sequence = ddim_timesteps(schedule.num_timesteps, steps)
+alphas_cumprod = schedule.alphas_cumprod.to(device)
+for index, step in enumerate(sequence):
+    t = torch.full((n,), step, dtype=torch.int64)
+    alpha_t = alphas_cumprod[step]
+    alpha_prev = alphas_cumprod[sequence[index + 1]] if index + 1 < len(sequence) else ones(())  # 最後一步 ᾱ_prev = 1
+    eps = guided_prediction(model, x, t, labels, w)
+    x0_hat = schedule.predict_x0_from_eps(x, t, eps)
+    prev_sqrt, direction_coef, sigma = ddim_coefficients(alpha_t, alpha_prev, eta)
+    x = prev_sqrt.to(x.dtype) * x0_hat + direction_coef.to(x.dtype) * eps
+    if eta > 0.0 and index + 1 < len(sequence):
+        x = x + sigma.to(x.dtype) * torch.randn(...)
+    if on_step is not None:
+        on_step(step, x)
+```
+
+### 6.5 `flow.py`
+
+`TIME_SCALE = 1000.0` 是寫死的常數，**不是** `schedule.num_timesteps`：Flow Matching 沒有排程，
+smoke 的 T = 50 不影響它。正弦嵌入為 0..T−1 的量級設計，直接餵 [0, 1) 會讓全部頻率擠在週期開頭。
+
+```python
+def flow_loss(model, x1, labels, generator):        # 沒有 schedule 參數
+    x0 = torch.randn(x1.shape, generator=generator, ...)               # 雜訊端
+    t = torch.rand(n, generator=generator, ...)                        # 逐樣本 U[0, 1)
+    t_b = t.view(n, 1, 1, 1)
+    x_t = (1.0 - t_b) * x0 + t_b * x1                                  # 直線路徑
+    target = x1 - x0                                                   # 常數速度
+    predicted = model(x_t, t * TIME_SCALE, labels)                     # float 時間
+    return torch.nn.functional.mse_loss(predicted, target)
+```
+
+`euler_sample(model, shape, labels, *, steps, w, generator, device, x_init=None, on_step=None)`：
+
+```python
+dt = 1.0 / steps
+for index in range(steps):
+    t = torch.full((n,), index * dt * TIME_SCALE, dtype=x.dtype)   # t = 0, 1/N, ..., (N-1)/N，在區間起點取速度
+    velocity = guided_prediction(model, x, t, labels, w)
+    x = x + dt * velocity
+    if on_step is not None:
+        on_step(index + 1, x)                                      # 這裡傳的是已完成步數，x 在 t = k/N
+```
+
+`x_init` 在這裡是 x_0（雜訊端），不是 DDIM 的 x_T；同一個高斯抽樣在路徑的相反兩端，V5 與 V10
+共用同一個張量靠的就是這件事。詮釋上的限制（§1.2）：目標、機率路徑、一階積分器一起換掉，
+Euler 對 DDIM 的差距不能只歸給目標。
+
+### 6.6 `latent.py`
+
+`LatentWrapper(autoencoder, scale_factor)` **刻意不是 `nn.Module`**：它不含可訓練參數；做成
+Module 會讓自編碼器出現在 `model.parameters()`，擴散的參數量與 optimizer 的參數群組都會把
+第一階段算進去，而 §4.7 要求主表的參數欄只算擴散網路。建構時把自編碼器 `eval()` 並對每個
+參數 `requires_grad_(False)`。
+
+- `latent_shape` 屬性：`(z_channels, 7, 7)`，7×7 寫死（對應固定的 28 → 7 編碼器）。
+- `encode(images, *, sample=True, generator=None)`（`no_grad`）：
+  `mu, logvar = ae.encode(images)`；`z = reparameterise(mu, logvar, generator) if sample else mu`；
+  回傳 `z * scale_factor`。
+- `decode(latents)`（`no_grad`）：`ae.decode(latents / scale_factor)`。
+
+`load_latent_wrapper(path, config, device)`：`torch.load` 後讀 `payload["model"]` 與
+`payload["scale_factor"]`。`scale_factor` 一律跟 checkpoint 走、不重算。
+
+```python
+def latent_loss_fn(wrapper, schedule, loss_fn, p_uncond, null_index):
+    def wrapped(model, images, labels, generator):
+        latents = wrapper.encode(images, sample=True, generator=generator)   # 每步重新編碼（on the fly）
+        dropped = drop_labels(labels, p_uncond, null_index, generator)
+        return loss_fn(model, latents, dropped, schedule, generator)
+    return wrapped
+```
+
+亂數消耗順序固定：編碼（重參數化雜訊）→ 標籤丟棄 → 內層損失（時間步、ε）。每步重新編碼而不是
+預先編碼整個資料集，否則每張影像只有一個固定的後驗樣本，目標分布比真正的後驗窄。
+
+不 clamp 的理由：縮放後的潛碼大致單位變異，P(|Z| > 1) = 31.7% 的座標會被 clamp 到 [-1, 1] 截斷。
+
+---
+
+## 7. 訓練：一個迴圈、四個模型
+
+### 7.1 `training.train()` 逐步
+
+簽名：
+
+```python
+train(*, model_factory, model_name, train_seed, split, loss_fn, config, device,
+      resume=False, log_path=None, extra_checkpoint_fields=None, loss_curve_stride=100,
+      snapshot_epochs=(), snapshot_fn=None) -> dict
+```
+
+`loss_fn` 的型別是 `Callable[[nn.Module, Tensor, Tensor, torch.Generator], Tensor]`。
+收的是**工廠函式**而不是已建好的模型：§4.5 要求初始化由訓練種子決定，模型若在外面建好，
+播種就發生在初始化之後。
+
+執行順序：
+
+1. `last_path, final_path = checkpoint_paths(model_name, train_seed)` =
+   (`checkpoints/{name}_s{seed}_last.pt`, `checkpoints/{name}_s{seed}.pt`)。
+2. **先播種再建構**：`seed_everything(train_seed)`；`model = model_factory().to(device)`。
+3. `optimizer = torch.optim.AdamW(model.parameters(), lr=2e-4, betas=(0.9, 0.999), weight_decay=0.0)`。
+   沒有學習率排程、沒有 warm-up。
+4. `ema = EMA(model, 0.999)`：shadow 是初始化模型的 deepcopy，從第一步就開始平均，
+   沒有起始延遲、沒有偏差修正。
+5. 兩個 generator：`data_gen`（CPU，種子 `data|{name}|s{seed}`）、`noise_gen`（訓練裝置，種子 `noise|{name}|s{seed}`）。
+6. `curve = LossCurve(100)`；CUDA 時 `reset_peak_memory_stats`。
+7. **續跑**（`resume and last_path.exists()`）：載回 `model`、`ema`、`optimizer`、`step`、`epoch`、
+   `total_seconds`、`peak_vram_bytes`、`loss_curve_state`、`data_generator_state`、
+   `noise_generator_state`（非 CPU 的狀態張量先搬回 CPU 再 `set_state`）。續跑與一路跑完是同一條軌跡。
+8. `per_epoch = steps_per_epoch(len(split), 128, True)`（正式 468）；`total_steps = per_epoch × 40`。
+9. `model.train()`；`for epoch in range(state.epoch, config.epochs)`。
+10. 每個 epoch：`epoch_start = perf_counter()`；對 `iter_batches(split, 128, generator=data_gen, drop_last=True)` 的每批：
+
+    ```python
+    loss = loss_fn(model, images, labels, noise_gen)
+    optimizer.zero_grad(set_to_none=True)
+    loss.backward()
+    torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)   # 全域範數裁到 1.0
+    optimizer.step()
+    ema.update(model)                                                       # 每步更新
+    state.step += 1
+    value = float(loss.detach()); epoch_losses.append(value); curve.add(state.step, value)
+    log_rows.append((epoch, state.step, value))
+    ```
+
+11. epoch 結束：`state.epoch = epoch + 1`；`elapsed` 累加進 `state.total_seconds`；
+    更新 `peak_vram_bytes`（`max_memory_allocated`）；印一行
+    `epoch {e}/{E}  loss {mean:.5f}  {elapsed:.1f}s  step {step}`（`flush=True`）。
+12. 寫 `_last.pt`（每個 epoch 覆寫），payload 鍵：`model`、`ema`、`optimizer`、`step`、`epoch`、
+    `total_seconds`、`train_seed`、`data_generator_state`、`noise_generator_state`、
+    `loss_curve_state`、`peak_vram_bytes`，加上 `extra_checkpoint_fields`。
+13. **快照鉤子**：`if snapshot_fn is not None and state.epoch in snapshot_epochs: run_snapshot(snapshot_fn, ema.shadow, state.epoch, model)`。
+    它放在 `elapsed` 算完之後，所以快照時間不進 `total_seconds`。
+14. 預算跑完才寫 `final_path`，鍵只有 `model`、`ema`、`optimizer`、`step`、`epoch`、
+    `total_seconds`、`train_seed`（加 `extra_checkpoint_fields`）。取樣與評估只讀這一個檔，
+    它的存在本身代表「跑完完整預算」。
+15. CSV 日誌：`log_path` 以 append 模式打開，檔案不存在時才寫表頭 `epoch,step,loss`，每個
+    optimiser step 一列。
+16. 回傳摘要：`params`、`steps`、`expected_steps`、`steps_per_epoch`、`epochs`、`final_loss`、
+    `last_epoch_mean_loss`、`total_seconds`、`epoch_seconds`（本次執行的逐 epoch 秒數）、
+    `loss_curve`、`loss_curve_stride`、`peak_vram_bytes`、`snapshot_epochs`、`checkpoint`。
+
+輔助類別：
+
+```python
+class EMA:
+    def update(self, model):   # @torch.no_grad()
+        for ema_param, param in zip(self.shadow.parameters(), model.parameters()):
+            ema_param.mul_(self.decay).add_(param.detach(), alpha=1.0 - self.decay)   # ema ← d·ema + (1−d)·new
+        for ema_buf, buf in zip(self.shadow.buffers(), model.buffers()):
+            ema_buf.copy_(buf)                                                         # buffer 直接複製
+```
+
+decay 0.999 對應約 1000 步的有效視窗，涵蓋 18,720 步的最後約 5%。
+
+```python
+class LossCurve:
+    def add(self, step, loss):
+        bucket = (step - 1) // self.stride     # step 從 1 起算
+        ...累加 sums[bucket]、counts[bucket]
+    def values(self): return [total / count for ...]   # 正式預算 188 個點
+```
+
+它是可續跑狀態的一部分：中斷後前半段的逐步損失已不在記憶體裡。
+
+```python
+def run_snapshot(snapshot_fn, ema_model, epoch, model):
+    cpu_state = torch.get_rng_state(); cuda_states = torch.cuda.get_rng_state_all() if available
+    try:
+        snapshot_fn(ema_model, epoch)
+    finally:
+        torch.set_rng_state(cpu_state); torch.cuda.set_rng_state_all(cuda_states)
+        model.train()
+```
+
+三個保證：全域 RNG 前後存還（即使回呼拋例外）、用 EMA 權重取樣、結束後把模型放回 `train()`。
+
+`load_ema_model(model, checkpoint, device)`：載入 `payload["ema"]`，`.to(device).eval()`。
+所有取樣與評估都經過它，不會有腳本誤用原始權重。
+
+### 7.2 續跑語意
+
+`scripts/train.py --resume` 傳 `resume=True`；`reproduce.sh` 的 train 階段自動判斷：最終
+checkpoint 與訓練摘要都在就跳過，只有 `_last.pt` 就加 `--resume`，否則從頭訓練。
+訓練摘要 JSON 以 `overwrite=True` 寫，CSV 是 append，所以重訓同一個網路前要先刪 CSV，
+否則會留下兩次執行的混合（CHANGELOG 的 Phase 1F 任務 5 就這樣處理過）。
+
+### 7.3 `scripts/train.py` 的分派
+
+旗標：`--model {ddpm_unet_pixel, fm_unet_pixel, ddpm_unet_latent, ddpm_dit_pixel}`（必填）、
+`--train-seed {0, 1, 2}`（必填）、`--resume`、`--smoke`。
+
+`run_name = f"smoke_{model}" if smoke else model`，它同時決定 checkpoint 檔名與兩個 generator
+的種子鍵；smoke 的 checkpoint 必須與正式分開，否則隨手一次 `--smoke` 會覆寫正式權重。
+
+資料：`load_split("train", device)`；smoke 時 `per_class_subset(split, 512 // 10 = 51, seed=train_seed)`
+（實得 510 張）。`schedule = NoiseSchedule(profile.schedule, device)` 無條件建構，對 Flow Matching 是死的。
+
+四個模型各換掉哪一行：
+
+| `--model` | 網路 | 損失 | 快照取樣器 | 輸入空間 |
+|---|---|---|---|---|
+| `ddpm_unet_pixel` | `UNet(profile.unet)` | `ddpm_loss` | DDIM-50 | 像素 (1, 28, 28) |
+| `fm_unet_pixel` | `UNet(profile.unet)`（完全相同） | `flow_loss` | Euler-50 | 像素 |
+| `ddpm_unet_latent` | `UNet(replace(profile.unet, in_channels=4, out_channels=4))` | `latent_loss_fn(wrapper, schedule, ddpm_loss, ...)` | DDIM-50 後 `wrapper.decode` | 潛碼 (4, 7, 7) |
+| `ddpm_dit_pixel` | `DiT(profile.dit)` | `ddpm_loss` | DDIM-50 | 像素 |
+
+`training.train()` 一行都不改。損失的組裝：
+
+```python
+null_index = profile.unet.num_classes          # = 10，從設定取，模型此時還沒建
+def pixel_loss_fn(net, images, labels, generator):
+    dropped = drop_labels(labels, p_uncond, null_index, generator)
+    if is_flow:
+        return flow_loss(net, images, dropped, generator)
+    return ddpm_loss(net, images, dropped, schedule, generator)
+loss_fn = latent_loss_fn(wrapper, schedule, ddpm_loss, p_uncond, null_index) if is_latent else pixel_loss_fn
+```
+
+潛空間模型載入 `checkpoints/ae_s0.pt`（smoke 為 `smoke_ae_s0.pt`），**不跟 `--train-seed` 走**：
+三個軸向 C 種子共用同一個 `ae_s0`（§4.8），軸向 C 的 ± 因此只量擴散階段的變異。
+
+V9 快照：`snapshot_labels = arange(10).repeat_interleave(4)`（40 張，每類 4 張）；
+`snapshot_noise` 只抽一次（種子 `figure|V9`），每個 epoch 重複使用；`snapshot_fn` 以
+`profile.figures.vis_steps` 與 `vis_w`、一個 `manual_seed(0)` 的本地 generator、`x_init=snapshot_noise`
+呼叫 `ddim_sample`（ε 模型）或 `euler_sample`（Flow），潛空間再 `wrapper.decode`，最後
+`save_image_grid(from_uint8(to_uint8(images)), samples/{run_name}_s{seed}/epoch_{e}.png, nrow=4)`，
+走與生成集合相同的量化路徑。
+
+訓練結束後把摘要加上 `model`、`train_seed`、`metadata_block(...)` 寫成
+`results/train/{model}_s{seed}.json`（`overwrite=True`）；smoke 不寫 JSON。
+
+### 7.4 軸向 C 第一階段：`scripts/train_ae.py`
+
+刻意不共用 `training.train()`：配方不同（Adam 而非 AdamW、30 而非 40 epoch、無 EMA、
+損失需要 μ 與 log σ²）。共用的是 `iter_batches` 與 `seed_everything`。
+
+旗標：`--train-seed {0,1,2}`（預設 0）、`--gate`（只跑閘門不訓練）、`--smoke`。
+`run_name = "ae_s{seed}"`（smoke 為 `smoke_ae_s{seed}`）。
+
+訓練迴圈：
+
+```python
+seed_everything(args.train_seed); model = Autoencoder(profile.ae).to(device)
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)          # 無 weight decay、無裁剪、無排程
+data_gen = Generator("cpu").manual_seed(derive_seed(f"ae_data|s{seed}"))
+noise_gen = Generator(device).manual_seed(derive_seed(f"ae_noise|s{seed}"))
+for epoch in range(30):
+    for images, _ in iter_batches(train_split, 128, generator=data_gen, drop_last=True):   # 標籤丟掉，無條件
+        recon, mu, logvar = model(images, noise_gen)
+        loss, parts = ae_loss(recon, images, mu, logvar, beta_kl=1e-4)
+        optimizer.zero_grad(set_to_none=True); loss.backward(); optimizer.step()
+```
+
+訓練後：
+
+- `reconstruction_metrics(model, test_split, batch_size=512)`：以 `decode(mu)`（均值，不取樣）算
+  `test_mse_per_image`、`test_mse_per_pixel`、`test_psnr_db`（先把 [-1, 1] 的平方誤差除以 4 換到
+  [0, 1] 尺度再算 `10·log10(1/mse)`，否則會多 6.02 dB）、`test_kl_per_image`。
+- `measure_scale_factor(model, train_split, seed=ae_scale_seed(seed), batch_size=512, device)`：
+  對訓練集一遍（`shuffle=False, drop_last=False`），每批 `encode → reparameterise`（**後驗樣本**，不是均值），
+  累加 `z.pow(2).sum()` 與元素數，`std = sqrt(total / count)`（二階原點矩；KL 把均值拉向 0），
+  回傳 `(1 / std, std)`。用均值會高估 scale_factor，因為擴散配的是後驗樣本。
+- checkpoint `checkpoints/{run_name}.pt` 只有四個鍵：`model`、`config`（`AEConfig`）、
+  `scale_factor`、`train_seed`。沒有 optimizer 與 generator 狀態，這一階段不支援續跑。
+- 結果 JSON `results/train/{run_name}.json`（`overwrite=True`）：`kind = "autoencoder"`、
+  `train_seed`、`params`、`params_decoder`、`epochs`、`final_loss`、`epoch_losses`、
+  `ae_train_seconds`、`scale_factor`、`latent_std`、四個測試集重建指標、`metadata`。
+- 最後執行 `run_gate` 並回傳它的退出碼。smoke 只寫 checkpoint，不寫 JSON、不跑閘門。
+
+**重建閘門**（§5 Phase 3 任務 2）`run_gate(model, profile, device, train_seed)`：需要
+`results/reference/real_ceiling.json`、`judge.json` 與 `checkpoints/judge.pt`。
+`reconstruct()` 走 `encode → reparameterise → decode`（後驗取樣，因為取樣時解碼器拿到的是擴散
+產生的碼）。兩個條件：
+
+1. 對 `per_class_subset(train, 1000, seed=real_ceiling_subset_seed(0))` 重建後跑同一套 `tstr`
+   （種子 `real_ceiling_tstr_seed(0)`），`tstr_gap = (ceiling_mean − gate_tstr) × 100 ≤ 1.0 pp`。
+2. judge 讀重建後的測試集，`judge_gap = (judge_reference − judge_accuracy) × 100 ≤ 0.5 pp`。
+
+閘門排除的是「第一階段丟掉太多資訊」這個替代解釋；失敗時印出 β_kl 與 epoch 數請作者決定
+（兩者都是 protocol constant）。
+
+### 7.5 judge：`scripts/reference.py --judge`
+
+`eval.classifier_metrics.train_classifier(split, *, epochs, lr, batch_size, seed, device, cosine_decay=True, config=None, verbose=False)`：
+
+```python
+seed_everything(seed); model = Classifier(config).to(device)
+optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+scheduler = CosineAnnealingLR(optimizer, T_max=epochs) if cosine_decay else None
+generator = torch.Generator("cpu").manual_seed(seed)
+for epoch in range(epochs):
+    for images, labels in iter_batches(split, batch_size, generator=generator, drop_last=False):
+        loss = cross_entropy(model(images), labels); zero_grad; backward; step
+    scheduler.step()          # 每個 epoch 一次
+model.eval()
+```
+
+judge 用完整真實訓練集、20 epoch、batch 64、lr 1e-3 cosine、seed 12345；測試準確率低於 99% 時
+印 `FAIL` 並回傳 1（`enforce_min_accuracy` 為真時）。存 `checkpoints/judge.pt`（`model`、`config`、`seed`）
+與 `results/reference/judge.json`（`kind`、`test_accuracy`、`test_per_class`、`test_confusion`、
+`train_accuracy`、`train_seconds`、`params`、`epochs`、`final_loss`、`epoch_losses`、`metadata`）。
+**同一個 `train_classifier` 也是每格 TSTR 的分類器**，只差資料與種子；配方若有任何不同，
+真實天花板就不是天花板。`load_judge` 集中處理載入並固定 `eval()`。
+
+### 7.6 訓練產物與命名
+
+| 產物 | 路徑 | 入版控 |
+|---|---|---|
+| 擴散網路續跑點 | `checkpoints/{model}_s{seed}_last.pt` | 否 |
+| 擴散網路最終檔（EMA 在 `ema` 鍵） | `checkpoints/{model}_s{seed}.pt` | 否 |
+| 自編碼器 | `checkpoints/ae_s0.pt` | 否 |
+| judge | `checkpoints/judge.pt` | 否 |
+| 訓練摘要 | `results/train/{model}_s{seed}.json`、`results/train/ae_s0.json` | 是 |
+| 逐步損失 | `results/train/{model}_s{seed}.csv` | 否（`.gitignore`） |
+| 訓練途中快照 | `samples/{model}_s{seed}/epoch_{e}.png` | 否 |
+
+---
+
+## 8. 生成（`src/genlab/generate.py`、`scripts/sample.py`）
+
+### 8.1 `generate_set`
+
+```python
+generate_set(sampler, *, sample_shape, n_per_class, batch_size, gen_seed, w, device,
+             to_pixels=None, on_batch=None) -> (uint8 images, labels, generation)
+```
+
+`sampler` 符合 `SamplerFn` Protocol：`__call__(*, shape, labels, w, generator, device)`。
+`sample_shape` 是單張樣本的形狀（像素 (1, 28, 28)、潛空間 (4, 7, 7)），批次維在這裡補。
+
+```python
+labels = balanced_labels(n_per_class, device)        # arange(10).repeat_interleave(n)，不打散
+generator = torch.Generator(device).manual_seed(gen_seed)   # 一個 generator 跨全部批次
+for start in range(0, len(labels), batch_size):
+    chunk_labels = labels[start : start + batch_size]
+    torch.cuda.synchronize(); t0 = perf_counter()
+    samples = sampler(shape=(len(chunk_labels), *sample_shape), labels=chunk_labels, w=w, generator=generator, device=device)
+    torch.cuda.synchronize(); seconds += perf_counter() - t0        # 只量取樣器那一段
+    pixels = samples if to_pixels is None else to_pixels(samples)   # 軸向 C：unscale + decode
+    stats.update(pixels)                                            # ClipStats 在 clamp 前的像素張量上取
+    chunks.append(to_uint8(pixels).cpu())                           # clamp 與量化只在這裡
+    on_batch(done, total, seconds)                                  # 可選的進度回呼
+```
+
+`generation` 區塊：`generation_seconds`、`generation_seconds_per_image`、`generation_batch`、
+`clip_fraction`、`max_abs`、`nonfinite_count`、`peak_vram_bytes`（CPU 為 None）。
+
+`utils.ClipStats` 的定義：`UINT8_STEP = 2 / 255`；對有限值計 `excess = |v| − 1`，
+`outside += (excess > UINT8_STEP).sum()`；`clip_fraction = outside / total`；`max_abs` 只在有限值上取；
+非有限值另計。門檻是「越界超過一個 uint8 階」而不是「越界」，因為 MNIST 的黑色背景正好坐在
+−1.0 邊界上，任何以邊界為門檻的統計都會被背景淹沒。
+
+### 8.2 儲存與讀回
+
+- `generated_root(smoke)`：`generated/smoke/` 或 `generated/`。smoke 的 `step_grid = (10,)`
+  會產生真實的矩陣 cell id，共用目錄會讓 100 張影像悄悄取代 10,000 張。`evaluate.py` 與
+  `run_matrix.py` 都從這裡取答案。
+- `generated_paths(cell_id, root)`：`(root/{cell_id}.pt, root/{cell_id}.json)`。
+- `save_generated(cell_id, images, labels, *, metadata, generation, root)`：要求 uint8；
+  `torch.save({"images", "labels"})`；sidecar JSON 含 `cell_id`、`count`、`per_class`、
+  `generation`、`git_commit`、`metadata`（`overwrite=True`）。
+- `load_generated(cell_id, root)`：`weights_only=True` 載入，`from_uint8` 後包成 `Split`，
+  與真實資料同一條路徑。
+- `generated_is_stale(cell_id, root)`：sidecar 缺失，或 sidecar 的 `git_commit` 與目前 `git rev-parse HEAD`
+  不同。這是 §2.4 第 3 條的第二道防線：只刪 JSON 而留舊影像時，執行器看得出來。
+
+### 8.3 `scripts/sample.py`
+
+肉眼檢查用。旗標：`--checkpoint`（必填）、`--sampler {ancestral, ddim, euler}`（預設 ancestral）、
+`--steps`（預設：ancestral 用 T、其他 50）、`--w`（預設 2.0）、`--out`（預設
+`samples/grid_{sampler}{steps}_w{w:.1f}.png`）、`--smoke`。祖先取樣的 `steps` 必須等於 T。
+它固定建 `UNet(profile.unet)` 並 `load_ema_model`，所以只能取樣像素空間的 U-Net。標籤
+`arange(10).repeat_interleave(8)`，generator `manual_seed(0)`，`with timed()` 計時，
+輸出先 `from_uint8(to_uint8(...))` 再 `save_image_grid(nrow=8)`（每列一個類別），最後印
+`clip_stats(samples)`。
+
+---
+
+## 9. 評估（`src/genlab/eval/`、`scripts/evaluate.py`）
+
+### 9.1 `classifier_metrics.py`
+
+- `evaluate_classifier(model, split, batch_size=512)`：`predict` 後回傳 `{"accuracy", "per_class", "confusion"}`。
+- `tstr(generated, real_test, *, epochs, lr, batch_size, seed, device, cosine_decay, config)`：
+  以 `train_classifier` 在**生成集**上從頭訓練，在真實測試集上 `evaluate_classifier`，再加
+  `train_accuracy`（同一個分類器在生成集上的準確率；`train_accuracy − accuracy` 是 F1 的泛化落差面板）。
+- `trts(judge, generated, *, max_errors=48)`（`no_grad`）：`predictions = predict(judge, images)`；
+  `errors` 是前 48 筆 `[index, 要求的類別, judge 判斷]`（索引順序，供 V11）；
+  `confusion = confusion_matrix(predictions, labels)`，**列是要求的類別、行是 judge 的判斷**；
+  引數對調會得到轉置。
+- `load_judge(config, path, device)`：載入 `payload["model"]`，`eval()`。
+
+### 9.2 `feature_metrics.py`
+
+`feature_stats(features, ridge=1e-6)`：float64；`mu = mean`；`sigma = centeredᵀ·centered / (n − 1)`
+（無偏，與 FID 原始定義一致）；`sigma += ridge · I`。ridge 加在**這裡**而不是 `frechet_distance`，
+後者對收到的統計量是精確的，測試能拿封閉解逐位元比對。
+
+```python
+def _psd_sqrt(matrix):
+    eigenvalues, eigenvectors = torch.linalg.eigh(matrix)
+    eigenvalues = eigenvalues.clamp_min(0.0)                 # 有限樣本會給 -1e-13
+    return (eigenvectors * eigenvalues.sqrt()) @ eigenvectors.T
+
+def frechet_distance(mu1, sigma1, mu2, sigma2):   # 第一個是參考分布（真實）
+    mean_term = ((mu1 - mu2) ** 2).sum()
+    sqrt1 = _psd_sqrt(sigma1)
+    sandwich = sqrt1 @ sigma2 @ sqrt1                        # 與 Σ1Σ2 相似但對稱半正定
+    cross = torch.linalg.eigvalsh(sandwich).clamp_min(0.0).sqrt().sum()   # 第二次夾 0
+    return mean_term + sigma1.trace() + sigma2.trace() - 2.0 * cross
+```
+
+`_pairwise(a, b) = torch.cdist(a, b, compute_mode="donot_use_mm_for_euclid_dist")`：
+走精確路徑而不是 ‖a‖² + ‖b‖² − 2a·b 的展開。展開式不對稱（同一對點兩次呼叫差 7e-15），
+而 PRDC 的半徑取自 real-vs-real 矩陣、球內判定取自 gen-vs-real 矩陣，差一個 ulp 就讓第 k 近鄰
+落在自己的球外。
+
+```python
+def knn_radius(features, k):                                   # 到第 k 個最近「其他」點的距離
+    distances = _pairwise(x, x)
+    return distances.topk(k + 1, dim=1, largest=False).values[:, -1]   # 第一個是自己（距離 0）
+
+def prdc(generated, real, k=5):
+    radius_real = knn_radius(ref, k); radius_gen = knn_radius(gen, k)
+    distances = _pairwise(gen, ref)                            # (N_g, N_r)
+    in_real_ball = distances <= radius_real.unsqueeze(0)       # 判定用 ≤
+    in_gen_ball = distances <= radius_gen.unsqueeze(1)
+    precision = in_real_ball.any(dim=1).mean()                 # 生成樣本落進任一真實球
+    recall = in_gen_ball.any(dim=0).mean()                     # 真實樣本落進任一生成球
+    density = in_real_ball.sum(dim=1).mean() / k               # 平均落進幾個真實球，除以 k
+    coverage = in_real_ball.any(dim=0).mean()                  # 真實球裡至少有一個生成樣本
+```
+
+排除自身是規範：包含自身時兩個相同集合的 density 是 1.0 而非 (k+1)/k = 1.2。
+`prdc_per_class(gen, gen_labels, real, real_labels, k=5, num_classes=10)`：逐類呼叫 `prdc`，
+四個頂層純量是十類的**未加權**平均，另回傳 `k` 與 `per_class`。表格採用 density（保真度）
+與 coverage（多樣性）。
+
+### 9.3 `memorization.py`
+
+- `to_unit_scale(images)`：攤平成 (N, D) 並映到 [0, 1]（`add(1).div(2)`）。
+- `nearest_neighbour(query, reference, *, chunk_size=512)`：兩段式。先用 float32 的展開式
+  `d² = ‖r‖² − 2·q·rᵀ + ‖q‖²` 取 `argmin`（只需索引），再對選中的配對在 float64 下直接相減
+  精算距離（展開式對相近的點會相消，訓練影像查自己會回報 1e-2 而不是 0）。分塊是必要的，
+  10,000 × 60,000 的 float32 矩陣是 2.4 GB。
+- `distance_histogram(distances, bins, hist_max)`：`index = floor(d / hist_max · bins).clamp(0, bins − 1)`，
+  `bincount`；超過上界落入最後一箱。64 箱、0 到 8，邊界固定不再更動。
+- `calibrate(test_images, train_images, *, percentile, split_fraction, seed, bins, hist_max)`：
+  以 `memorization|split` 的種子 `randperm` 測試集，前 `round(N · 0.5)` 張校準、其餘量測；
+  `tau = quantile(cal_dist, 0.01)`；`null_rate = mean(meas_dist < tau)`；另回傳 `null_hist`、
+  `calibration_count`、`measurement_count`。同一批影像既校準又量測的話 null 依定義恰好 1%，
+  半分後「大約 1%」才可證偽（二項 1σ = 0.14 pp）。
+- `memorization_report(generated_images, train_images, *, tau, bins, hist_max, n_nearest=0)`：
+  `mem_rate = mean(d < tau)`、`min_dist`、`median_dist`、`hist`；`n_nearest > 0` 時附
+  `nearest = [[gen_index, train_index, distance], ...]`（`topk(largest=False)`）。
+
+`mem_rate` 會被 guidance 混淆（w 大時樣本往類別典型樣貌收斂，那裡本來就是訓練集最密處），
+表格稱它 train-set proximity rate。
+
+### 9.4 `efficiency.py`
+
+- `parameter_count(model) = sum(p.numel() for p in model.parameters())`。
+- `count_gflops(forward)`：`FlopCounterMode(display=False)` 下跑一次 `forward()`，
+  `get_total_flops() / 1e9`。乘加各算一次，`Linear(in, out)` 在 batch 1 是 `2·in·out`（測試基準）。
+- `forward_gflops(model, shape)`：在模型所在裝置建 `zeros(1, *shape)`、`t = zeros(1, int64)`、
+  `y = zeros(1, int64)`，batch 1，得到每張影像的成本，可直接乘 NFE。
+- `efficiency_report(*, params, gflops_forward, nfe, train_seconds, gen_seconds, gen_seconds_per_image, params_ae=None, params_decoder=None, gflops_decoder=None, ae_train_seconds=None)`：
+  軸向 C 專用的四欄在其他軸向是 None 而非 0。
+
+### 9.5 `report.py`
+
+`CELL_KEYS`（§4.8 的頂層鍵，測試直接比對）：`cell_id`、`model`、`axis`、`sampler`、`steps`、`w`、
+`train_seed`、`valid`、`metadata`、`generation`、`tstr`、`trts`、`features`、`memorization`、`efficiency`。
+
+- `feature_metrics(judge, generated, real_test, profile)`：`embed` 兩個集合，`feature_stats`
+  各自加 ridge，`fd = frechet_distance(mu_real, sigma_real, mu_gen, sigma_gen)`（真實測試集是參考），
+  `prdc = prdc_per_class(..., k=5)`。
+- `memorization_metrics(cell, generated, real_train, real_test, profile)`：**就地**呼叫 `calibrate`
+  （0.2 秒，讓 `evaluate.py` 不依賴 `reference.py --sanity`；同函式同種子，數值必然一致），
+  `n_nearest = 16 if cell.w == w_main and cell.train_seed == 0 else 0`（全矩陣 11 格）。
+- `build_cell_report(cell, *, generation, tstr_block, trts_block, features, memorization, efficiency, metadata)`：
+  `metadata = {**metadata, "end_timestamp": utc_timestamp()}`（在組裝那一刻重蓋；呼叫端的
+  `metadata_block` 是在引數裡建好的，Python 先算引數再呼叫，那個時間戳落在評估之前）；
+  `valid = generation["nonfinite_count"] == 0`。
+- `evaluate_generated_set(cell, generated, *, generation, judge, real_train, real_test, profile, efficiency, metadata)`：
+  先把 `generated` 搬到 judge 的裝置一次；順序 `tstr`（種子 `cell.tstr_seed`）→ `trts` →
+  `feature_metrics`（`no_grad`）→ `memorization_metrics` → `build_cell_report`。
+
+### 9.6 `scripts/evaluate.py`
+
+旗標：`--cell {cell_id}`（必填）、`--smoke`。流程：
+
+1. `cell = parse_cell_id(args.cell)`；`schedule = NoiseSchedule(profile.schedule, device)`。
+2. checkpoint `checkpoints/{prefix}{model}_s{seed}.pt`（smoke 前綴 `smoke_`）。軸向 C 另載
+   `{prefix}ae_s0.pt` 成 `wrapper`，U-Net 設定改成 `in = out = z_channels`。
+3. 網路：`DiT(profile.dit)` 或 `UNet(unet_config)`，`load_ema_model`。
+4. `build_sampler(cell, model, schedule)` 把三個取樣器包成 `SamplerFn`：
+
+   - `ancestral`：先檢查 `cell.steps == schedule.num_timesteps`，否則 `ValueError`。
+   - `ddim`：`steps=cell.steps`。
+   - `euler`：`steps=cell.steps`，不用 `schedule`。
+
+   `steps` 一定要從 cell 傳進來，否則 `ddim{10,20,50,100}` 四格會變成同一個設定而四份結果都看起來正常。
+5. `ensure_generated`：`generated/{cell_id}.pt` 與 sidecar 都在且不過期就沿用（回傳
+   `load_generated` 與 sidecar 的 `generation`），否則以 `generate_set(..., sample_shape=wrapper.latent_shape 或 (1, 28, 28), to_pixels=wrapper.decode 或 None, n_per_class=1000, batch_size=250, gen_seed=cell.gen_seed, w=cell.w)`
+   重生，`save_generated` 後再 `load_generated` 讀回（走同一條 uint8 路徑）。
+6. `judge = load_judge(profile.classifier, checkpoints/judge.pt, device)`（judge 路徑不加 smoke 前綴）；
+   載入真實 train 與 test。
+7. `train_seconds` 讀自 `results/train/{model}_s{seed}.json` 的 `total_seconds`（缺則 None）。
+8. 軸向 C 額外欄位：`params_ae`、`params_decoder`、`gflops_decoder`（對 `zeros(1, *latent_shape)` 計）、
+   `ae_train_seconds`（讀 `results/train/ae_s0.json`）。解碼器每張影像只跑一次，不乘 NFE。
+9. `forward_shape` 是 `wrapper.latent_shape` 或 (1, 28, 28)，擴散前向的 FLOPs 在它實際跑的形狀上量。
+10. `efficiency_report(...)`，`evaluate_generated_set(...)`，印摘要。
+11. smoke 不寫；否則 `write_json(results/cells/{cell_id}.json, report)`，**預設 `overwrite=False`**，
+    檔案已存在就 `FileExistsError`。
+
+---
+
+## 10. 參考值（`scripts/reference.py`、`scripts/model_report.py`）
+
+`reference.py` 旗標：`--judge`、`--ceiling`、`--sanity`、`--floors`、`--all`、`--smoke`。
+`--all` 的實際執行順序是 **judge → ceiling → floors → sanity**（程式碼第 484 到 490 行的順序），
+遇到第一個非零退出碼就停。`--ceiling` 與 `--sanity` 需要 `checkpoints/judge.pt`；`--floors` 是唯一
+不需要 judge 的模式。smoke 模式下四個模式都不寫 JSON。所有參考 JSON 以 `overwrite=True` 寫。
+
+### 10.1 `--judge`
+
+見第 7.5 節。
+
+### 10.2 `--ceiling` → `results/reference/real_ceiling.json`
+
+對 `index in (0, 1, 2)`：`per_class_subset(train, 1000, seed=real_ceiling_subset_seed(index))`，
+用**同一套** `tstr`（種子 `real_ceiling_tstr_seed(index)`）在真實子集上訓練、真實測試集評估；
+記每次的 `index`、`accuracy` 與 `seconds`；`accuracy_mean` 與樣本標準差 `accuracy_std`
+（除以 n − 1）。另算 `real_vs_real`：`per_class_subset(train, 1000, seed=real_ceiling_subset_seed(0))`
+對完整測試集的 FD 與 `prdc_per_class`，10,000 對 10,000，與格位同規模，是 §4.7 第 3 項指定的
+有限樣本地板與 F8 的 n = 10,000 點。鍵：`kind`、`accuracy_mean`、`accuracy_std`、`runs`、
+`judge_test_accuracy`、`judge_test_per_class`、`real_vs_real`、`metadata`。
+
+### 10.3 `--sanity` → `results/reference/metric_sanity.json`
+
+每個指標跑在答案已知的輸入上：
+
+- `fd_real_vs_real_halves`：以 `sanity|halves` 的種子把測試集 `randperm` 切成兩半，兩半特徵的 FD（應該小）。
+- `fd_noise_vs_real`：`rand(N, 1, 28, 28) · 2 − 1` 的均勻雜訊（種子 `sanity|noise`）對真實測試集（應該大）。
+- `prdc_real_vs_real`：同兩半的 `prdc_per_class`（應該接近 1）。
+- `tau`、`null_rate`、`null_hist`、`calibration_count`、`measurement_count`：`calibrate(...)`，
+  與 `report.memorization_metrics` 同函式同種子。
+- `fd_floor`：對 n ∈ {500, 1000, 2000, 5000}（`2n > 測試集大小` 者跳過），各三次以
+  `fd_floor|n{n}|d{draw}` 的種子取 `randperm[:2n]`，前 n 對後 n 的 FD；記 `mean` 與 `draws`。
+  量的是 FD 隨 n 的系統性正偏差。
+
+### 10.4 `--floors` → `results/reference/loss_floors.json`
+
+三個訓練目標的內容盲地板（F6 的虛線）。定義（`FLOOR_DEFINITION`）：只知道每個座標邊際均值與
+變異數、且對 x_t 線性的最佳預測器的 MSE，對座標與 t 取平均。
+
+```python
+def eps_floor(variance, alphas_cumprod):
+    # x_t = √ᾱ x_0 + √(1−ᾱ) ε ⇒ Var(x_t) = ᾱσ² + (1−ᾱ)，Cov(ε, x_t) = √(1−ᾱ)
+    # Var(ε) − Cov²/Var(x_t) = ᾱσ² / (ᾱσ² + 1 − ᾱ)
+    block = a * flat / (a * flat + (1.0 - a))          # 分塊累加，float64
+
+def velocity_floor(variance, grid):
+    # x_t = (1−t) x_0 + t x_1，u = x_1 − x_0
+    # Var(u) = σ²+1，Var(x_t) = (1−t)² + t²σ²，Cov(u, x_t) = tσ² − (1−t)
+    var_xt = (1.0 - t) ** 2 + t**2 * flat
+    cov = t * flat - (1.0 - t)
+    block = (flat + 1.0) - cov**2 / var_xt.clamp_min(1e-300)
+```
+
+σ² = 0 的座標（常數背景）ε 地板恰為 0；σ² = 1 時 velocity 的逐 t 形式是 1 / (2t² − 2t + 1)，
+在 [0, 1] 上積分恰為 π/2（`tests/test_floors.py` 的驗算）。常數：`CONSTANT_VARIANCE = 1e-4`
+（低於此的座標算常數，得 `constant_fraction`）、`VELOCITY_GRID = 10_000`（[0, 1) 的左端點）、
+`FLOOR_CHUNK = 500`。座標變異數用 `var(dim=0, unbiased=False)`。`eps_latent` 需要 `ae_s0.pt`：
+以 `reference|floors` 的種子對訓練集分塊 `wrapper.encode(sample=True)`（後驗樣本）取統計；
+缺檔時記 `null` 並提示 ae 階段之後再跑一次，`reproduce.sh` 就是這樣安排的。鍵：`kind`、
+`definition`、`mean_alpha_bar`、`constant_variance_threshold`、`t_grid`、`eps_pixel`、`eps_latent`、
+`velocity_pixel`、`metadata`；每個地板子字典有 `floor`、`per_coordinate_variance_mean`、`constant_fraction`
+（latent 另有 `scale_factor`）。
+
+### 10.5 `scripts/model_report.py`
+
+旗標：`--model`（必填）、`--match-unet`、`--smoke`。`build_model` 依模型名建網路與輸入形狀
+（`ddpm_unet_latent` 用 `in = out = z_channels`、形狀 (4, 7, 7)；其餘 (1, 28, 28)）；量 `params` 與
+`forward_gflops`。只有 `ddpm_unet_pixel`（→ `unet_params.json`）與 `ddpm_dit_pixel`
+（→ `dit_matching.json`）會寫檔，其他模型只印不寫（§8 不產生計畫沒要的檔案）。
+
+`match_dit(profile, target)`：`DIT_DEPTH_CANDIDATES = range(6, 16)`，d、heads、p 固定，對每個
+depth 建 `DiT` 算 `params`、`deviation = (params − target) / target`、
+`within_tolerance = |deviation| ≤ 0.10`、`gflops_forward`；`chosen` 是容差內偏差最小者，
+沒有則回傳 1 並依 §5 提示改 d。只掃 depth 是刻意的：軸向 D 問的是「換骨幹」，不是「換一個調過的骨幹」。
+`target` 讀自 `results/reference/unet_params.json` 的 `params`，是實測值而不是計畫的估計。
+
+---
+
+## 11. 矩陣與編排
+
+### 11.1 `matrix.py`
+
+常數：`MODELS`、`SAMPLERS = ("ancestral", "ddim", "euler")`、`TRAIN_SEEDS = (0, 1, 2)`、
+`AXIS_BY_MODEL_SAMPLER`：
+
+| (model, sampler) | axis |
+|---|---|
+| (`ddpm_unet_pixel`, `ancestral`) | baseline |
+| (`ddpm_unet_pixel`, `ddim`) | A |
+| (`fm_unet_pixel`, `euler`) | B |
+| (`ddpm_unet_latent`, `ancestral`) | C |
+| (`ddpm_dit_pixel`, `ancestral`) | D |
+
+cell id 文法 `{model}-{sampler}{steps}-w{w:.1f}-s{train_seed}`，正規表達式
+`^(?P<model>[a-z_]+)-(?P<sampler>[a-z]+)(?P<steps>\d+)-w(?P<w>[\d.]+)-s(?P<seed>\d+)$`。
+`format_w(w)`：`f"{w:.1f}"` 後檢查 `float(text) == float(w)`，否則 `ValueError`
+（2.25 會變成 "2.2" 而在永不覆寫下被靜默跳過）。`make_cell_id`、`parse_cell_id` 互為反函式。
+
+`Cell(model, sampler, steps, w, train_seed)` 的屬性：`cell_id`、`axis`、`gen_seed`、`tstr_seed`、
+`nfe = steps × (2 if w != 1.0 else 1)`。
+
+`build_matrix(evaluation)` 七個家族，順序固定：
+
+```python
+extra_steps = tuple(s for s in step_grid if s != 50)          # (10, 20, 100)
+families = [
+    ("ddpm_unet_pixel",  "ancestral", (1000,),      w_grid),   # 6 w × 3 seed = 18
+    ("ddpm_unet_pixel",  "ddim",      (50,),        w_grid),   # 18
+    ("ddpm_unet_pixel",  "ddim",      extra_steps,  (w_main,)),# 3 × 3 = 9
+    ("fm_unet_pixel",    "euler",     (50,),        w_grid),   # 18
+    ("fm_unet_pixel",    "euler",     extra_steps,  (w_main,)),# 9
+    ("ddpm_unet_latent", "ancestral", (1000,),      w_grid),   # 18
+    ("ddpm_dit_pixel",   "ancestral", (1000,),      w_grid),   # 18
+]
+for model, sampler, step_values, w_values in families:
+    for steps in step_values: for w in w_values: for train_seed in TRAIN_SEEDS: ...
+```
+
+合計 108 格。
+
+### 11.2 `scripts/run_matrix.py`
+
+不算任何指標，只決定哪些格位要跑並把每一格交給 `scripts/evaluate.py` 的**子行程**：
+完成的判準是 `results/cells/{id}.json` 存在（檔案系統的事實，可續跑）、每格一個乾淨的行程
+（CUDA 碎片與全域狀態不累積）、每格的 stdout 是它自己的紀錄。沒有覆寫模式。
+
+`status(cell, smoke)`：`done`（JSON 存在）、`valid`（JSON 可讀且 `valid` 為真；讀不動算無效）、
+`checkpoint`、`generated`（`.pt` 存在）、`stale`（`generated_is_stale`）。
+`is_missing(row) = not done or valid is False`：`valid: false` 算缺口，因為 `aggregate.py`
+會排除它。`--filter GLOB` 用 `fnmatch` 對 cell id 篩選。`families` 依 (model, sampler) 分五組。
+
+四種互斥模式：
+
+- `--list`：每格一列（axis、NFE、JSON 有效／無效／無、生成集 過期／有／無、權重 有／無），最後印總數與待處理數。
+- `--missing`：每個缺口一列 `cell_id\t理由`（無效／缺權重／未評估）；矩陣完整時什麼都不印。
+  這是唯一不印設定前言的模式。
+- `--dry-run`（§2.4 第 2 條的成本閘門）：印狀態摘要與缺的 checkpoint；每個家族取 NFE 最高的格位
+  為代表，`time_one_batch` 在協定的 `generation_batch` 上跑**一批**（自行重建模型並載 EMA，
+  CUDA 同步計時），得每張影像每 NFE 的秒數；以 `rate × 10,000 × nfe` 外推各家族待跑格位的
+  GPU 小時，評估另以每格 40 秒估算，印總計並提醒要寫進 CHANGELOG、另取成本許可才能 `--run`。
+- `--run`：待跑格位分成 `ready`（有 checkpoint）與 `blocked`（缺，印出並跳過）；對每一格
+  `subprocess.run([sys.executable, "scripts/evaluate.py", "--cell", cell_id, *extra], check=False)`；
+  非零退出碼記進 `failures` 但**不中止整批**，最後統一列出並以非零退出。
+
+### 11.3 `scripts/reproduce.sh`
+
+`set -euo pipefail`、`cd` 到倉庫根、`export PYTHONUTF8=1`（Windows 上 Python 被導向管線時預設
+用 ANSI 代碼頁）。旗標 `--dry-run`（只列指令與估時）、`--from STAGE`（從某階段接到最後）。
+`run()` 印 `+ 指令`，非 dry-run 才執行；任何一步非零就停在那裡。七個階段：
+
+1. `env`：`env_check.py`。
+2. `reference`：`reference.py --judge` → `model_report.py --model ddpm_unet_pixel` →
+   `model_report.py --model ddpm_dit_pixel --match-unet` → `reference.py --ceiling` →
+   `reference.py --sanity` → `reference.py --floors`。
+3. `ae`：`train_ae.py --train-seed 0`，再跑一次 `reference.py --floors`（`eps_latent` 要有 `ae_s0.pt`）。
+4. `train`：4 模型 × 3 種子；最終 checkpoint 與訓練摘要都在就跳過，只有 `_last.pt` 就 `--resume`，否則從頭。
+5. `matrix`：`run_matrix.py --run`。
+6. `figures`：`figures.py`。
+7. `aggregate`：`aggregate.py`。
+
+估時只讀 `results/` 與 `figures/` 裡已記錄的秒數，沒有紀錄就說沒有。fresh clone 裡
+`results/cells/` 是版控的，矩陣 108 格會全部被跳過；要從零重現得先在一個說明理由的 commit
+裡刪掉 `results/cells/` 與 `generated/`。
+
+---
+
+## 12. 表與圖
+
+### 12.1 `scripts/aggregate.py`
+
+只讀 `results/cells/*.json`、`results/reference/*.json`、`results/train/*.json` 與
+`figures/figures_log.json`；從不載入 checkpoint 或生成集。輸出：
+
+- `results/tables/all_cells.csv`：每格一列，含無效格位（有 `valid` 欄），30 欄由 `CELL_COLUMNS`
+  的 (標題, 點分路徑) 定義，`dig(cell, "a.b.c")` 取值。
+- `results/tables/main_table.md` 與 `.csv`：五個主設定（baseline、A: ddim50、B: euler50、C: latent、
+  D: DiT）在 `w_main` 的有效格位，對三個訓練種子取 mean ± std（樣本標準差；只有一個種子時不顯示 ±）。
+  指標欄 TSTR、TRTS、FD、density、coverage、mem_rate；單值欄（取該組第一格）params、GFLOPs/張、
+  NFE、訓練秒數、生成秒數。`per_image_gflops = gflops_forward × nfe + (gflops_decoder or 0)`，
+  解碼器不乘 NFE。CSV 把 mean 與 std 分成兩欄，欄名是 §4.8 的識別字（`CSV_KEYS`）。
+  `.md` 與 README 的區塊由同一個 `main_table_body()` 產生。
+- README 的兩個標記區塊 `<!-- aggregate:main-table -->` 與 `<!-- aggregate:measured-time -->`
+  之間的內容（`write_readme_blocks`；smoke 不碰 README）。
+- F1 到 F8 的 PNG（`_save` 以 dpi 160 存），紀錄合併進 `figures/figures_log.json` 的對應 id（不動 V 條目）。
+- `figures/index.html` 與 `figures/portable.html`（後者把每張 PNG 內嵌成 base64 data URI，
+  不入版控）。兩者都宣告 mobile viewport、無外部資源、無 JavaScript。
+- stdout：`slow_epoch_warnings()`，某次訓練最慢的 epoch 超過中位數 1.3 倍時印一行。
+
+F 系列各圖讀什麼（`valid_cells()` 先排除 `valid: false`）：
+
+| id | 檔名 | 內容與來源 |
+|---|---|---|
+| F1 | `guidance_sweep.png` | 六面板對 w：TSTR、TRTS、FD、density、coverage、泛化落差 `train_accuracy − accuracy`；五個主設定；誤差棒是種子 std；參考線來自 `real_ceiling.json` |
+| F2 | `steps.png` | 對步數（log x）：TSTR、FD、每張生成秒數；ddim（基準權重）與 euler（FM 權重）家族在 w_main，對種子取 mean ± std |
+| F3 | `quality_vs_compute.png` | TSTR 與 FD 對每張 GFLOPs（log x），每個 (model, sampler, steps) 一點，標記依模型 |
+| F4 | `confusion.png` | 五個主設定的 TSTR 與 TRTS 混淆矩陣（種子 0） |
+| F5 | `per_class.png` | 逐類 TSTR/TRTS 長條；judge 逐類與天花板逐類（三次平均）為標記 |
+| F6 | `loss_curves.png` | 四面板 `loss_curve`，各自的地板虛線由 `F6_FLOOR_KEY` 對到 `loss_floors.json`（基準與 DiT 共用 `eps_pixel`） |
+| F7 | `memorization_hist.png` | 五個主設定（種子 0）的 `memorization.hist` 疊在 `metric_sanity.json` 的 `null_hist` 上 |
+| F8 | `fd_floor.png` | `fd_floor` 對 n，加 `real_ceiling.json` 的 `real_vs_real` 在 n = 10,000 的點 |
+
+### 12.2 `scripts/figures.py`
+
+只畫圖、不算指標；可讀 `results/cells/` 取索引與格位清單。每張圖的噪音種子是
+`derive_seed(f"figure|{figure_id}")`；ε 模型的視覺化取樣器是 DDIM-50、Flow 是 Euler-50
+（`profile.figures.vis_steps`），除非那張圖在講取樣器本身。caption 是繁體中文，寫進
+`figures_log.json` 與 `index.html`，不燒進 PNG（matplotlib 預設字型沒有 CJK 字符）。
+`PROTOCOL_CELLS` 定義每個模型的協定 (sampler, steps)；`is_protocol_cell` 另要求 `w == w_main`、`train_seed == 0`。
+
+`REGISTRY`（id → producer, 需要的輸入）：
+
+| id | 內容 | 需要 |
+|---|---|---|
+| V1 | 主格位 10 類 × 8 張，取自**儲存的生成集**（不重新取樣） | `generated/` 的主格位 |
+| V2 | 每個已評估格位的 10 × 6 縮圖 | `generated/` 的每格 |
+| V3 | 真實測試影像與各模型主格位並排 | `generated/` 與真實測試集 |
+| V4 | 固定 x_T × w ∈ {0, 1, 1.5, 2, 3, 5, 8}，每模型一張 | 各 checkpoint |
+| V5 | 同一 x_T 在四個步數：DDIM（基準）與 Euler（FM）兩塊 | 兩個 s0 checkpoint |
+| V6 | 去噪軌跡，11 個快照；Flow 用 `V6_FLOW_STEPS = 100` 讓 t = 0, 0.1, …, 1 落在整數步 | 各 checkpoint |
+| V7 | 四個模型共用一批噪音（潛空間另抽同種子的不同形狀） | 四個 checkpoint |
+| V8 | 自編碼器重建、絕對誤差、四個潛碼通道 | `ae_s0.pt` |
+| V9 | 訓練途中快照，合併 `training.py` 寫的 PNG（那些 EMA 權重已不存在，無法重取樣），取最小的有快照的種子 | `samples/` |
+| V10 | 兩個端點的球面內插（slerp）八欄，DDIM 塊與 Euler 塊同端點 | 兩個 checkpoint |
+| V11 | judge 判錯的影像，標「要求 → 判斷」；沒有錯誤時畫一張說明圖而不是省略檔案 | `trts.errors` 與生成集 |
+| V12 | 每個 w_main、種子 0 格位的 16 對最近 (生成, 訓練) | `memorization.nearest` 與生成集 |
+
+`--only ID` 只重畫一張並只更新 `figures_log.json` 的該 id；每條紀錄帶 `seed_key`、`seed`、
+`seconds`、`profile`、`git_commit`、`requires`、`generated_at`。
+
+---
+
+## 13. 測試（`tests/`）
+
+`uv run pytest` 跑全部；`-m "not smoke"` 略過端到端冒煙。全部在 CPU、不下載資料。
+
+### 13.1 `conftest.py`
+
+- `load_script(name)`：把 `scripts/{name}.py` 以 `importlib` 載成模組（`scripts/` 不在套件裡，
+  而 `build_sampler` 的派工只住在那裡）。
+- `pytest_configure`：stdout/stderr 改 UTF-8。
+- 合成 fixture `FakeMNIST(images, labels)`：`_make_split(n_per_class, seed)` 用固定的
+  `_TEMPLATE_SEED = 20260907` 生成十個類別模板（**兩個切分共用**，否則 train 學到的東西在 test
+  上毫無關係），再加 `0.3 × noise` 後 clamp；`fake_train` 每類 32 張（種子 0）、`fake_test` 每類 16 張（種子 1）。
+
+### 13.2 各測試檔驗什麼
+
+| 檔案 | 主題 |
+|---|---|
+| `test_seeds.py` | `derive_seed` 決定性、不同鍵不同值、落在 numpy 的範圍內；天花板三個索引的種子互異；`gen_seed` 不依 steps 與 w；`tstr_seed` 逐格不同 |
+| `test_utils.py` | `metadata_block` 有 §4.8 全部的鍵且拒絕未知種子欄位、`write_json` 拒絕覆寫、排程端點隨 T 縮放、smoke profile 小但不退化、分類器只 pool 兩次 |
+| `test_data.py` | 值域與形狀、子集平衡與決定性、uint8 往返（其中四條需要已下載的 MNIST，缺檔時略過） |
+| `test_matrix.py` | 恰好 108 格、id 唯一、每個 id 解析得回去、`format_w` 拒絕 2.25 |
+| `test_unet.py` | 正弦嵌入的形狀、接受 float、能分辨相鄰時間步；類別嵌入有 null token；標籤丟棄逐樣本且命中機率；條件是時間與類別的和；注意力等於樸素逐頭迴圈且初始化為恆等；`Upsample` 能對齊奇數尺寸；(B, 1, 28, 28) 與 (B, 4, 7, 7) 的輸出形狀；初始化輸出為 0；skip 全部消耗；參數量在預期範圍 |
+| `test_dit.py` | `unpatchify(patchify(x)) == x` 且列優先；位置嵌入每 patch 一列、維度須為 4 的倍數、是 buffer 不是參數；每個 block 初始化恆等、整個網路輸出恰為 0、只歸零 gate 不夠；`modulate` 在 0 時恆等；LayerNorm 無 affine；depth 與參數量線性；注意力對照、跨 token 混合、拒絕不可整除的頭數 |
+| `test_autoencoder.py` | 編解碼形狀、KL 在 μ = 0、log σ² = 0 時為 0 且與手算相符 |
+| `test_classifier.py` | 特徵維度、`confusion_matrix` 的方向、`train_classifier` 決定性 |
+| `test_diffusion.py` | ᾱ 嚴格遞減且 ᾱ_0 = 1 − β_0、後驗變異數非負、`q_sample` 在 t ∈ {0, T−1} 的閉式、guidance 在 w = 1／0／3 的三個等式、`drop_labels` 的機率 |
+| `test_ddim.py` | 子序列的首尾與去重、η = 1 時係數等於 DDPM（σ = √β̃_t、均值相同）、η = 0 決定性 |
+| `test_flow.py` | 常數速度的 stand-in 模型下 Euler 在 N ∈ {1, 10, 50} 以 float64 回到 x1（1e-6）、NFE、真速度下損失為 0、時間輸入是 float 且乘了 1000 |
+| `test_latent.py` | encode(mean) → unscale → decode 等於自編碼器自己的均值重建、(B, 4, 7, 7) 前向、`LatentWrapper` 不在參數裡 |
+| `test_training.py` | 同種子兩次訓練逐位元相同、中斷後續跑步數相同且軌跡相同、EMA 一步等於 `d·old + (1−d)·new`、`loss_curve` 點數、快照鉤子還原 RNG（含回呼拋例外時）且不改變軌跡 |
+| `test_generate.py` | 生成集往返、同 `gen_seed` 逐位元相同、`clip_fraction`／`max_abs`／`nonfinite_count` 的已知答案、`generated_is_stale` |
+| `test_tstr_trts.py` | 真實 1000/類的複本 TSTR 接近天花板、打亂標籤接近 10%；TRTS 同理；`errors` 上限 48 |
+| `test_feature_metrics.py` | 相同統計量 FD = 0、對角 Σ 的閉式、相同集合 PRDC = 1 且 density = 1.2、縮小集合 precision 升 coverage 降、平移集合 precision 降 |
+| `test_memorization.py` | `to_unit_scale` 的映射、完全複製的距離恰為 0、與暴力法一致、分塊不改結果、直方圖總和等於樣本數且溢出落最後一箱、校準半與量測半不重疊、複製訓練集全部被標記、無關集合不被標記、`nearest` 只在要求時記錄、區塊有 §4.8 全部的欄位 |
+| `test_efficiency.py` | `Linear(in, out)` 在 batch 1 報 `2·in·out`、`efficiency_report` 的鍵 |
+| `test_report.py` | cell JSON 有 `CELL_KEYS`、注入 NaN 後 `valid = false`、`end_timestamp` 在組裝時重蓋 |
+| `test_evaluate.py` | `build_sampler` 的派工、祖先取樣步數不等於 T 時拒絕、smoke 目錄 |
+| `test_run_matrix.py` | 什麼算完成（含讀不動的 JSON）、`valid: false` 算缺口、絕不覆寫（已完成的格位不生子行程）、`--filter` |
+| `test_floors.py` | `eps_floor` 在 σ² = 1 等於 mean ᾱ、σ² = 0 為 0、對座標平均而非對變異數平均；`velocity_floor` 在 σ² = 1 為 π/2、σ² = 0 為 0、逐 t 閉式、對路徑端點不對稱；`constant_fraction` 的門檻 |
+| `test_figures.py` | 每張 V／F 圖的檔案存在、`index.html` 的每個 `src`／`href` 可達且無外部資源、`portable.html` 全內嵌、viewport meta、聚合函數對假種子的平均與 std |
+| `test_aggregate_final.py` | `main_table.csv` 欄名、README 的主表區塊與 `main_table.md` 逐字相同、慢 epoch 警告的門檻 |
+| `test_cli.py` | 每支腳本 `--help` 建得起來 |
+| `test_reproduce.py` | `reproduce.sh --dry-run` 列出七個階段、未知階段退出 2 |
+| `test_smoke.py` | 見下 |
+
+### 13.3 `test_smoke.py` 的五條端到端
+
+全部用 `smoke_profile()`、CPU、把 `training.CHECKPOINT_DIR` 指到暫存目錄：
+
+1. 基準 DDPM：斷言 smoke 排程真的到雜訊（`sqrt_alphas_cumprod[-1] < 0.01`）；`training.train`；
+   `load_ema_model` 後模型在 eval；透過 `load_script("evaluate").build_sampler` 建取樣器；
+   生成集的形狀、dtype、有限性；存讀往返；訓練 smoke judge；TSTR；再生成一批 DDIM 並斷言
+   它比祖先取樣快；`evaluate_generated_set` 的鍵等於 `CELL_KEYS`、`valid`、`axis == "A"`、
+   FD 有限且非負（100 個樣本在 256 維，共變異降秩）、PRDC 在 [0, 1 + 1/k]、直方圖總和、
+   `nearest` 恰 16 筆、`nfe`。
+2. 潛空間：訓練自編碼器、包裝、`latent_shape == (4, 7, 7)`、編解碼形狀、以 `latent_loss_fn`
+   訓練、取樣、存下的影像是解碼後的 28×28 uint8、`axis == "C"`、`params_ae` 非 None。
+3. Flow Matching：參數量與未改動的 `profile.unet` 逐位元相同；監視 `model.forward` 證明 Euler
+   的時間輸入是 float 且四步時恰為 `[0, 250, 500, 750]`；`axis == "B"`、`nfe == steps × 2`。
+4. DiT：同一份損失訓練；`model(x, t, y)[:3]` 等於 `model(x[:3], t[:3], y[:3])`（注意力不跨 batch
+   混合，否則 guidance 的串接會壞）；`axis == "D"`。
+5. 以**協定** profile 斷言 DiT 與 U-Net 的參數量差在 10% 內。
+
+---
+
+## 14. 已知出入與注意事項
+
+以下是程式與 plan.md 或 docstring 之間的出入，寫在這裡供讀者對照；本文件只記錄，不改程式。
+
+1. **`ScheduleConfig.for_timesteps` 的 docstring 說 `NoiseSchedule` 仍會檢查 ᾱ_T 是否夠小**，
+   程式裡 `NoiseSchedule.__init__` 只檢查每個 β 落在 (0, 1)，沒有 ᾱ_T 大小的檢查。
+   smoke 排程是否到雜訊由 `test_smoke.py` 的斷言（`sqrt_alphas_cumprod[-1] < 0.01`）把關。
+2. **`reference.py --all` 的順序**：docstring 寫 judge → ceiling → sanity，程式實際是
+   judge → ceiling → floors → sanity。對結果無影響（floors 不依賴 judge），但讀日誌時要知道。
+3. **`generation_batch = 250` 而非 §4.6 的 1000**：理由記在 `EvalConfig` 的 docstring，實際批次
+   寫進每格的 `generation.generation_batch`。§4.6 允許減半並記錄。
+4. **smoke 的訓練子集是 510 張不是 512**：`train_images = 512` 經 `// 10` 後每類 51 張。
+   `train_ae.py` 的 smoke 子集是另外寫死的每類 32 / 16 張，不讀 `train_images`。
+5. **`LatentWrapper.latent_shape` 的 7×7 寫死**，對應編碼器固定的兩次 stride-2；換 `image_size`
+   時這裡要跟著改。
+6. **`scripts/sample.py` 只能取樣像素空間的 U-Net**（它固定建 `UNet(profile.unet)`）；DiT 與
+   潛空間模型的網格由 `figures.py` 與 `evaluate.py` 產生。
+7. **訓練摘要 JSON 是 `overwrite=True`、CSV 是 append**：重訓同一個網路前要先刪 CSV，否則兩次
+   執行混在同一個檔案裡（Phase 1F 任務 5 的處理方式）。`epoch_seconds` 只含本次執行的 epoch，
+   續跑後不是完整的 40 個。
+8. **`evaluate.py` 的 judge 路徑不加 `smoke_` 前綴**：smoke 評估用的是 `checkpoints/judge.pt`
+   （`test_smoke.py` 自己在暫存目錄訓練 smoke judge，不走這條路）。
+9. **`training.py` 的兩處條件記錄**：`_last.pt` 的 `noise_generator_state` 在非 CPU 裝置上
+   儲存後，續跑時先 `.to("cpu")` 再 `set_state`；`peak_vram_bytes` 在 CPU 上是 None。
+10. **`end_timestamp`** 在 Phase 7 之前寫出的 108 格 JSON 落在評估之前（約提早 40 秒），
+    `build_cell_report` 已修，但依 §2.4 第 3 條不為時間戳重跑格位（CHANGELOG `-74`）。
+
+---
+
+## 15. 附錄
+
+### 15.1 CLI 契約速查（§3.4）
+
+```
+uv run python scripts/env_check.py
+uv run python scripts/model_report.py --model ddpm_unet_pixel                 # -> results/reference/unet_params.json
+uv run python scripts/model_report.py --model ddpm_dit_pixel --match-unet     # -> results/reference/dit_matching.json
+uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --all
+uv run python scripts/train.py --model {ddpm_unet_pixel|fm_unet_pixel|ddpm_unet_latent|ddpm_dit_pixel} --train-seed {0|1|2} [--resume]
+uv run python scripts/train_ae.py --train-seed 0 [--gate]
+uv run python scripts/sample.py --checkpoint checkpoints/ddpm_unet_pixel_s0.pt --sampler ddim --steps 50 --w 2.0 [--out PATH]
+uv run python scripts/evaluate.py --cell ddpm_unet_pixel-ddim50-w2.0-s0
+uv run python scripts/run_matrix.py --list | --dry-run | --run [--filter GLOB] | --missing
+uv run python scripts/figures.py [--only ID]
+uv run python scripts/aggregate.py
+bash scripts/reproduce.sh [--dry-run] [--from STAGE]
+uv run pytest [-m "not smoke"]
+```
+
+每支腳本都接受 `--smoke`，開頭印完整設定，任何斷言失敗就非零退出。
+
+### 15.2 結果 JSON 的鍵
+
+cell JSON `results/cells/{cell_id}.json`：
+
+```
+cell_id, model, axis, sampler, steps, w, train_seed, valid
+metadata:     start_timestamp, end_timestamp, argv, git_commit, torch, cuda, cudnn, gpu, config,
+              seeds {train, gen, tstr}, checkpoint, generated_file
+generation:   generation_seconds, generation_seconds_per_image, generation_batch,
+              clip_fraction, max_abs, nonfinite_count, peak_vram_bytes
+tstr:         accuracy, per_class, confusion, train_accuracy
+trts:         accuracy, per_class, confusion, errors
+features:     fd, prdc {precision, recall, density, coverage, k, per_class}
+memorization: tau, mem_rate, min_dist, median_dist, hist, nearest（只有 w_main 且種子 0 的格位）
+efficiency:   params, params_ae, params_decoder, gflops_forward, gflops_decoder, nfe,
+              train_seconds, ae_train_seconds, gen_seconds, gen_seconds_per_image
+```
+
+訓練摘要 `results/train/{model}_s{seed}.json`：`model`、`train_seed`、`params`、`steps`、
+`expected_steps`、`steps_per_epoch`、`epochs`、`final_loss`、`last_epoch_mean_loss`、`total_seconds`、
+`epoch_seconds`、`loss_curve`、`loss_curve_stride`、`peak_vram_bytes`、`snapshot_epochs`、
+`checkpoint`、`metadata`。
+
+自編碼器 `results/train/ae_s0.json`：`kind`、`train_seed`、`params`、`params_decoder`、`epochs`、
+`final_loss`、`epoch_losses`、`ae_train_seconds`、`scale_factor`、`latent_std`、`test_mse_per_image`、
+`test_mse_per_pixel`、`test_psnr_db`、`test_kl_per_image`、`metadata`。
+
+參考值 `results/reference/`：
+
+| 檔案 | 鍵 |
+|---|---|
+| `judge.json` | `kind`, `test_accuracy`, `test_per_class`, `test_confusion`, `train_accuracy`, `train_seconds`, `params`, `epochs`, `final_loss`, `epoch_losses`, `metadata` |
+| `real_ceiling.json` | `kind`, `accuracy_mean`, `accuracy_std`, `runs`, `judge_test_accuracy`, `judge_test_per_class`, `real_vs_real`, `metadata` |
+| `metric_sanity.json` | `kind`, `fd_real_vs_real_halves`, `fd_noise_vs_real`, `prdc_real_vs_real`, `tau`, `null_rate`, `null_hist`, `calibration_count`, `measurement_count`, `fd_floor`, `metadata` |
+| `loss_floors.json` | `kind`, `definition`, `mean_alpha_bar`, `constant_variance_threshold`, `t_grid`, `eps_pixel`, `eps_latent`, `velocity_pixel`, `metadata` |
+| `unet_params.json` | `model`, `input_shape`, `params`, `gflops_forward`, `metadata` |
+| `dit_matching.json` | 同上加 `matching {target_params, target_source, tolerance, fixed, candidates, chosen}` |
+
+生成集 sidecar `generated/{cell_id}.json`：`cell_id`、`count`、`per_class`、`generation`、
+`git_commit`、`metadata`。
+
+### 15.3 checkpoint 的鍵
+
+| 檔案 | 鍵 |
+|---|---|
+| `{model}_s{seed}_last.pt` | `model`, `ema`, `optimizer`, `step`, `epoch`, `total_seconds`, `train_seed`, `data_generator_state`, `noise_generator_state`, `loss_curve_state`, `peak_vram_bytes` |
+| `{model}_s{seed}.pt` | `model`, `ema`, `optimizer`, `step`, `epoch`, `total_seconds`, `train_seed` |
+| `ae_s{seed}.pt` | `model`, `config`, `scale_factor`, `train_seed` |
+| `judge.pt` | `model`, `config`, `seed` |
+
+### 15.4 三個取樣器的統一介面
+
+```
+ancestral_sample(model, schedule, shape, labels, *, w, generator, device, x_init=None, on_step=None)
+ddim_sample     (model, schedule, shape, labels, *, steps, w, generator, device, eta=0.0, x_init=None, on_step=None)
+euler_sample    (model,           shape, labels, *, steps, w, generator, device, x_init=None, on_step=None)
+```
+
+全部 `@torch.no_grad()`，全部檢查 `x.shape[0] == labels.shape[0]`，全部回傳未 clamp 的張量，
+全部經 `guided_prediction` 取預測。`on_step` 在 DDPM/DDIM 傳擴散時間步，在 Euler 傳已完成步數。
+`x_init` 對 DDPM/DDIM 是 x_T，對 Euler 是 x_0；同一個高斯抽樣位在路徑的相反兩端。

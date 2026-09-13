@@ -13,9 +13,14 @@ MNIST 上的生成模型實作：一個 DDPM 基準，加四個單一變因軸�
 | 軸向 B：Flow Matching | 只換訓練目標。同一個 U-Net 回歸線性路徑的速度，Euler 取樣 | 相同步數的 DDIM（目標、路徑與積分器一起換，差距不能只歸給目標） |
 | 軸向 C：潛空間 | 只換操作空間。小型 KL 自編碼器壓成 4×7×7 的潛碼，DDPM 在潛碼上跑 | 基準（同一個 U-Net 設定、同一個取樣器） |
 | 軸向 D：DiT | 只換骨幹。patchify 的 Transformer 加 adaLN-Zero，像素空間；配的是參數量不是 FLOPs | 基準（同目標、同取樣器） |
+| 設定 E：VAE（Phase 8） | 換一個家族，不是單一變因。類別條件的卷積 VAE，continuous-Bernoulli 解碼器，d_z = 20，一次解碼器前向；銳利化旋鈕是先驗溫度 τ，另有一個在後驗均值上擬合的逐類 GMM 取樣器。各家族的典型尺度，不配平參數 | 同一套協定下的每個設定，在各自的未銳利化點與旋鈕曲線上 |
+| 設定 F：GAN（Phase 8） | 換一個家族。DCGAN 尺度的條件 GAN：spectral normalization、hinge、投影式判別器、生成器的 conditional BatchNorm 與 EMA，一次生成器前向；旋鈕是截斷閾值 ψ | 同 E |
 
-四個模型共用：MNIST 載入、類別條件與 classifier-free guidance（訓練時隨機丟標籤、取樣時
-`out_u + w · (out_c − out_u)`，`w = 1` 即不加 guidance）、訓練迴圈、評估介面。從零寫起：
+Phase 8 另有兩個不進主表的診斷設定：F0（Goodfellow 與 Mirza 的 2014 年 MLP 條件 GAN，原版損失與 SGD，只在 ψ = ∞、三種子、無閘門）與 C-link（軸向 C 的同一個自編碼器換上 N(0, I)、逐類高斯、逐類 GMM 三種先驗，把「先驗」隔離成軸向 C 與兩階段 VAE 之間唯一的變因）。
+
+四個擴散模型共用：MNIST 載入、類別條件與 classifier-free guidance（訓練時隨機丟標籤、取樣時
+`out_u + w · (out_c − out_u)`，`w = 1` 即不加 guidance）、訓練迴圈、評估介面；E 與 F 共用資料載入
+與評估介面（E 也用同一個訓練迴圈），沒有時間步也沒有 guidance。從零寫起：
 網路、取樣器、損失、指標都在本倉庫裡，只用 PyTorch 的基本層；沒有任何預訓練權重
 （指標用的特徵抽取器是本專案在真實 MNIST 上訓練的分類器）。
 
@@ -34,8 +39,10 @@ MNIST 上的生成模型實作：一個 DDPM 基準，加四個單一變因軸�
   軸向 D 配的是參數量，FLOPs 與實測時間都在表裡。
 
 協定常數：三個訓練種子（0、1、2），數字一律報 mean ± std；guidance 的主權重 `w_main = 2` 是
-事先固定的，另外掃 `w ∈ {1, 1.5, 2, 3, 5, 8}`；每格 10,000 張生成影像（每類 1,000）；
-矩陣共 108 格（`plan.md` §6）。結果的解讀住在 `CHANGELOG.md` 的 phase 條目裡，本檔不下判斷。
+事先固定的，另外掃 `w ∈ {1, 1.5, 2, 3, 5, 8}`；Phase 8 的旋鈕同樣事先固定：VAE 的
+τ ∈ {0.5, 0.7, 0.85, 1.0, 1.2}（主值 1.0）、GAN 的 ψ ∈ {0.5, 1.0, 1.5, 2.0, ∞}（主值 ∞）；
+每格 10,000 張生成影像（每類 1,000）；主矩陣共 147 格（Phase 8 前 108 格，`plan.md` §6），
+另有 43 格消融放在 `results/phase8/ablation/`。結果的解讀住在 `CHANGELOG.md` 的 phase 條目裡，本檔不下判斷。
 
 ## 環境
 
@@ -62,9 +69,11 @@ uv run python scripts/model_report.py --model ddpm_dit_pixel --match-unet     # 
 uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --all
 uv run python scripts/train.py --model ddpm_unet_pixel --train-seed 0 [--resume]
 uv run python scripts/train_ae.py --train-seed 0
+uv run python scripts/train_vae.py --model cvae_cb_pixel --train-seed 0 [--resume] [--likelihood]     # Phase 8
+uv run python scripts/train_gan.py --model cgan_sn_pixel --train-seed 0 [--resume]                     # Phase 8，也接 cgan_mlp2014_pixel 與消融變體
 uv run python scripts/sample.py --checkpoint checkpoints/ddpm_unet_pixel_s0.pt --sampler ddim --steps 50 --w 2.0 [--out PATH]
-uv run python scripts/evaluate.py --cell ddpm_unet_pixel-ddim50-w2.0-s0
-uv run python scripts/run_matrix.py --list | --dry-run | --run [--filter GLOB] | --missing
+uv run python scripts/evaluate.py --cell ddpm_unet_pixel-ddim50-w2.0-s0 [--ablation]
+uv run python scripts/run_matrix.py --list | --dry-run | --run [--filter GLOB] | --missing [--ablation]
 uv run python scripts/figures.py [--only ID]                                  # V 系列圖，figures/figures_log.json
 uv run python scripts/aggregate.py                                            # results/tables/*、F 系列圖、figures/index.html、本檔的兩個區塊
 bash scripts/reproduce.sh [--dry-run] [--from STAGE]
@@ -118,11 +127,11 @@ F2：步數掃描（w = 2；DDIM 在基準權重上、Euler 在 Flow Matching �
 
 ## 復現
 
-一條指令、七個階段：
+一條指令、九個階段（Phase 8 加了 `baselines` 與 `ablation`）：
 
 ```
 bash scripts/reproduce.sh --dry-run     # 列出各階段的指令與估時，不執行
-bash scripts/reproduce.sh               # env → reference → ae → train → matrix → figures → aggregate
+bash scripts/reproduce.sh               # env → reference → ae → train → baselines → matrix → ablation → figures → aggregate
 bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 ```
 
@@ -158,7 +167,7 @@ bash scripts/reproduce.sh --dry-run
 ## 沒有做的事（`plan.md` §8）
 
 - 任何兩個變因的組合（潛空間裡的 DiT、DiT 配 Flow Matching、SD3 式的整合）。
-- GAN 訓練、獨立的 VAE 生成器、學習的變異數、其他雜訊排程、高階 ODE 解算器、協定裡 η > 0 的 DDIM。
+- Phase 8 的四個設定（E、F、F0、C-link）以外的 VAE 與 GAN：2013 年 MLP VAE 的複刻（E0）、Stacked MNIST 的 mode 計數、birthday paradox 支撐集估計、Parzen window 似然、多 judge 的穩健性欄、更大的或 ResNet 的 GAN；學習的變異數、其他雜訊排程、高階 ODE 解算器、協定裡 η > 0 的 DDIM。
 - 感知或對抗式的自編碼器損失、VQ 潛碼。
 - Inception FID、DINO 或 CLIP 特徵、任何預訓練網路；其他資料集或解析度。
 - 逐模型的超參數調整；混合精度的訓練或取樣。
