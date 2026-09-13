@@ -1,0 +1,70 @@
+# scripts/reproduce.sh 的骨架（plan.md §3.4、§5 Phase 7 任務 2）。
+"""重現腳本本身不含計算，要測的是它的骨架：七個階段的順序、每個階段都有估時、
+`--from` 從指定的階段接續、未知的階段被拒絕。用 subprocess 跑真正的 bash，因為要測的
+是 shell 的行為；找不到 bash 的機器跳過。Windows 上 PATH 裡可能先出現 WSL 的
+System32\bash.exe（另一個作業系統，沒有 uv），所以優先用 Git 自帶的 bash。
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+STAGES = ["env", "reference", "ae", "train", "matrix", "figures", "aggregate"]
+
+
+def _find_bash() -> str | None:
+    git = shutil.which("git")
+    if git:
+        try:
+            exec_path = subprocess.run([git, "--exec-path"], capture_output=True, text=True, check=True).stdout.strip()
+            for candidate in ("usr/bin/bash.exe", "bin/bash.exe", "usr/bin/bash", "bin/bash"):
+                path = Path(exec_path).resolve().parents[2] / candidate
+                if path.exists():
+                    return str(path)
+        except (subprocess.CalledProcessError, IndexError, OSError):
+            pass
+    found = shutil.which("bash")
+    if found and "system32" not in found.lower() and "windowsapps" not in found.lower():
+        return found
+    return None
+
+
+BASH = _find_bash()
+pytestmark = pytest.mark.skipif(BASH is None, reason="沒有可用的 bash")
+
+
+def _dry_run(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [BASH, "scripts/reproduce.sh", "--dry-run", *args],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+    )
+
+
+def test_dry_run_lists_every_stage_in_order_with_an_eta() -> None:
+    result = _dry_run()
+    assert result.returncode == 0, result.stderr
+    positions = [result.stdout.find(f"：{stage} ===") for stage in STAGES]
+    assert all(p >= 0 for p in positions), result.stdout
+    assert positions == sorted(positions)
+    assert result.stdout.count("估時：") == len(STAGES)
+    # dry-run 只列出，不執行：矩陣與彙整的指令要出現，「完成」不能出現。
+    assert "run_matrix.py --run" in result.stdout and "scripts/aggregate.py" in result.stdout
+    assert "=== 完成 ===" not in result.stdout
+
+
+def test_from_starts_at_the_named_stage_and_runs_to_the_end() -> None:
+    result = _dry_run("--from", "figures")
+    assert result.returncode == 0, result.stderr
+    assert "：figures ===" in result.stdout and "：aggregate ===" in result.stdout
+    assert "：train ===" not in result.stdout and "：matrix ===" not in result.stdout
+
+
+def test_unknown_stage_is_rejected() -> None:
+    result = _dry_run("--from", "nowhere")
+    assert result.returncode != 0
+    assert "nowhere" in result.stderr

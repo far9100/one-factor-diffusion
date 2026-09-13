@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# 從乾淨的 clone 重現整個專案（plan.md §3.4、§5 Phase 7 任務 2）。
+#
+# 階段（依序）：env → reference → ae → train → matrix → figures → aggregate
+#   bash scripts/reproduce.sh               # 從頭跑到尾
+#   bash scripts/reproduce.sh --dry-run     # 只列出各階段的指令與估時，不執行
+#   bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
+#
+# 本檔不含任何計算，只是 §3.4 那些指令的固定順序。續跑的語意沿用各腳本自己的：
+# run_matrix.py 跳過已有 JSON 的格位（§2.4 第 3 條，永不覆寫）；train.py 在最終
+# checkpoint 與訓練摘要都在時由本檔跳過、只有 _last.pt 時以 --resume 續訓；reference、
+# 自編碼器與 model_report 每次都重跑並覆寫自己的 JSON（它們是參考值，不是格位結果）。
+# 要從零重現矩陣，得先在一個說明理由的 commit 裡刪掉 results/cells/ 與 generated/。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# Windows 上 Python 被導向管線時預設用 ANSI 代碼頁寫 stdout，中文會變成另一種編碼；
+# 統一成 UTF-8，本檔的估時輸出與各腳本的中文才會在同一條管線裡可讀。
+export PYTHONUTF8=1
+
+STAGES=(env reference ae train matrix figures aggregate)
+MODELS=(ddpm_unet_pixel fm_unet_pixel ddpm_unet_latent ddpm_dit_pixel)
+SEEDS=(0 1 2)
+DRY_RUN=0
+FROM=env
+ARGV="$0 $*"
+
+usage() {
+  echo "用法：bash scripts/reproduce.sh [--dry-run] [--from STAGE]；STAGE 是 ${STAGES[*]} 之一" >&2
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1 ;;
+    --from) shift; FROM="${1:-}" ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "未知的參數：$1" >&2; usage; exit 2 ;;
+  esac
+  shift
+done
+
+start_index=-1
+for i in "${!STAGES[@]}"; do
+  if [ "${STAGES[$i]}" = "$FROM" ]; then start_index=$i; fi
+done
+if [ "$start_index" -lt 0 ]; then
+  echo "未知的階段：$FROM" >&2
+  usage
+  exit 2
+fi
+
+# 印出指令；非 dry-run 才執行。任何一步非零就停在那裡（set -e），之後用 --from 接續。
+run() {
+  echo "+ $*"
+  if [ "$DRY_RUN" -eq 0 ]; then "$@"; fi
+}
+
+# 各階段的估時：只讀 results/ 與 figures/ 裡已記錄的秒數，沒有紀錄就說沒有。
+# 矩陣缺格位時真正的估時要靠 run_matrix.py --dry-run 在 GPU 上實測（§2.4 第 2 條）。
+eta() {
+  uv run python - "$1" <<'PY'
+import glob
+import json
+import sys
+from pathlib import Path
+
+stage = sys.argv[1]
+
+
+def load(path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def fmt(seconds):
+    if seconds >= 3600:
+        return f"{seconds / 3600:.1f} 小時"
+    if seconds >= 60:
+        return f"{seconds / 60:.1f} 分"
+    return f"{seconds:.0f} 秒"
+
+
+if stage == "env":
+    print("  估時：約 10 秒")
+elif stage == "reference":
+    judge = (load("results/reference/judge.json") or {}).get("train_seconds")
+    ceiling = sum(r.get("seconds", 0) for r in (load("results/reference/real_ceiling.json") or {}).get("runs", []))
+    measured = []
+    if judge:
+        measured.append(f"judge {fmt(judge)}")
+    if ceiling:
+        measured.append(f"天花板 {fmt(ceiling)}")
+    prefix = "、".join(measured) + "（實測）；" if measured else ""
+    print(f"  估時：{prefix}model_report、sanity 與 floors 未計時，各約 1–2 分")
+elif stage == "ae":
+    seconds = (load("results/train/ae_s0.json") or {}).get("ae_train_seconds")
+    print(f"  估時：{fmt(seconds)}（實測），再加一次 floors 約 1 分" if seconds else "  估時：無紀錄（計畫的量級是幾分鐘）")
+elif stage == "train":
+    total, count = 0.0, 0
+    for path in sorted(glob.glob("results/train/*_s[012].json")):
+        if Path(path).name.startswith("ae_"):
+            continue
+        seconds = (load(path) or {}).get("total_seconds")
+        if seconds:
+            total += seconds
+            count += 1
+    tail = "" if count == 12 else "（其餘依計畫每個 10–40 分）"
+    print(f"  估時：{count}/12 個網路有紀錄，合計 {fmt(total)}{tail}")
+elif stage == "matrix":
+    cells = [c for c in (load(p) for p in glob.glob("results/cells/*.json")) if c]
+    generation = sum(c["generation"]["generation_seconds"] for c in cells)
+    print(
+        f"  估時：{len(cells)}/108 格有紀錄，生成合計 {fmt(generation)}，每格評估另約 40 秒"
+        f"（{fmt(40 * len(cells))}）；已有 JSON 的格位會被跳過，缺的格位用 run_matrix.py --dry-run 實測"
+    )
+elif stage == "figures":
+    log = load("figures/figures_log.json") or {}
+    seconds = sum(r.get("seconds", 0) for records in log.get("figures", {}).values() for r in records)
+    print(f"  估時：{fmt(seconds)}（實測）" if seconds else "  估時：約 1 分")
+elif stage == "aggregate":
+    print("  估時：約 10 秒")
+PY
+}
+
+stage_env() {
+  run uv run python scripts/env_check.py
+}
+
+stage_reference() {
+  run uv run python scripts/reference.py --judge
+  run uv run python scripts/model_report.py --model ddpm_unet_pixel
+  run uv run python scripts/model_report.py --model ddpm_dit_pixel --match-unet
+  run uv run python scripts/reference.py --ceiling
+  run uv run python scripts/reference.py --sanity
+  run uv run python scripts/reference.py --floors
+}
+
+stage_ae() {
+  run uv run python scripts/train_ae.py --train-seed 0
+  # eps_latent 的地板要有 ae_s0.pt 才算得出來（§4.8），所以自編碼器之後再跑一次 --floors。
+  run uv run python scripts/reference.py --floors
+}
+
+stage_train() {
+  for model in "${MODELS[@]}"; do
+    for seed in "${SEEDS[@]}"; do
+      if [ -f "checkpoints/${model}_s${seed}.pt" ] && [ -f "results/train/${model}_s${seed}.json" ]; then
+        echo "  跳過 ${model} s${seed}：checkpoint 與訓練摘要都在"
+      elif [ -f "checkpoints/${model}_s${seed}_last.pt" ]; then
+        run uv run python scripts/train.py --model "$model" --train-seed "$seed" --resume
+      else
+        run uv run python scripts/train.py --model "$model" --train-seed "$seed"
+      fi
+    done
+  done
+}
+
+stage_matrix() {
+  run uv run python scripts/run_matrix.py --run
+}
+
+stage_figures() {
+  run uv run python scripts/figures.py
+}
+
+stage_aggregate() {
+  run uv run python scripts/aggregate.py
+}
+
+echo "=== 設定 ==="
+echo "argv    : $ARGV"
+echo "dry-run : $DRY_RUN"
+echo "from    : $FROM"
+
+for i in "${!STAGES[@]}"; do
+  if [ "$i" -lt "$start_index" ]; then continue; fi
+  stage="${STAGES[$i]}"
+  echo
+  echo "=== 階段 $((i + 1))/${#STAGES[@]}：${stage} ==="
+  if [ "$DRY_RUN" -eq 1 ]; then eta "$stage"; fi
+  "stage_${stage}"
+done
+
+echo
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo "以上只是列出；拿掉 --dry-run 才會執行。"
+else
+  echo "=== 完成 ==="
+fi
