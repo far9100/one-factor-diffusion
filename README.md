@@ -154,7 +154,7 @@ bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 - 訓練 12 個生成網路：5.24 GPU-小時（`results/train/*.json` 的 `total_seconds` 加總，不含訓練途中的快照取樣）
 - 自編碼器 `ae_s0`：0.05 GPU-小時（`results/train/ae_s0.json`）
 - judge：30 秒（`results/reference/judge.json`）
-- 矩陣 108 格的生成：56.98 GPU-小時（各格 `generation.generation_seconds` 加總）
+- 矩陣 111 格的生成：56.98 GPU-小時（各格 `generation.generation_seconds` 加總）
 - 矩陣的評估時間：這批 JSON 的 `end_timestamp` 蓋在評估之前（CHANGELOG `-74` 修正前寫出），不在此計算；執行日誌的量測見 CHANGELOG `-72`
 - 以上合計：**62.28 GPU-小時**（不含未計時的 reference 其餘部分與圖表）
 <!-- /aggregate:measured-time -->
