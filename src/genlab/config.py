@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 
 
@@ -161,7 +162,10 @@ class TrainConfig:
     lr: float = 2e-4
     betas: tuple[float, float] = (0.9, 0.999)
     weight_decay: float = 0.0
-    grad_clip: float = 1.0
+    # None 代表不裁剪。四個擴散網路一律裁 1.0；設定 E 的 VAE 把它設成 None（§4.5）：
+    # 負 ELBO 是 784 個像素項的加總、量級約 100 nats，裁到 1.0 會讓幾乎每一步都被裁，
+    # Adam 就變成了正規化梯度下降。
+    grad_clip: float | None = 1.0
     ema_decay: float = 0.999
     p_uncond: float = 0.1  # 訓練時逐樣本獨立把標籤換成 null token 的機率（§4.2）
     drop_last: bool = True
@@ -188,6 +192,131 @@ class JudgeConfig:
     seed: int = 12345
     min_test_accuracy: float = 0.99
     enforce_min_accuracy: bool = True  # smoke 會關掉：2 個 epoch 打不到 99%
+
+
+# --------------------------------------------------------------------------------------
+# Phase 8：設定 E（VAE）、設定 F 與 F0（GAN）、似然估計、事後密度（§4.4、§4.5、§4.9）
+# --------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class VAEConfig:
+    """設定 E 的類別條件卷積 VAE（plan.md §4.4）。
+
+    M2 式的條件：標籤以 10 個 one-hot 常數通道進編碼器、以 10 維嵌入接在 z 後面進解碼器。
+    `likelihood` 是解碼器的似然：`cb`（continuous Bernoulli，主設定）、`bernoulli`
+    （動態二值化的資料，供文獻可比的 NLL）、`gaussian`（一個全域可學的 σ）。
+    後兩者只在消融裡出現；它們各自只換這一個變因。
+    """
+
+    d_z: int = 20
+    encoder_channels: tuple[int, ...] = (32, 64, 128)
+    fc_dim: int = 256
+    decoder_channels: tuple[int, ...] = (64, 32)
+    beta: float = 1.0
+    likelihood: str = "cb"
+    num_classes: int = 10
+    num_groups: int = 8
+
+
+@dataclass(frozen=True)
+class GANConfig:
+    """設定 F（`architecture = "dcgan"`）與診斷 F0（`architecture = "mlp2014"`）共用的設定。
+
+    兩者走同一個訓練迴圈（`training_gan.py`），差別全部在這份設定裡：
+    F 是 DCGAN 尺度的卷積 G／D、spectral norm、hinge、投影式條件、Adam(2e-4, (0, 0.9))、
+    n_dis = 2、G-EMA 0.999；F0 是 Mirza & Osindero 2014 的 MLP、maxout、dropout、
+    非飽和損失、SGD 加動量與指數衰減的學習率、k = 1、batch 100、無 EMA。
+    F0 專用的欄位（`mlp_*`、`maxout_*`、`lr_decay`、`momentum_*`）對 F 沒有作用。
+
+    預算以 G 的更新數計（18,720，與其他網路的參數更新數相同）；一個 epoch 是
+    `budget_updates // epochs` = 468 次 G 更新，n_dis = 2 時恰好是兩遍資料（§4.5）。
+    `ema_decay = 0` 代表不用 EMA。`standing_stats_batches` 是訓練結束後重算 EMA
+    生成器的 BatchNorm 統計量所用的批數（§4.4）；0 代表不重算（F0 沒有 BatchNorm）。
+    """
+
+    architecture: str = "dcgan"
+    z_dim: int = 128
+    z_distribution: str = "normal"  # normal | uniform（F0 的 U[-1, 1]）
+    generator_channels: tuple[int, ...] = (256, 128, 64)
+    discriminator_channels: tuple[int, ...] = (64, 128, 256)
+    conditioning: str = "projection"  # projection | concat
+    spectral_norm: bool = True
+    leaky_slope: float = 0.1
+    init_std: float | None = 0.02  # None 用 PyTorch 的預設初始化（F0）
+    # F0 的 MLP 尺寸（Mirza & Osindero 2014 §4.1）
+    mlp_hidden_z: int = 200
+    mlp_hidden_y: int = 1000
+    mlp_hidden_joint: int = 1200
+    maxout_x: tuple[int, int] = (240, 5)
+    maxout_y: tuple[int, int] = (50, 5)
+    maxout_joint: tuple[int, int] = (240, 4)
+    dropout: float = 0.0
+    # 損失與正則
+    loss: str = "hinge"  # hinge | ns | minimax（minimax 只換 G 的損失）
+    r1_gamma: float = 0.0
+    orthogonal_beta: float = 0.0
+    # 優化
+    optimizer: str = "adam"  # adam | sgd
+    lr: float = 2e-4
+    betas: tuple[float, float] = (0.0, 0.9)
+    lr_decay: float = 1.0  # 第 t 步的學習率是 max(lr · lr_decay^(−t), lr_min)
+    lr_min: float = 0.0
+    momentum_start: float = 0.5
+    momentum_end: float = 0.7
+    n_dis: int = 2
+    batch_size: int = 128
+    budget_updates: int = 18720
+    epochs: int = 40
+    ema_decay: float = 0.999
+    standing_stats_batches: int = 100
+    fd_probe_samples: int = 2000
+    num_classes: int = 10
+
+
+def gan2014_config() -> GANConfig:
+    """診斷 F0 的預設：Goodfellow 2014 §5 加 Mirza & Osindero 2014 §4.1。"""
+    return GANConfig(
+        architecture="mlp2014",
+        z_dim=100,
+        z_distribution="uniform",
+        conditioning="concat",
+        spectral_norm=False,
+        init_std=None,
+        dropout=0.5,
+        loss="ns",
+        optimizer="sgd",
+        lr=0.1,
+        lr_decay=1.00004,
+        lr_min=1e-6,
+        n_dis=1,
+        batch_size=100,
+        ema_decay=0.0,
+        standing_stats_batches=0,
+    )
+
+
+@dataclass(frozen=True)
+class LikelihoodConfig:
+    """VAE 的測試集似然（§4.8 的 `vae_likelihood`）。
+
+    IWAE 含 10 類邊際化是 10⁸ 次解碼器前向；分塊是「類別在外、每塊 `chunk_images` 張
+    × `chunk_samples` 個重要性樣本」，每塊 5,000 次前向、約 0.75 GB 的啟動值。
+    """
+
+    iwae_k: int = 1000
+    chunk_images: int = 50
+    chunk_samples: int = 100
+
+
+@dataclass(frozen=True)
+class GMMConfig:
+    """`gmm` 取樣器的事後密度（Ghosh et al. 2020）：每類一個對角 GMM，EM 擬合於後驗均值。"""
+
+    components: int = 10
+    em_steps: int = 100
+    variance_floor: float = 1e-4
+    ridge: float = 1e-6  # `gauss` 取樣器的全共變異高斯加的 ridge
 
 
 # --------------------------------------------------------------------------------------
@@ -251,6 +380,17 @@ class EvalConfig:
     step_grid: tuple[int, ...] = (10, 20, 50, 100)
     ancestral_steps: int = 1000
 
+    # Phase 8 的銳利化旋鈕（§4.2、§4.7 結尾）：VAE 的先驗溫度 τ、GAN 的截斷閾值 ψ。
+    # ψ = ∞ 是不截斷；JSON 沒有無限大，`to_plain` 會把它寫成字串 "inf"，
+    # cell id 裡則印成 `psiinf`。
+    tau_grid: tuple[float, ...] = (0.5, 0.7, 0.85, 1.0, 1.2)
+    tau_main: float = 1.0
+    psi_grid: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0, math.inf)
+    psi_main: float = math.inf
+    # 消融格位只在主值加一個銳利化點評估（§6）。
+    ablation_tau: float = 0.7
+    ablation_psi: float = 1.0
+
 
 @dataclass(frozen=True)
 class FigureConfig:
@@ -292,6 +432,25 @@ class Profile:
     judge: JudgeConfig = field(default_factory=JudgeConfig)
     evaluation: EvalConfig = field(default_factory=EvalConfig)
     figures: FigureConfig = field(default_factory=FigureConfig)
+    # Phase 8
+    vae: VAEConfig = field(default_factory=VAEConfig)
+    vae_train: TrainConfig = field(default_factory=lambda: vae_train_config())
+    gan: GANConfig = field(default_factory=GANConfig)
+    gan2014: GANConfig = field(default_factory=gan2014_config)
+    likelihood: LikelihoodConfig = field(default_factory=LikelihoodConfig)
+    gmm: GMMConfig = field(default_factory=GMMConfig)
+
+
+def vae_train_config(**overrides) -> TrainConfig:
+    """設定 E 的訓練配方（§4.5）：共用迴圈，只換學習率、關掉 EMA 與裁剪、不丟標籤。
+
+    AdamW 在 weight decay 為 0 時就是 Adam；`ema_decay = 0` 讓 EMA 的 shadow 每步都
+    等於目前權重，checkpoint 的 `ema` 因此就是最終權重，下游沒有任何一支要改。
+    `p_uncond = 0`：VAE 沒有 null token，這個欄位不會被讀到，設 0 只是讓 metadata 誠實。
+    """
+    base = dict(lr=1e-3, grad_clip=None, ema_decay=0.0, p_uncond=0.0)
+    base.update(overrides)
+    return TrainConfig(**base)
 
 
 def default_profile() -> Profile:
@@ -336,6 +495,32 @@ def smoke_profile() -> Profile:
         ),
         # smoke 只跑一個 epoch，所以只可能有第 1 個快照；視覺化步數也跟著縮小。
         figures=FigureConfig(vis_steps=5, snapshot_epochs=(1,)),
+        # Phase 8 的網路照同一套規則縮小：通道 8／16、d_z 4、GAN 只跑 4 次 G 更新
+        # （512 張、batch 128；epochs = 1 讓那 4 步就是一個 epoch），IWAE k = 10、GMM K = 2。
+        vae=VAEConfig(d_z=4, encoder_channels=(8, 16, 32), fc_dim=32, decoder_channels=(16, 8)),
+        vae_train=vae_train_config(epochs=1, train_images=512),
+        gan=GANConfig(
+            generator_channels=(16, 16, 8),
+            discriminator_channels=(8, 16, 16),
+            budget_updates=4,
+            epochs=1,
+            standing_stats_batches=2,
+            fd_probe_samples=100,
+        ),
+        gan2014=replace(
+            gan2014_config(),
+            mlp_hidden_z=16,
+            mlp_hidden_y=16,
+            mlp_hidden_joint=32,
+            maxout_x=(16, 2),
+            maxout_y=(8, 2),
+            maxout_joint=(16, 2),
+            budget_updates=4,
+            epochs=1,
+            fd_probe_samples=100,
+        ),
+        likelihood=LikelihoodConfig(iwae_k=10, chunk_images=10, chunk_samples=10),
+        gmm=GMMConfig(components=2, em_steps=10),
     )
 
 
@@ -350,13 +535,19 @@ __all__ = [
     "ClassifierConfig",
     "DiTConfig",
     "EvalConfig",
+    "GANConfig",
+    "GMMConfig",
     "JudgeConfig",
+    "LikelihoodConfig",
     "Profile",
     "ScheduleConfig",
     "TrainConfig",
     "UNetConfig",
+    "VAEConfig",
     "default_profile",
+    "gan2014_config",
     "get_profile",
     "replace",
     "smoke_profile",
+    "vae_train_config",
 ]

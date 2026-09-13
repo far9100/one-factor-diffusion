@@ -12,6 +12,7 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import math
 import subprocess
 import sys
 import time
@@ -140,7 +141,13 @@ def utc_timestamp() -> str:
 
 
 def to_plain(obj: Any) -> Any:
-    """把 dataclass、tuple 等轉成可 JSON 序列化的結構。"""
+    """把 dataclass、tuple 等轉成可 JSON 序列化的結構。
+
+    非有限的浮點數寫成字串 "inf"／"-inf"／"nan"：JSON 沒有無限大，而 `json.dumps` 預設
+    會吐出非標準的 `Infinity`，瀏覽器與 jq 都讀不了。Phase 8 的 ψ = ∞（`psi_grid` 與
+    `psi_main`）是目前唯一會走到這裡的值；cell 頂層的 `knob_value` 另外以 null 表示
+    無限大（§4.8），因為它是要被聚合讀回來當數字用的欄位。
+    """
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
         return {f.name: to_plain(getattr(obj, f.name)) for f in dataclasses.fields(obj)}
     if isinstance(obj, dict):
@@ -149,6 +156,8 @@ def to_plain(obj: Any) -> Any:
         return [to_plain(v) for v in obj]
     if isinstance(obj, Path):
         return str(obj)
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return "nan" if math.isnan(obj) else ("inf" if obj > 0 else "-inf")
     return obj
 
 

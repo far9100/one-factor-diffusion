@@ -33,6 +33,20 @@ def test_metadata_block_rejects_unknown_seed_fields() -> None:
         metadata_block(start_timestamp=utc_timestamp(), config=default_profile(), seeds={"bogus": 1})
 
 
+def test_to_plain_writes_infinity_as_a_string() -> None:
+    """JSON 沒有無限大；ψ = ∞ 必須寫成標準 JSON 讀得回來的東西。"""
+    import json
+    import math
+
+    from genlab.utils import to_plain
+
+    plain = to_plain({"grid": (0.5, math.inf), "neg": -math.inf, "nan": math.nan, "ok": 1.5})
+    assert plain == {"grid": [0.5, "inf"], "neg": "-inf", "nan": "nan", "ok": 1.5}
+    # 預設的 json.dumps 會吐出非標準的 Infinity；經過 to_plain 之後 allow_nan=False 也通得過。
+    json.dumps(plain, allow_nan=False)
+    assert to_plain(default_profile())["evaluation"]["psi_grid"][-1] == "inf"
+
+
 def test_write_json_refuses_to_overwrite(tmp_path) -> None:
     path = tmp_path / "cell.json"
     write_json(path, {"a": 1})
@@ -79,6 +93,34 @@ def test_smoke_profile_is_actually_small_but_not_degenerate() -> None:
     # 否則 §3.4 的「任何斷言失敗就非零退出」會讓 smoke 必定失敗。
     assert smoke.judge.enforce_min_accuracy is False
     assert default_profile().judge.enforce_min_accuracy is True
+
+    # Phase 8：VAE 走共用迴圈但不裁剪、不用 EMA；GAN 只跑 4 次 G 更新；IWAE 與 GMM 也縮小。
+    assert smoke.vae_train.grad_clip is None
+    assert smoke.vae_train.ema_decay == 0.0
+    assert smoke.vae_train.epochs == 1
+    assert smoke.gan.budget_updates == 4 and smoke.gan.epochs == 1
+    assert smoke.gan2014.architecture == "mlp2014" and smoke.gan2014.budget_updates == 4
+    assert smoke.likelihood.iwae_k == 10
+    assert smoke.gmm.components == 2
+
+
+def test_phase8_protocol_constants() -> None:
+    """§4.9 的 Phase 8 常數：E 的配方、F 的配方、兩個旋鈕網格。"""
+    import math
+
+    p = default_profile()
+    assert (p.vae.d_z, p.vae.beta, p.vae.likelihood) == (20, 1.0, "cb")
+    assert p.vae_train.lr == 1e-3 and p.vae_train.grad_clip is None and p.vae_train.ema_decay == 0.0
+    assert p.vae_train.epochs == 40 and p.vae_train.batch_size == 128
+    assert (p.gan.n_dis, p.gan.budget_updates, p.gan.epochs, p.gan.ema_decay) == (2, 18720, 40, 0.999)
+    assert p.gan.budget_updates // p.gan.epochs == 468
+    assert p.gan.betas == (0.0, 0.9) and p.gan.loss == "hinge"
+    assert p.gan2014.optimizer == "sgd" and p.gan2014.n_dis == 1 and p.gan2014.batch_size == 100
+    assert p.gan2014.ema_decay == 0.0 and p.gan2014.standing_stats_batches == 0
+    assert p.evaluation.tau_grid == (0.5, 0.7, 0.85, 1.0, 1.2) and p.evaluation.tau_main == 1.0
+    assert p.evaluation.psi_grid[:4] == (0.5, 1.0, 1.5, 2.0) and math.isinf(p.evaluation.psi_grid[-1])
+    assert math.isinf(p.evaluation.psi_main)
+    assert p.likelihood.iwae_k == 1000 and p.gmm.components == 10
 
 
 def test_get_profile_dispatches() -> None:

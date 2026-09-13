@@ -80,10 +80,10 @@ def test_checkpoint_paths_follow_section_3_3() -> None:
 # --------------------------------------------------------------------------------------
 
 
-def _tiny_setup(fake_train, epochs: int):
+def _tiny_setup(fake_train, epochs: int, grad_clip: float | None = 1.0):
     split = Split(images=fake_train.images[:64], labels=fake_train.labels[:64])
     schedule = NoiseSchedule(ScheduleConfig.for_timesteps(50))
-    config = TrainConfig(batch_size=32, epochs=epochs, ema_decay=0.9)
+    config = TrainConfig(batch_size=32, epochs=epochs, ema_decay=0.9, grad_clip=grad_clip)
 
     def model_factory() -> UNet:
         return UNet(UNetConfig(base_channels=8, channel_mults=(1, 2), time_embed_dim=16))
@@ -94,11 +94,11 @@ def _tiny_setup(fake_train, epochs: int):
     return split, config, model_factory, loss_fn
 
 
-def _run(tmp_path, monkeypatch, fake_train, *, epochs: int, resume: bool, **kwargs):
+def _run(tmp_path, monkeypatch, fake_train, *, epochs: int, resume: bool, grad_clip: float | None = 1.0, **kwargs):
     import genlab.training as training_module
 
     monkeypatch.setattr(training_module, "CHECKPOINT_DIR", tmp_path)
-    split, config, model_factory, loss_fn = _tiny_setup(fake_train, epochs)
+    split, config, model_factory, loss_fn = _tiny_setup(fake_train, epochs, grad_clip)
     return train(
         model_factory=model_factory,
         model_name="ddpm_unet_pixel",
@@ -118,6 +118,29 @@ def test_training_is_deterministic_for_the_same_seed(tmp_path, monkeypatch, fake
     assert a["steps"] == b["steps"]
     assert a["final_loss"] == pytest.approx(b["final_loss"], rel=1e-9)
     assert a["last_epoch_mean_loss"] == pytest.approx(b["last_epoch_mean_loss"], rel=1e-9)
+
+
+def test_grad_clip_none_skips_clipping(tmp_path, monkeypatch, fake_train) -> None:
+    """`grad_clip = None` 時一次都不呼叫 clip_grad_norm_；預設 1.0 時每步呼叫一次（§4.5 的 VAE）。
+
+    直接數呼叫次數而不是比較參數的變化量：Adam 的更新對梯度的尺度幾乎不敏感，
+    單看一步的參數變化分不出有沒有裁。
+    """
+    calls: list[float] = []
+    real_clip = torch.nn.utils.clip_grad_norm_
+
+    def spy(parameters, max_norm, *args, **kwargs):  # noqa: ANN001, ANN202
+        calls.append(float(max_norm))
+        return real_clip(parameters, max_norm, *args, **kwargs)
+
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", spy)
+    clipped = _run(tmp_path / "a", monkeypatch, fake_train, epochs=1, resume=False, grad_clip=1.0)
+    assert calls == [1.0] * clipped["steps"]
+
+    calls.clear()
+    unclipped = _run(tmp_path / "b", monkeypatch, fake_train, epochs=1, resume=False, grad_clip=None)
+    assert calls == []
+    assert unclipped["steps"] == clipped["steps"]
 
 
 def test_step_count_matches_the_budget(tmp_path, monkeypatch, fake_train) -> None:
