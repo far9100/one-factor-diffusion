@@ -1,19 +1,41 @@
 # genlab
 
-MNIST 上的生成模型實作：DDPM 基準，加四個單一變因軸向（DDIM 取樣器、Flow Matching
-目標、潛空間擴散、DiT 骨幹），以及一套共用的評估流程。完整設計、實驗協定與階段規劃見
-`plan.md`；本檔在專案完成前只是骨架。
+MNIST 上的生成模型實作：一個 DDPM 基準，加四個單一變因軸向（DDIM 取樣器、Flow Matching
+目標、潛空間擴散、DiT 骨幹），用同一套評估流程量測每項技術各自的貢獻。完整設計、實驗協定
+與階段規劃是 `plan.md`（它是規範文件）；每個數字怎麼來、當時怎麼解讀，全部在 `CHANGELOG.md`。
 
-## 目的
+## 設計：一個基準、四個軸向、一次只換一個變因
 
-從基準 DDPM 出發，每個軸向只替換一個變因，用同一套評估流程量測各項技術各自的貢獻。
-主要指標是 TSTR（用生成影像訓練分類器、在真實測試集上評估）。
+| 設定 | 相對於基準換掉的東西 | 比較對象 |
+|---|---|---|
+| 基準 DDPM | 不換。像素空間、U-Net 預測 ε、線性 β 排程、祖先取樣、T = 1000 | — |
+| 軸向 A：DDIM | 只換取樣器。同一組權重、確定性取樣、較少步數 | 同權重的祖先取樣 |
+| 軸向 B：Flow Matching | 只換訓練目標。同一個 U-Net 回歸線性路徑的速度，Euler 取樣 | 相同步數的 DDIM（目標、路徑與積分器一起換，差距不能只歸給目標） |
+| 軸向 C：潛空間 | 只換操作空間。小型 KL 自編碼器壓成 4×7×7 的潛碼，DDPM 在潛碼上跑 | 基準（同一個 U-Net 設定、同一個取樣器） |
+| 軸向 D：DiT | 只換骨幹。patchify 的 Transformer 加 adaLN-Zero，像素空間；配的是參數量不是 FLOPs | 基準（同目標、同取樣器） |
 
-**讀表格前先知道一件事**：MNIST 上 TSTR 接近飽和（真實天花板 0.9897 ± 0.0007，
-見 `results/reference/real_ceiling.json`；那個 std 來自三次抽樣、不含訓練種子變異）。
-單一種子下各軸向與其比較對象的差異在 −0.4 至 +0.3 pp 之間（由 `results/cells/` 算得），
-**屬暫定觀察**；各軸向是否可分辨，以 Phase 6 三個訓練種子的 std 為準。
-判讀規則見 `plan.md` §4.7 第 1 項；每一次的實際數字與當時的解讀見 `CHANGELOG.md`。
+四個模型共用：MNIST 載入、類別條件與 classifier-free guidance（訓練時隨機丟標籤、取樣時
+`out_u + w · (out_c − out_u)`，`w = 1` 即不加 guidance）、訓練迴圈、評估介面。從零寫起：
+網路、取樣器、損失、指標都在本倉庫裡，只用 PyTorch 的基本層；沒有任何預訓練權重
+（指標用的特徵抽取器是本專案在真實 MNIST 上訓練的分類器）。
+
+## 評估怎麼讀
+
+- **TSTR**（主指標）：用生成集合訓練一個分類器，在真實測試集上算準確率；同一套配方跑在真實
+  訓練子集上得到「真實天花板」。MNIST 上 TSTR 接近飽和，**任何 TSTR 差距只能對三個訓練種子的
+  std 讀**，單一種子的差距是暫定觀察、不是發現（`plan.md` §4.7 第 1 項）。
+- **TRTS**：judge（看過完整真實訓練集的分類器）讀生成影像的準確率，問的是「像不像要求的那個數字」。
+- **FD 與 PRDC**（density = fidelity、coverage = diversity）：量在 judge 的 256 維特徵空間裡，
+  **只在本專案內部可比**，不能與論文的 Inception-FID 或 DINO 數字比較；FD 的有限樣本地板見參考列。
+- **mem_rate**：生成影像到訓練集最近鄰的距離低於 τ_mem 的比例，τ_mem 是真實測試影像同一距離的
+  第一百分位（半分校準）。它是 train-set proximity rate，會被 guidance 混淆：w 越大樣本越往類別的
+  典型樣貌靠，而典型樣貌本來就坐在訓練集最密的地方，所以它的變化與抄襲無關。
+- **效率**：參數量、單次前向的 FLOPs、NFE、訓練秒數、生成秒數。軸向 C 的自編碼器另列；
+  軸向 D 配的是參數量，FLOPs 與實測時間都在表裡。
+
+協定常數：三個訓練種子（0、1、2），數字一律報 mean ± std；guidance 的主權重 `w_main = 2` 是
+事先固定的，另外掃 `w ∈ {1, 1.5, 2, 3, 5, 8}`；每格 10,000 張生成影像（每類 1,000）；
+矩陣共 108 格（`plan.md` §6）。結果的解讀住在 `CHANGELOG.md` 的 phase 條目裡，本檔不下判斷。
 
 ## 環境
 
@@ -31,31 +53,128 @@ Python 3.12.13、torch 2.11.0+cu128、torchvision 0.26.0+cu128。
 
 ## 指令
 
-完整的 CLI 契約見 `plan.md` §3.4。
-
-## 看結果
-
-一個入口就夠——用瀏覽器開本機檔案 `figures/index.html`。那頁把表格、所有圖與它們的中文說明
-放在一起，只用相對路徑、不連任何外部資源。圖的 PNG 內只有數字與 ASCII 標籤，
-中文都在頁面上：matplotlib 的預設字型沒有中文字符，燒進圖裡會讓它在別台機器變成空框。
-
-其餘依用途：
-
-| 想看 | 檔案 |
-|---|---|
-| 主表（各設定 mean ± std，加參考列） | `results/tables/main_table.md` |
-| 每格一列的完整紀錄 | `results/tables/all_cells.csv` |
-| 單一格位的所有原始數字 | `results/cells/{cell_id}.json` |
-| 天花板、judge、metric sanity | `results/reference/*.json` |
-| 每個數字怎麼來的 | `CHANGELOG.md` |
-
-表格與圖一律由 `scripts/aggregate.py` 與 `scripts/figures.py` 產生，不手動編輯（`plan.md` §2.3 第 4 條）：
+完整的 CLI 契約在 `plan.md` §3.4；每支腳本都接受 `--smoke`（小型設定，跑在合成的資料上）。
 
 ```
-uv run python scripts/figures.py     # V 系列：從 checkpoint 與生成集合畫
-uv run python scripts/aggregate.py   # 表格、F 系列與 index.html：只讀 results/
+uv run python scripts/env_check.py
+uv run python scripts/model_report.py --model ddpm_unet_pixel                 # → results/reference/unet_params.json
+uv run python scripts/model_report.py --model ddpm_dit_pixel --match-unet     # → results/reference/dit_matching.json
+uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --all
+uv run python scripts/train.py --model ddpm_unet_pixel --train-seed 0 [--resume]
+uv run python scripts/train_ae.py --train-seed 0
+uv run python scripts/sample.py --checkpoint checkpoints/ddpm_unet_pixel_s0.pt --sampler ddim --steps 50 --w 2.0 [--out PATH]
+uv run python scripts/evaluate.py --cell ddpm_unet_pixel-ddim50-w2.0-s0
+uv run python scripts/run_matrix.py --list | --dry-run | --run [--filter GLOB] | --missing
+uv run python scripts/figures.py [--only ID]                                  # V 系列圖，figures/figures_log.json
+uv run python scripts/aggregate.py                                            # results/tables/*、F 系列圖、figures/index.html、本檔的兩個區塊
+bash scripts/reproduce.sh [--dry-run] [--from STAGE]
+uv run pytest [-m "not smoke"]
 ```
+
+## 主表
+
+由 `scripts/aggregate.py` 從 `results/` 產生，與 `results/tables/main_table.md` 逐字相同；
+標記之間的內容不手動編輯（`plan.md` §2.2 第 10 條、§2.3 第 4 條）。
+
+<!-- aggregate:main-table -->
+數字為三個訓練種子的 mean ± std；只有一個種子時不顯示 ±。
+
+指標的注意事項（plan.md §4.7 第 3 項）：FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的
+256 維特徵空間裡，只在本專案內部可比，**不能**與論文的 Inception-FID 或 DINO 數字比較。
+`mem_rate` 稱為 train-set proximity rate：CFG 的 w 越大，樣本越靠近訓練集的密集區，
+所以它會隨 w 上升，原因與抄襲無關（§4.7 第 4 項）。
+
+| 設定 | TSTR | TRTS | FD | density | coverage | mem_rate | 參數 | GFLOPs/張 | NFE | 訓練秒數 | 生成秒數 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| baseline (n=3) | 0.9736 ± 0.0014 | 0.9999 ± 0.0001 | 28.00 ± 1.56 | 1.029 ± 0.014 | 0.888 ± 0.001 | 0.0056 ± 0.0009 | 12,517,761 | 5647.2 | 2000 | 1683 | 4884 |
+| A: ddim50 (n=3) | 0.9711 ± 0.0005 | 0.9999 ± 0.0001 | 33.26 ± 0.46 | 1.036 ± 0.012 | 0.858 ± 0.004 | 0.0073 ± 0.0002 | 12,517,761 | 282.4 | 100 | 1683 | 253 |
+| B: euler50 (n=3) | 0.9701 ± 0.0014 | 1.0000 ± 0.0000 | 36.82 ± 0.48 | 1.056 ± 0.007 | 0.858 ± 0.005 | 0.0064 ± 0.0005 | 12,517,761 | 282.4 | 100 | 1738 | 252 |
+| C: latent (n=3) | 0.9715 ± 0.0036 | 0.9995 ± 0.0002 | 11.99 ± 0.20 | 1.217 ± 0.009 | 0.921 ± 0.002 | 0.0084 ± 0.0005 | 12,521,220 | 417.8 | 2000 | 530 | 394 |
+| D: DiT (n=3) | 0.9708 ± 0.0015 | 1.0000 ± 0.0001 | 64.26 ± 3.95 | 1.048 ± 0.005 | 0.808 ± 0.005 | 0.0075 ± 0.0008 | 12,103,172 | 6970.8 | 2000 | 2402 | 6477 |
+
+## 參考列
+
+- 真實天花板（同一套 TSTR 配方跑在真實訓練子集上，索引 0/1/2）：**0.9897 ± 0.0007**
+- judge 在真實測試集上：**0.9948**
+- real-vs-real（10000 對真實測試集）：FD **2.40**、density 0.933、coverage 0.945 —— 這是與格位同規模的有限樣本地板
+- metric sanity：測試集兩半的 FD 2.70、雜訊對真實 12196.4、τ_mem 1.2848、null rate 0.0092
+<!-- /aggregate:main-table -->
+
+## 圖
+
+F1：guidance 掃描（六個面板對 w，誤差棒是三個訓練種子的 std）。
+
+![F1 guidance 掃描](figures/guidance_sweep.png)
+
+F2：步數掃描（w = 2；DDIM 在基準權重上、Euler 在 Flow Matching 權重上；第三個面板是每張影像的生成秒數）。
+
+![F2 步數掃描](figures/steps.png)
+
+全部的圖、它們的中文說明、格位瀏覽器、參考數值與逐類的 PRDC 表都在一個本機頁面上：
+用瀏覽器開 `figures/index.html`（只用相對路徑、不連任何外部資源、不需要 JavaScript）。
+`aggregate.py` 另外寫一份 `figures/portable.html`，把所有圖內嵌成單一檔案，可以帶到別的裝置離線看
+（不進版控）。PNG 內只有數字與 ASCII 標籤，中文說明都在頁面上：matplotlib 的預設字型沒有中文字符，
+燒進圖裡會在別台機器變成空框。
 
 ## 復現
 
-見 `plan.md` §5 Phase 7。專案完成後這裡會放主表、圖與復現步驟。
+一條指令、七個階段：
+
+```
+bash scripts/reproduce.sh --dry-run     # 列出各階段的指令與估時，不執行
+bash scripts/reproduce.sh               # env → reference → ae → train → matrix → figures → aggregate
+bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
+```
+
+續跑的語意沿用各腳本自己的：`run_matrix.py` 跳過已有 JSON 的格位（`plan.md` §2.4 第 3 條，
+結果 JSON 永不覆寫），`train.py` 在最終 checkpoint 與訓練摘要都在時跳過、只有 `_last.pt` 時
+以 `--resume` 續訓；reference、自編碼器與 model_report 每次重跑並覆寫自己的 JSON（它們是參考值，
+不是格位結果）。因此，**要從零重現矩陣，得先在一個說明理由的 commit 裡刪掉 `results/cells/`
+與 `generated/`**——fresh clone 裡 `results/cells/` 是版控的，不刪的話 108 格全部會被跳過。
+單次超過 2 GPU-小時的執行（整個矩陣就是）依 `plan.md` §2.4 第 2 條要先跑 `run_matrix.py --dry-run`
+再取得成本許可。
+
+實測時間（由 `aggregate.py` 從 `results/` 加總，標記之間不手動編輯）：
+
+<!-- aggregate:measured-time -->
+- 訓練 12 個擴散網路：5.24 GPU-小時（`results/train/*.json` 的 `total_seconds` 加總，不含訓練途中的快照取樣）
+- 自編碼器 `ae_s0`：0.05 GPU-小時（`results/train/ae_s0.json`）
+- judge：30 秒（`results/reference/judge.json`）
+- 矩陣 108 格的生成：56.98 GPU-小時（各格 `generation.generation_seconds` 加總）
+- 矩陣的評估時間：這批 JSON 的 `end_timestamp` 蓋在評估之前（CHANGELOG `-74` 修正前寫出），不在此計算；執行日誌的量測見 CHANGELOG `-72`
+- 以上合計：**62.28 GPU-小時**（不含未計時的 reference 其餘部分與圖表）
+<!-- /aggregate:measured-time -->
+
+在一台新機器上：
+
+```
+git clone <本倉庫> genlab && cd genlab
+uv sync
+uv run python scripts/env_check.py
+uv run pytest                    # 含冒煙測試，只用 CPU 與合成資料，不下載 MNIST
+bash scripts/reproduce.sh --dry-run
+```
+
+## 沒有做的事（`plan.md` §8）
+
+- 任何兩個變因的組合（潛空間裡的 DiT、DiT 配 Flow Matching、SD3 式的整合）。
+- GAN 訓練、獨立的 VAE 生成器、學習的變異數、其他雜訊排程、高階 ODE 解算器、協定裡 η > 0 的 DDIM。
+- 感知或對抗式的自編碼器損失、VQ 潛碼。
+- Inception FID、DINO 或 CLIP 特徵、任何預訓練網路；其他資料集或解析度。
+- 逐模型的超參數調整；混合精度的訓練或取樣。
+- 超出 `plan.md` §3.2、§4.7、§4.10、§5 所列的指標、圖、腳本或文件。
+- 發布：沒有 remote、授權或 release。
+
+## 檔案地圖
+
+| 想看 | 檔案 |
+|---|---|
+| 主表（各設定 mean ± std，加參考列） | `results/tables/main_table.md`、`main_table.csv` |
+| 每格一列的完整紀錄 | `results/tables/all_cells.csv` |
+| 單一格位的所有原始數字 | `results/cells/{cell_id}.json` |
+| 訓練摘要與損失曲線 | `results/train/*.json` |
+| 天花板、judge、metric sanity、損失地板、參數配平 | `results/reference/*.json` |
+| 所有的圖與說明 | `figures/index.html` |
+| 每個數字怎麼來的、當時怎麼解讀 | `CHANGELOG.md` |
+
+表格與圖一律由 `scripts/aggregate.py` 與 `scripts/figures.py` 產生，不手動編輯（`plan.md` §2.3 第 4 條）。

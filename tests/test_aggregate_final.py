@@ -12,12 +12,15 @@ epoch 時間的警告（§4.10）沒有圖，只有一行輸出：一個慢很�
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from conftest import load_script
 from genlab.utils import write_json
 
 aggregate = load_script("aggregate")
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def _cell(model: str, sampler: str, steps: int, w: float, seed: int, tstr: float, fd: float) -> dict:
@@ -104,3 +107,40 @@ def test_slow_epoch_warning_fires_only_above_the_ratio(tmp_path, monkeypatch) ->
     warnings = aggregate.slow_epoch_warnings()
     assert len(warnings) == 1
     assert "slow_s0.json" in warnings[0] and "2.00" in warnings[0]
+
+
+def test_readme_blocks_are_rewritten_between_markers_only(tmp_path, monkeypatch) -> None:
+    """README 的結果數字只能由 aggregate.py 從 results/ 產生（§2.2 第 10 條）。
+
+    標記之間整段換掉，標記之外一個字都不動；沒有標記的檔案不碰。
+    """
+    monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", tmp_path / "train")
+    monkeypatch.setattr(aggregate, "REFERENCE_DIR", tmp_path / "reference")
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        "前言\n<!-- aggregate:main-table -->\n舊表\n<!-- /aggregate:main-table -->\n中段\n"
+        "<!-- aggregate:measured-time -->\n舊時間\n<!-- /aggregate:measured-time -->\n結尾\n",
+        encoding="utf-8",
+    )
+    assert aggregate.write_readme_blocks([], 2.0, readme) == 2
+    text = readme.read_text(encoding="utf-8")
+    assert "舊表" not in text and "舊時間" not in text
+    assert text.startswith("前言\n") and "\n中段\n" in text and text.rstrip().endswith("結尾")
+    assert "| 設定 |" in text and "GPU-小時" in text
+    plain = tmp_path / "plain.md"
+    plain.write_text("沒有標記\n", encoding="utf-8")
+    assert aggregate.write_readme_blocks([], 2.0, plain) == 0
+    assert plain.read_text(encoding="utf-8") == "沒有標記\n"
+
+
+def test_repo_readme_main_table_is_the_generated_one() -> None:
+    """倉庫裡 README 的主表必須與 results/tables/main_table.md 逐字相同。
+
+    數字改了而沒重跑 scripts/aggregate.py，這條就會紅——那正是 §2.2 第 10 條要擋的事。
+    """
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    table = (ROOT / "results" / "tables" / "main_table.md").read_text(encoding="utf-8").splitlines()
+    start = readme.index("<!-- aggregate:main-table -->") + len("<!-- aggregate:main-table -->")
+    end = readme.index("<!-- /aggregate:main-table -->")
+    block = readme[start:end].strip().splitlines()
+    assert block == table[2:], "README 的主表區塊與 main_table.md 不一致，請重跑 scripts/aggregate.py"

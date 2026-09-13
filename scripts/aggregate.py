@@ -22,6 +22,7 @@ import csv
 import html
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -348,20 +349,17 @@ def write_main_table_csv(rows: list[dict], w_main: float) -> Path:
     return path
 
 
-def write_main_table(cells: list[dict], w_main: float) -> tuple[Path, Path]:
-    """五個主設定在 `w_main` 上的比較，數字是三個種子的 mean ± std（§4.7）。
+def main_table_body(cells: list[dict], w_main: float) -> list[str]:
+    """主表的內文（說明、表格、參考列），不含標題。
 
-    只納入 `valid` 的格位。參考列（真實天花板、judge、real-vs-real）附在最後——
-    沒有它們，TSTR 的絕對數字沒有刻度。回傳 (`.md`, `.csv`) 兩份路徑。
+    `main_table.md` 與 README 的主表區塊都由這裡產生，兩邊因此不可能長出不同的數字
+    （§2.2 第 10 條：README 的結果數字只能由 aggregate.py 從 results/ 產生）。
     """
-    TABLES_DIR.mkdir(parents=True, exist_ok=True)
     columns = MAIN_COLUMNS
     single = MAIN_SINGLE
     rows = main_table_rows(cells, w_main)
 
     lines = [
-        f"# 主表（w = {w_main:g}）",
-        "",
         "數字為三個訓練種子的 mean ± std；只有一個種子時不顯示 ±。",
         "",
         "指標的注意事項（plan.md §4.7 第 3 項）：FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的",
@@ -413,9 +411,113 @@ def write_main_table(cells: list[dict], w_main: float) -> tuple[Path, Path]:
             f"τ_mem {num(s.get('tau'), '.4f')}、null rate {num(s.get('null_rate'), '.4f')}"
         )
 
+    return lines
+
+
+def write_main_table(cells: list[dict], w_main: float) -> tuple[Path, Path]:
+    """五個主設定在 `w_main` 上的比較，數字是三個種子的 mean ± std（§4.7）。
+
+    只納入 `valid` 的格位。參考列（真實天花板、judge、real-vs-real）附在最後——
+    沒有它們，TSTR 的絕對數字沒有刻度。回傳 (`.md`, `.csv`) 兩份路徑。
+    """
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    lines = [f"# 主表（w = {w_main:g}）", ""] + main_table_body(cells, w_main)
     path = TABLES_DIR / "main_table.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return path, write_main_table_csv(rows, w_main)
+    return path, write_main_table_csv(main_table_rows(cells, w_main), w_main)
+
+
+README_PATH = Path("README.md")
+
+
+def measured_time_lines(cells: list[dict]) -> list[str]:
+    """復現指南的實測時間，每一項都來自 results/ 裡記錄的秒數並寫明來源（§5 Phase 7 任務 4）。
+
+    評估時間只在 `end_timestamp` 蓋在評估之後的格位裡算得出來（`-74` 之前寫出的 JSON
+    把它蓋在評估之前）：逐格算 end − start − 生成秒數，中位數不到 5 秒就代表那批 JSON
+    沒有記到評估——那就直說沒有，不印一個假的小數字。
+    """
+
+    def hours(seconds: float) -> str:
+        return f"{seconds / 3600:.2f} GPU-小時"
+
+    train_total, train_count, ae_seconds = 0.0, 0, None
+    for path in sorted(TRAIN_RESULTS_DIR.glob("*.json")) if TRAIN_RESULTS_DIR.exists() else []:
+        data = read_json(path)
+        if data.get("model") and data.get("total_seconds"):
+            train_total += data["total_seconds"]
+            train_count += 1
+        elif path.stem.startswith("ae_"):
+            ae_seconds = data.get("ae_train_seconds")
+    judge_path = REFERENCE_DIR / "judge.json"
+    judge_seconds = read_json(judge_path).get("train_seconds") if judge_path.exists() else None
+
+    good = valid_cells(cells)
+    generation = sum(dig(c, "generation.generation_seconds") or 0.0 for c in good)
+    evaluation = []
+    for c in good:
+        start, end = dig(c, "metadata.start_timestamp"), dig(c, "metadata.end_timestamp")
+        try:
+            elapsed = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
+        except (TypeError, ValueError):
+            continue
+        evaluation.append(elapsed - (dig(c, "generation.generation_seconds") or 0.0))
+    evaluation_recorded = bool(evaluation) and sorted(evaluation)[len(evaluation) // 2] >= 5.0
+
+    lines = [
+        f"- 訓練 {train_count} 個擴散網路：{hours(train_total)}"
+        "（`results/train/*.json` 的 `total_seconds` 加總，不含訓練途中的快照取樣）"
+    ]
+    if ae_seconds is not None:
+        lines.append(f"- 自編碼器 `ae_s0`：{hours(ae_seconds)}（`results/train/ae_s0.json`）")
+    if judge_seconds is not None:
+        lines.append(f"- judge：{judge_seconds:.0f} 秒（`results/reference/judge.json`）")
+    lines.append(
+        f"- 矩陣 {len(good)} 格的生成：{hours(generation)}（各格 `generation.generation_seconds` 加總）"
+    )
+    if evaluation_recorded:
+        lines.append(
+            f"- 矩陣 {len(evaluation)} 格的評估：{hours(sum(evaluation))}（各格 end − start 減去生成秒數）"
+        )
+    else:
+        lines.append(
+            "- 矩陣的評估時間：這批 JSON 的 `end_timestamp` 蓋在評估之前（CHANGELOG `-74` 修正前寫出），"
+            "不在此計算；執行日誌的量測見 CHANGELOG `-72`"
+        )
+    total = (
+        train_total + (ae_seconds or 0.0) + (judge_seconds or 0.0) + generation
+        + (sum(evaluation) if evaluation_recorded else 0.0)
+    )
+    lines.append(f"- 以上合計：**{hours(total)}**（不含未計時的 reference 其餘部分與圖表）")
+    return lines
+
+
+def write_readme_blocks(cells: list[dict], w_main: float, readme: Path = README_PATH) -> int:
+    """把 README 標記區塊之間的內容換成由 results/ 產生的文字；回傳更新的區塊數。
+
+    §2.2 第 10 條：README 不能帶任何不是 aggregate.py 從 results/ 產生的結果數字。
+    做法是 README 只留 `<!-- aggregate:NAME -->` … `<!-- /aggregate:NAME -->` 的標記，
+    每次彙整都重寫中間；標記外的文字一律不動。沒有標記（例如冒煙測試的暫存目錄）
+    或沒有這個檔案，就什麼都不做。
+    """
+    if not readme.exists():
+        return 0
+    text = readme.read_text(encoding="utf-8")
+    blocks = {
+        "main-table": main_table_body(cells, w_main),
+        "measured-time": measured_time_lines(cells),
+    }
+    updated = 0
+    for name, lines in blocks.items():
+        start, end = f"<!-- aggregate:{name} -->", f"<!-- /aggregate:{name} -->"
+        i, j = text.find(start), text.find(end)
+        if i < 0 or j < i:
+            continue
+        text = text[: i + len(start)] + "\n" + "\n".join(lines) + "\n" + text[j:]
+        updated += 1
+    if updated:
+        readme.write_text(text, encoding="utf-8")
+    return updated
 
 
 # --------------------------------------------------------------------------------------
@@ -1355,6 +1457,10 @@ def main() -> int:
     print(f"已寫入 {csv_path}")
     print(f"已寫入 {table_path}")
     print(f"已寫入 {table_csv}")
+    # README 的主表與實測時間也是衍生物；冒煙模式不碰倉庫根目錄的 README。
+    if not args.smoke:
+        updated = write_readme_blocks(cells, get_profile(args.smoke).evaluation.w_main)
+        print(f"已更新 README.md 的 {updated} 個標記區塊" if updated else "README.md 沒有標記區塊，略過")
 
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     # figures/ 底下是衍生檔，允許覆寫（plan.md §4.10 規則 7）。
