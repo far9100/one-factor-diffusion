@@ -12,11 +12,14 @@ epoch 時間的警告（§4.10）沒有圖，只有一行輸出：一個慢很�
 
 from __future__ import annotations
 
+import csv
+import math
 from pathlib import Path
 
 import pytest
 
 from conftest import load_script
+from genlab.matrix import make_cell_id
 from genlab.utils import write_json
 
 aggregate = load_script("aggregate")
@@ -91,7 +94,7 @@ def test_main_table_csv_header_uses_section_4_8_identifiers(tmp_path, monkeypatc
     monkeypatch.setattr(aggregate, "TABLES_DIR", tmp_path)
     path = aggregate.write_main_table_csv([], 2.0)
     header = path.read_text(encoding="utf-8").splitlines()[0].split(",")
-    assert header[:6] == ["label", "model", "sampler", "steps", "w", "n_seeds"]
+    assert header[:8] == ["label", "model", "sampler", "steps", "w", "knob", "knob_value", "n_seeds"]
     assert all(name.isascii() and name == name.lower() for name in header), header
     assert {"fd_mean", "fd_std", "params", "gflops_per_image", "train_seconds"} <= set(header)
 
@@ -144,3 +147,93 @@ def test_repo_readme_main_table_is_the_generated_one() -> None:
     end = readme.index("<!-- /aggregate:main-table -->")
     block = readme[start:end].strip().splitlines()
     assert block == table[2:], "README 的主表區塊與 main_table.md 不一致，請重跑 scripts/aggregate.py"
+
+
+# --------------------------------------------------------------------------------------
+# Phase 8：旋鈕由 cell_id 反解、主表的 E／F 列、F6 只畫擴散模型
+# --------------------------------------------------------------------------------------
+
+
+def test_knob_of_reads_the_cell_id_and_falls_back_to_w() -> None:
+    """108 份舊 JSON 沒有 `knob` 鍵、ψ = ∞ 的 `knob_value` 是 null：旋鈕一律由 `cell_id` 還原。"""
+    assert aggregate.knob_of({"w": 2.0}) == ("w", 2.0)
+    assert aggregate.knob_of({"cell_id": "ddpm_unet_pixel-ddim50-w2.0-s0", "w": 2.0}) == ("w", 2.0)
+    assert aggregate.knob_of({"cell_id": "cvae_cb_pixel-prior1-tau0.85-s1", "w": None}) == ("tau", 0.85)
+    psi = aggregate.knob_of({"cell_id": "cgan_sn_pixel-direct1-psiinf-s2", "w": None, "knob_value": None})
+    assert psi == ("psi", math.inf)
+    assert aggregate.knob_text("w", 2.0) == "w = 2"
+    assert aggregate.knob_text("psi", math.inf) == "ψ = ∞"
+
+
+def test_all_cells_csv_fills_the_knob_columns_from_the_cell_id(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(aggregate, "TABLES_DIR", tmp_path)
+    old = {"cell_id": "ddpm_unet_pixel-ancestral1000-w2.0-s0", "model": "ddpm_unet_pixel",
+           "axis": "baseline", "sampler": "ancestral", "steps": 1000, "w": 2.0, "train_seed": 0, "valid": True}
+    new = {"cell_id": "cgan_sn_pixel-direct1-psiinf-s1", "model": "cgan_sn_pixel", "axis": "F",
+           "sampler": "direct", "steps": 1, "w": None, "knob": "psi", "knob_value": None,
+           "train_seed": 1, "valid": True}
+    path = aggregate.write_all_cells_csv([old, new])
+    with path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    header = list(rows[0])
+    # §4.8 的欄位順序：knob 與 knob_value 緊跟在 w 後面
+    assert header[:10] == ["cell_id", "model", "axis", "sampler", "steps", "w", "knob", "knob_value",
+                           "train_seed", "valid"]
+    assert (rows[0]["w"], rows[0]["knob"], rows[0]["knob_value"]) == ("2.0", "w", "2.0")
+    assert (rows[1]["w"], rows[1]["knob"], rows[1]["knob_value"]) == ("", "psi", "inf")
+
+
+def _phase8_cell(model: str, sampler: str, value: float, seed: int, tstr: float) -> dict:
+    return {
+        "cell_id": make_cell_id(model, sampler, 1, value, seed),
+        "model": model, "sampler": sampler, "steps": 1, "w": None, "train_seed": seed, "valid": True,
+        "tstr": {"accuracy": tstr},
+        "features": {"fd": 1.0},
+        "efficiency": {"gflops_forward": 0.1, "nfe": 1, "params": 5},
+    }
+
+
+def test_main_table_selects_e_and_f_at_their_main_knob_values(tmp_path, monkeypatch) -> None:
+    """主表多了 E 與 F 兩列：各在自己旋鈕的主值上（τ = 1、ψ = ∞），銳利化的格位不進表。"""
+    cells = _step_family()
+    cells += [_phase8_cell("cvae_cb_pixel", "prior", 1.0, s, 0.90 + 0.01 * s) for s in range(3)]
+    cells += [_phase8_cell("cvae_cb_pixel", "prior", 0.7, s, 0.5) for s in range(3)]
+    cells += [_phase8_cell("cgan_sn_pixel", "direct", math.inf, 0, 0.8)]
+    cells += [_phase8_cell("cgan_sn_pixel", "direct", 1.0, 0, 0.1)]
+
+    rows = {row["label"]: row for row in aggregate.main_table_rows(cells, 2.0)}
+    assert list(rows) == [label for label, *_ in aggregate.MAIN_TABLE_ROWS]
+    assert rows["baseline"]["n"] == 3 and rows["baseline"]["knob"] == "w"
+    assert rows["E: VAE"]["n"] == 3 and rows["E: VAE"]["knob_value"] == 1.0
+    assert rows["E: VAE"]["metrics"]["TSTR"][0] == pytest.approx(0.91)
+    assert rows["F: GAN"]["n"] == 1 and rows["F: GAN"]["knob_value"] == math.inf
+    assert rows["F: GAN"]["metrics"]["TSTR"] == (0.8, None)
+    # GFLOPs/張 = 單次前向 × NFE；一次前向就是單次前向
+    assert rows["E: VAE"]["single"]["GFLOPs/張"] == pytest.approx(0.1)
+
+    body = "\n".join(aggregate.main_table_body(cells, 2.0))
+    assert "| E: VAE (n=3) | τ = 1 |" in body
+    assert "| F: GAN (n=1) | ψ = ∞ |" in body
+
+    monkeypatch.setattr(aggregate, "TABLES_DIR", tmp_path)
+    csv_path = aggregate.write_main_table_csv(aggregate.main_table_rows(cells, 2.0), 2.0)
+    with csv_path.open(encoding="utf-8", newline="") as handle:
+        table = {row["label"]: row for row in csv.DictReader(handle)}
+    assert (table["baseline"]["w"], table["baseline"]["knob"], table["baseline"]["knob_value"]) == ("2.0", "w", "2.0")
+    assert (table["F: GAN"]["w"], table["F: GAN"]["knob"], table["F: GAN"]["knob_value"]) == ("", "psi", "inf")
+
+
+def test_f6_ignores_training_summaries_of_non_diffusion_models(tmp_path, monkeypatch) -> None:
+    """F6 只畫四個擴散網路（§4.10）：一份 VAE 的訓練摘要不能讓它多一格或查地板時崩掉。"""
+    train_dir = tmp_path / "train"
+    train_dir.mkdir()
+    write_json(train_dir / "cvae_cb_pixel_s0.json", {
+        "model": "cvae_cb_pixel", "train_seed": 0, "loss_curve": [100.0, 90.0],
+        "loss_curve_stride": 100, "last_epoch_mean_loss": 90.0,
+    })
+    monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", train_dir)
+    monkeypatch.setattr(aggregate, "REFERENCE_DIR", tmp_path / "reference")
+    monkeypatch.setattr(aggregate, "FIGURES_DIR", tmp_path / "figures")
+    record = aggregate.make_f6([])
+    assert record is not None and (tmp_path / "figures" / record["file"]).exists()
+    assert "cvae" not in record["caption"]

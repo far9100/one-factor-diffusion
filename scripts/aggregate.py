@@ -34,7 +34,14 @@ import matplotlib.pyplot as plt
 import torch
 
 from genlab.config import get_profile
-from genlab.matrix import DIFFUSION_MODELS, build_matrix
+from genlab.matrix import (
+    DIFFUSION_MODELS,
+    KNOB_BY_SAMPLER,
+    build_matrix,
+    cell_knob,
+    format_knob_value,
+    main_knob_value,
+)
 from genlab.utils import (
     CELLS_DIR,
     FIGURES_DIR,
@@ -70,11 +77,19 @@ AXIS_GROUPS = [
     ("B", "軸向 B：Flow Matching 目標"),
     ("C", "軸向 C：潛空間"),
     ("D", "軸向 D：DiT 骨幹"),
+    ("E", "設定 E：VAE"),
+    ("F", "設定 F：GAN"),
+    ("F0", "診斷 F0：2014 年的 MLP GAN"),
+    ("C-link", "診斷 C-link：軸向 C 的自編碼器配三種先驗"),
     ("shared", "跨軸向共用"),
 ]
 
 # F 系列不分軸向：每一張都是跨設定的比較。
 F_SERIES_IDS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"]
+
+# 擴散設定的主 guidance 權重（§4.9 的 protocol constant）。F1–F8 只畫五個擴散設定，
+# 都在這個值上；Phase 8 的 E／F 各有自己的旋鈕主值，由 `main_knob_value` 給。
+W_MAIN = main_knob_value("w")
 
 STYLE = """
 body { font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
@@ -155,6 +170,8 @@ CELL_COLUMNS = [
     ("sampler", "sampler"),
     ("steps", "steps"),
     ("w", "w"),
+    ("knob", "knob"),
+    ("knob_value", "knob_value"),
     ("train_seed", "train_seed"),
     ("valid", "valid"),
     ("tstr", "tstr.accuracy"),
@@ -181,7 +198,7 @@ CELL_COLUMNS = [
     ("gen_seconds_per_image", "efficiency.gen_seconds_per_image"),
 ]
 
-# 主表比較的五個設定（§4.7 結尾、§4.10 的 F1）。順序固定，這樣表格逐次可比。
+# F1–F8 比較的五個擴散設定（§4.7 結尾、§4.10）。順序固定，這樣表格逐次可比。
 MAIN_CONFIGURATIONS = [
     ("baseline", "ddpm_unet_pixel", "ancestral", 1000),
     ("A: ddim50", "ddpm_unet_pixel", "ddim", 50),
@@ -189,6 +206,17 @@ MAIN_CONFIGURATIONS = [
     ("C: latent", "ddpm_unet_latent", "ancestral", 1000),
     ("D: DiT", "ddpm_dit_pixel", "ancestral", 1000),
 ]
+
+# 主表的列：五個擴散設定在 w_main，加上 Phase 8 的 E（`prior` 在 tau_main）與 F（`direct` 在 psi_main）
+# （§4.10）。F0 與 C-link 是診斷，不進主表（§1.2）；E／F 的旋鈕與 w 不同、不配平參數，
+# 表裡並列的是同一套協定下的指標，不是旋鈕值。
+MAIN_TABLE_ROWS = MAIN_CONFIGURATIONS + [
+    ("E: VAE", "cvae_cb_pixel", "prior", 1),
+    ("F: GAN", "cgan_sn_pixel", "direct", 1),
+]
+
+# 旋鈕在表格裡的寫法（`.md` 用符號；`.csv` 用 §4.8 的識別字 w／tau／psi）。
+KNOB_SYMBOL = {"w": "w", "tau": "τ", "psi": "ψ"}
 
 
 def dig(data: dict, path: str):
@@ -199,6 +227,23 @@ def dig(data: dict, path: str):
             return None
         node = node[part]
     return node
+
+
+def knob_of(cell: dict) -> tuple[str, float]:
+    """一格的 (旋鈕名, 旋鈕值)，由 `cell_id` 反解（§4.8）。
+
+    Phase 8 之前的 108 份 JSON 沒有 `knob`／`knob_value` 兩個鍵，ψ = ∞ 的 `knob_value` 是 null，
+    所以讀取端一律走 `cell_id`。沒有 `cell_id` 的字典（測試裡的合成格位）退回 `("w", w)`。
+    """
+    if "cell_id" in cell:
+        return cell_knob(cell)
+    return "w", cell["w"]
+
+
+def knob_text(knob: str, value: float) -> str:
+    """`w = 2`、`τ = 1`、`ψ = ∞`：表格與標題用的旋鈕字串。"""
+    shown = "∞" if value == float("inf") else f"{value:g}"
+    return f"{KNOB_SYMBOL[knob]} = {shown}"
 
 
 def load_cells() -> list[dict]:
@@ -214,6 +259,10 @@ def write_all_cells_csv(cells: list[dict]) -> Path:
     這份是完整紀錄，所以 `valid = false` 的也留著並用該欄標示；主表與圖才排除它們。
     兩者的分工是刻意的：排除掉的東西必須仍然查得到，否則「為什麼少了一格」
     就沒有地方可以回答。
+
+    `knob`／`knob_value` 兩欄對每一格都填（由 `cell_id` 反解），108 份舊 JSON 也一樣：
+    這份 CSV 是給程式讀的，一個「舊格位這兩欄是空的」的例外等於要下游自己再解析一次 id。
+    ψ = ∞ 寫成 `inf`。
     """
     TABLES_DIR.mkdir(parents=True, exist_ok=True)
     path = TABLES_DIR / "all_cells.csv"
@@ -221,7 +270,9 @@ def write_all_cells_csv(cells: list[dict]) -> Path:
         writer = csv.writer(fh)
         writer.writerow([title for title, _ in CELL_COLUMNS])
         for cell in cells:
-            writer.writerow(["" if (v := dig(cell, p)) is None else v for _, p in CELL_COLUMNS])
+            knob, value = knob_of(cell)
+            filled = {**cell, "knob": knob, "knob_value": "inf" if value == float("inf") else value}
+            writer.writerow(["" if (v := dig(filled, p)) is None else v for _, p in CELL_COLUMNS])
     return path
 
 
@@ -293,20 +344,25 @@ def per_image_gflops(cell: dict) -> float | None:
     return gflops * nfe + (dig(cell, "efficiency.gflops_decoder") or 0.0)
 
 
-def main_table_rows(cells: list[dict], w_main: float) -> list[dict]:
+def main_table_rows(cells: list[dict], w_main: float, evaluation=None) -> list[dict]:
     """主表的內容，尚未格式化。`.md` 與 `.csv` 都由這裡取數字。
 
     只納入 `valid` 的格位（§4.8）：一個發散的格位進了表，就變成一個看起來正常的數字。
+    每一列在自己旋鈕的主值上：擴散設定是 `w_main`，E 是 tau_main、F 是 psi_main（§4.7 結尾）；
+    旋鈕由 `cell_id` 反解，所以 108 份沒有 `knob` 鍵的舊 JSON 也選得到。
     """
     rows = []
-    for label, model, sampler, steps in MAIN_CONFIGURATIONS:
+    for label, model, sampler, steps in MAIN_TABLE_ROWS:
+        knob = KNOB_BY_SAMPLER[sampler]
+        target = w_main if knob == "w" else main_knob_value(knob, evaluation)
         group = [
             c for c in cells
             if c.get("valid", True)
             and c["model"] == model and c["sampler"] == sampler and c["steps"] == steps
-            and c["w"] == w_main
+            and knob_of(c) == (knob, target)
         ]
         row = {"label": label, "model": model, "sampler": sampler, "steps": steps,
+               "knob": knob, "knob_value": target,
                "n": len(group), "metrics": {}, "single": {}}
         for title, path_, _ in MAIN_COLUMNS:
             values = [dig(c, path_) for c in group if dig(c, path_) is not None]
@@ -330,7 +386,8 @@ def write_main_table_csv(rows: list[dict], w_main: float) -> Path:
     這份檔案的用途是被讀進去畫圖或做統計，一個帶 ± 的字串等於要下游再解析一次。
     """
     TABLES_DIR.mkdir(parents=True, exist_ok=True)
-    header = ["label", "model", "sampler", "steps", "w", "n_seeds"]
+    # `w` 只對擴散設定有值（與 cell JSON 同一個約定）；`knob`／`knob_value` 對每一列都有，ψ = ∞ 寫 `inf`。
+    header = ["label", "model", "sampler", "steps", "w", "knob", "knob_value", "n_seeds"]
     for title, _, _ in MAIN_COLUMNS:
         header += [f"{CSV_KEYS[title]}_mean", f"{CSV_KEYS[title]}_std"]
     header += [CSV_KEYS[title] for title, _, _ in MAIN_SINGLE]
@@ -340,7 +397,9 @@ def write_main_table_csv(rows: list[dict], w_main: float) -> Path:
         writer = csv.writer(handle)
         writer.writerow(header)
         for row in rows:
-            line = [row["label"], row["model"], row["sampler"], row["steps"], w_main, row["n"]]
+            knob_value = "inf" if row["knob_value"] == float("inf") else row["knob_value"]
+            line = [row["label"], row["model"], row["sampler"], row["steps"],
+                    w_main if row["knob"] == "w" else "", row["knob"], knob_value, row["n"]]
             for title, _, _ in MAIN_COLUMNS:
                 mean, std = row["metrics"][title]
                 line += ["" if mean is None else mean, "" if std is None else std]
@@ -349,7 +408,7 @@ def write_main_table_csv(rows: list[dict], w_main: float) -> Path:
     return path
 
 
-def main_table_body(cells: list[dict], w_main: float) -> list[str]:
+def main_table_body(cells: list[dict], w_main: float, evaluation=None) -> list[str]:
     """主表的內文（說明、表格、參考列），不含標題。
 
     `main_table.md` 與 README 的主表區塊都由這裡產生，兩邊因此不可能長出不同的數字
@@ -357,25 +416,33 @@ def main_table_body(cells: list[dict], w_main: float) -> list[str]:
     """
     columns = MAIN_COLUMNS
     single = MAIN_SINGLE
-    rows = main_table_rows(cells, w_main)
+    rows = main_table_rows(cells, w_main, evaluation)
+    tau_main, psi_main = main_knob_value("tau", evaluation), main_knob_value("psi", evaluation)
 
     lines = [
         "數字為三個訓練種子的 mean ± std；只有一個種子時不顯示 ±。",
+        f"擴散設定在 {knob_text('w', w_main)} 上；E（VAE）在 {knob_text('tau', tau_main)}、"
+        f"F（GAN）在 {knob_text('psi', psi_main)}（不截斷）上，各是自己家族的未銳利化點。",
+        "三個旋鈕的值不互相比較，比較的是同一套協定下的指標（plan.md §4.2）；E、F 與擴散模型",
+        "不配平參數與訓練預算，是各自家族的典型規模（§1.2）。",
         "",
         "指標的注意事項（plan.md §4.7 第 3 項）：FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的",
         "256 維特徵空間裡，只在本專案內部可比，**不能**與論文的 Inception-FID 或 DINO 數字比較。",
         "`mem_rate` 稱為 train-set proximity rate：CFG 的 w 越大，樣本越靠近訓練集的密集區，",
         "所以它會隨 w 上升，原因與抄襲無關（§4.7 第 4 項）。",
         "",
-        "| 設定 | " + " | ".join(t for t, _, _ in columns) + " | " + " | ".join(t for t, _, _ in single) + " |",
-        "|---" * (1 + len(columns) + len(single)) + "|",
+        "| 設定 | 旋鈕 | " + " | ".join(t for t, _, _ in columns) + " | " + " | ".join(t for t, _, _ in single) + " |",
+        "|---" * (2 + len(columns) + len(single)) + "|",
     ]
 
     for row in rows:
+        knob = knob_text(row["knob"], row["knob_value"])
         if row["n"] == 0:
-            lines.append(f"| {row['label']} | " + " | ".join(["—"] * (len(columns) + len(single))) + " |")
+            lines.append(
+                f"| {row['label']} | {knob} | " + " | ".join(["—"] * (len(columns) + len(single))) + " |"
+            )
             continue
-        cells_out = [f"{row['label']} (n={row['n']})"]
+        cells_out = [f"{row['label']} (n={row['n']})", knob]
         for title, _, spec in columns:
             cells_out.append(format_pm(*row["metrics"][title], spec))
         for title, _, fmt in single:
@@ -414,17 +481,21 @@ def main_table_body(cells: list[dict], w_main: float) -> list[str]:
     return lines
 
 
-def write_main_table(cells: list[dict], w_main: float) -> tuple[Path, Path]:
-    """五個主設定在 `w_main` 上的比較，數字是三個種子的 mean ± std（§4.7）。
+def write_main_table(cells: list[dict], w_main: float, evaluation=None) -> tuple[Path, Path]:
+    """五個擴散設定在 `w_main` 上、E 與 F 在各自旋鈕主值上的比較，數字是三個種子的 mean ± std（§4.7）。
 
     只納入 `valid` 的格位。參考列（真實天花板、judge、real-vs-real）附在最後——
     沒有它們，TSTR 的絕對數字沒有刻度。回傳 (`.md`, `.csv`) 兩份路徑。
     """
     TABLES_DIR.mkdir(parents=True, exist_ok=True)
-    lines = [f"# 主表（w = {w_main:g}）", ""] + main_table_body(cells, w_main)
+    title = (
+        f"# 主表（擴散設定 {knob_text('w', w_main)}；E {knob_text('tau', main_knob_value('tau', evaluation))}、"
+        f"F {knob_text('psi', main_knob_value('psi', evaluation))}）"
+    )
+    lines = [title, ""] + main_table_body(cells, w_main, evaluation)
     path = TABLES_DIR / "main_table.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return path, write_main_table_csv(main_table_rows(cells, w_main), w_main)
+    return path, write_main_table_csv(main_table_rows(cells, w_main, evaluation), w_main)
 
 
 README_PATH = Path("README.md")
@@ -465,7 +536,8 @@ def measured_time_lines(cells: list[dict]) -> list[str]:
     evaluation_recorded = bool(evaluation) and sorted(evaluation)[len(evaluation) // 2] >= 5.0
 
     lines = [
-        f"- 訓練 {train_count} 個擴散網路：{hours(train_total)}"
+        # 「生成網路」而不是「擴散網路」：Phase 8 起 `results/train/` 也有 VAE 與 GAN 的摘要。
+        f"- 訓練 {train_count} 個生成網路：{hours(train_total)}"
         "（`results/train/*.json` 的 `total_seconds` 加總，不含訓練途中的快照取樣）"
     ]
     if ae_seconds is not None:
@@ -492,7 +564,9 @@ def measured_time_lines(cells: list[dict]) -> list[str]:
     return lines
 
 
-def write_readme_blocks(cells: list[dict], w_main: float, readme: Path = README_PATH) -> int:
+def write_readme_blocks(
+    cells: list[dict], w_main: float, readme: Path = README_PATH, evaluation=None
+) -> int:
     """把 README 標記區塊之間的內容換成由 results/ 產生的文字；回傳更新的區塊數。
 
     §2.2 第 10 條：README 不能帶任何不是 aggregate.py 從 results/ 產生的結果數字。
@@ -504,7 +578,7 @@ def write_readme_blocks(cells: list[dict], w_main: float, readme: Path = README_
         return 0
     text = readme.read_text(encoding="utf-8")
     blocks = {
-        "main-table": main_table_body(cells, w_main),
+        "main-table": main_table_body(cells, w_main, evaluation),
         "measured-time": measured_time_lines(cells),
     }
     updated = 0
@@ -540,7 +614,13 @@ MODEL_STYLE = {
     "fm_unet_pixel": ("#2ca02c", "^"),
     "ddpm_unet_latent": ("#9467bd", "D"),
     "ddpm_dit_pixel": ("#ff7f0e", "v"),
+    # Phase 8 的家族（F9／F10 用；F1–F8 不畫它們）
+    "cvae_cb_pixel": ("#8c564b", "P"),
+    "cgan_sn_pixel": ("#e377c2", "X"),
+    "cgan_mlp2014_pixel": ("#7f7f7f", "x"),
+    "ae_prior_latent": ("#17becf", "*"),
 }
+DEFAULT_STYLE = ("#7f7f7f", "x")
 
 # PNG 內只放數字與 ASCII（規則 2）：matplotlib 的預設字型沒有中文字符。
 CAPTION_CAVEAT = (
@@ -691,7 +771,7 @@ def make_f2(cells: list[dict]) -> dict | None:
         "euler (flow matching)": ("fm_unet_pixel", "euler"),
     }
     good = valid_cells(cells)
-    w_main = 2.0
+    w_main = W_MAIN
     panels = [
         ("TSTR", "tstr.accuracy", False),
         ("FD", "features.fd", False),
@@ -745,7 +825,7 @@ def make_f3(cells: list[dict]) -> dict | None:
     這張圖回答「哪個技術用同樣的計算換到最多品質」——四個軸向的成本結構完全不同，
     只比品質或只比速度都會得到片面的結論。
     """
-    points = configuration_points(valid_cells(cells), 2.0)
+    points = configuration_points(valid_cells(cells), W_MAIN)
     if not points:
         return None
     refs = reference_lines()
@@ -756,7 +836,7 @@ def make_f3(cells: list[dict]) -> dict | None:
             # 橫軸與主表的「GFLOPs/張」同一個定義：單次前向 × NFE，軸向 C 再加一次解碼器。
             gflops = per_image_gflops(group[0])
             mean, std = seed_mean(group, path_)
-            colour, marker = MODEL_STYLE[model]
+            colour, marker = MODEL_STYLE.get(model, DEFAULT_STYLE)
             axis.errorbar(gflops, mean, yerr=std or 0.0, marker=marker, color=colour,
                           markersize=6, capsize=3, linestyle="none", alpha=0.9,
                           label=model if model not in seen else "_nolegend_")
@@ -793,7 +873,7 @@ def make_f4(cells: list[dict]) -> dict | None:
     兩列問的是不同的問題：TSTR 的矩陣顯示「用生成資料學到的分類器在真實資料上把什麼
     弄混」，TRTS 的顯示「模型被要求畫 c 時實際畫出了什麼」。後者才是生成端的錯誤。
     """
-    good = [c for c in valid_cells(cells) if c["w"] == 2.0 and c["train_seed"] == 0]
+    good = [c for c in valid_cells(cells) if c["w"] == W_MAIN and c["train_seed"] == 0]
     labelled = [(label, next((c for c in good
                               if (c["model"], c["sampler"], c["steps"]) == (m, s, st)), None))
                 for label, m, s, st in MAIN_CONFIGURATIONS]
@@ -860,7 +940,7 @@ def make_f5(cells: list[dict]) -> dict | None:
     width = 0.8 / max(len(groups), 1)
     for axis, (title, key) in zip(axes, [("TSTR", "tstr"), ("TRTS", "trts")]):
         for offset, (label, by_w) in enumerate(groups.items()):
-            cells_at_main = by_w.get(2.0, [])
+            cells_at_main = by_w.get(W_MAIN, [])
             if not cells_at_main:
                 continue
             per_class = [
@@ -999,7 +1079,7 @@ def make_f7(cells: list[dict]) -> dict | None:
     """
     # 五個主設定、種子 0（§4.10 F7）；步數家族的其餘格位不進這張圖。
     at_main = {(c["model"], c["sampler"], c["steps"]): c
-               for c in valid_cells(cells) if c["w"] == 2.0 and c["train_seed"] == 0}
+               for c in valid_cells(cells) if c["w"] == W_MAIN and c["train_seed"] == 0}
     present = [(label, at_main[(m, s, st)]) for label, m, s, st in MAIN_CONFIGURATIONS
                if (m, s, st) in at_main]
     if not present:
@@ -1066,7 +1146,7 @@ def make_f8(cells: list[dict]) -> dict | None:
 
     # 五個主設定的 FD（§4.10 F8），三個種子的平均；顏色與 F1 的同一個設定一致。
     for label, by_w in group_by_configuration(valid_cells(cells)).items():
-        at_main = by_w.get(2.0, [])
+        at_main = by_w.get(W_MAIN, [])
         if not at_main:
             continue
         colour, _ = SERIES_STYLE[label]
@@ -1455,13 +1535,14 @@ def main() -> int:
     merge_f_series_into_log(f_records)
 
     csv_path = write_all_cells_csv(cells)
-    table_path, table_csv = write_main_table(cells, get_profile(args.smoke).evaluation.w_main)
+    evaluation = get_profile(args.smoke).evaluation
+    table_path, table_csv = write_main_table(cells, evaluation.w_main, evaluation)
     print(f"已寫入 {csv_path}")
     print(f"已寫入 {table_path}")
     print(f"已寫入 {table_csv}")
     # README 的主表與實測時間也是衍生物；冒煙模式不碰倉庫根目錄的 README。
     if not args.smoke:
-        updated = write_readme_blocks(cells, get_profile(args.smoke).evaluation.w_main)
+        updated = write_readme_blocks(cells, evaluation.w_main, evaluation=evaluation)
         print(f"已更新 README.md 的 {updated} 個標記區塊" if updated else "README.md 沒有標記區塊，略過")
 
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)

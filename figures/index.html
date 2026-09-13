@@ -28,9 +28,9 @@ th:first-child, td:first-child { text-align: left; }
 th { background: #f4f4f2; }
 </style></head><body>
 <h1>genlab：MNIST 上的生成模型實作</h1>
-<p class="meta">commit <code>9fc7ac40883a8138da1ad9f4ebebe44262b08ede</code>．產生於 2026-09-13T09:56:18+00:00．本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>
+<p class="meta">commit <code>7fa916e243dec3c32369c341cb566c397ec226ac</code>．產生於 2026-09-13T16:29:03+00:00．本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>
 <p>這是本地檢視頁（plan.md §4.10 的檢視頁）：只用相對路徑、不連任何外部資源。圖上的中文說明都在這裡，PNG 內只有 ASCII 標籤——matplotlib 的預設字型沒有中文字符，燒進圖裡會讓它在別台機器上變成空框。</p>
-<p><strong>目前進度：</strong>已訓練 <code>ddpm_dit_pixel_s0</code>、<code>ddpm_dit_pixel_s1</code>、<code>ddpm_dit_pixel_s2</code>、<code>ddpm_unet_latent_s0</code>、<code>ddpm_unet_latent_s1</code>、<code>ddpm_unet_latent_s2</code>、<code>ddpm_unet_pixel_s0</code>、<code>ddpm_unet_pixel_s1</code>、<code>ddpm_unet_pixel_s2</code>、<code>fm_unet_pixel_s0</code>、<code>fm_unet_pixel_s1</code>、<code>fm_unet_pixel_s2</code>（外加自編碼器 <code>ae_s0</code>）。已評估 <strong>108/108</strong> 個格位（有效 108）。</p>
+<p><strong>目前進度：</strong>已訓練 <code>ddpm_dit_pixel_s0</code>、<code>ddpm_dit_pixel_s1</code>、<code>ddpm_dit_pixel_s2</code>、<code>ddpm_unet_latent_s0</code>、<code>ddpm_unet_latent_s1</code>、<code>ddpm_unet_latent_s2</code>、<code>ddpm_unet_pixel_s0</code>、<code>ddpm_unet_pixel_s1</code>、<code>ddpm_unet_pixel_s2</code>、<code>fm_unet_pixel_s0</code>、<code>fm_unet_pixel_s1</code>、<code>fm_unet_pixel_s2</code>（外加自編碼器 <code>ae_s0</code>）。已評估 <strong>108/147</strong> 個格位（有效 108）。尚未開始：設定 E：VAE、設定 F：GAN、診斷 F0：2014 年的 MLP GAN、診斷 C-link：軸向 C 的自編碼器配三種先驗。</p>
 <h2>訓練</h2>
 <table><tr><th>模型</th><th>種子</th><th>步數</th><th>最終損失</th><th>最後一個 epoch 均值</th><th>秒數</th><th>峰值顯存 (GiB)</th><th>損失曲線點數</th><th>快照 epoch</th></tr>
 <tr><td>None</td><td>0</td><td>None</td><td>0.57551</td><td>—</td><td>—</td><td>—</td><td>0</td><td>—</td></tr>
@@ -202,6 +202,14 @@ th { background: #f4f4f2; }
 <figure><img src="samples_ddpm_dit_pixel_w2.0.png" alt="V1"><figcaption><strong>V1</strong>　V1 主格位樣本（ddpm_dit_pixel，ancestral1000，w = 2，種子 0）。每列一個類別、八張。這些就是評估實際打分的那批影像，直接從已儲存的生成集合取出——重新取樣會得到另一批沒有任何指標對應的影像。<br><small>取樣器 ancestral1000．種子鍵 <code>figure|V1</code>．0.3 秒</small></figcaption></figure>
 <figure><img src="failure_gallery_ddpm_dit_pixel.png" alt="V11"><figcaption><strong>V11</strong>　V11 失敗圖廊（ddpm_dit_pixel-ancestral1000-w2.0-s0）。judge 判錯的 0 張，標題是「要求的類別 → judge 的判斷」。TRTS 為 1.0000。看圖才分得出「模型畫錯了類別」與「這張本來就寫得模稜兩可」。<br><small>取樣器 ancestral1000．種子鍵 <code>figure|V11</code>．0.0 秒</small></figcaption></figure>
 <figure><img src="training_progress_ddpm_dit_pixel.png" alt="V9"><figcaption><strong>V9</strong>　V9 訓練途中的樣本（ddpm_dit_pixel，<strong>種子 0</strong>，w = 2，DDIM-50）。欄位是 epoch 1、2、5、10、20、40，每一欄是十個類別各兩張。這張圖<strong>不是事後重新取樣的</strong>：每個格子都是訓練當下的 EMA 權重畫的，訓練結束後那些權重已經不存在，所以它是唯一能看見「模型何時學會什麼」的東西——指標只有訓練結束時的一個數字。各欄共用同一批圖用噪音，所以欄與欄的差異全部來自權重。<br><small>取樣器 ddim50．種子鍵 <code>figure|V9</code>．0.2 秒</small></figcaption></figure>
+<h3>設定 E：VAE</h3>
+<p class="empty">尚未產生。</p>
+<h3>設定 F：GAN</h3>
+<p class="empty">尚未產生。</p>
+<h3>診斷 F0：2014 年的 MLP GAN</h3>
+<p class="empty">尚未產生。</p>
+<h3>診斷 C-link：軸向 C 的自編碼器配三種先驗</h3>
+<p class="empty">尚未產生。</p>
 <h3>跨軸向共用</h3>
 <figure><img src="interpolation.png" alt="V10"><figcaption><strong>V10</strong>　V10 噪音內插（基準 DDPM，種子 0，DDIM-50，w = 2）。兩端是兩個獨立抽出的 x_T，中間各欄是它們的球面內插；每一列用同一組 x_T、只有類別不同。用球面而不是直線內插，是因為高維高斯的質量集中在半徑 √d 的薄殼上，直線內插的中點範數會縮小約 √2 倍，落到模型訓練時沒見過的區域。影像沿著欄位連續變形而不是跳變，說明 η = 0 的 DDIM 確實把噪音連續地映到影像；祖先取樣做不出這張圖，因為它每一步都會另外注入雜訊。兩端的差異之所以不大，是 guidance 在 w = 2 下把樣本拉向類別的典型樣貌——同一件事在 V4 裡表現為 w 變大時多樣性下降。這裡用 w_main 而不是 w = 1，是為了與其餘每一張圖比較的對象一致。下半五列是 Flow Matching 權重上的 Euler，端點與內插分數與上半<strong>完全相同</strong>；兩個確定性映射對同一條噪音路徑各給一組影像，可以直接看出它們把噪音空間切成什麼形狀。差異同樣受 §1.2 軸向 B 的限制：目標、路徑與積分器是一起換掉的。<br><small>取樣器 ddim50 + euler50．種子鍵 <code>figure|V10</code>．4.3 秒</small></figcaption></figure>
 <figure><img src="real_vs_generated.png" alt="V3"><figcaption><strong>V3</strong>　V3 真實對生成。由上而下依序是：真實測試影像、ddpm_dit_pixel ancestral1000、ddpm_unet_latent ancestral1000、ddpm_unet_pixel ancestral1000、fm_unet_pixel euler50。每兩列一個區塊，欄位由左到右是類別 0 到 9。把真實影像放進同一張圖，是因為判斷「生成得好不好」需要一個參照——單獨看生成的 MNIST，人會對筆畫粗細與背景雜訊這些真實資料本來就有的特徵過度苛責。<br><small>取樣器 stored．種子鍵 <code>figure|V3</code>．0.0 秒</small></figcaption></figure>
