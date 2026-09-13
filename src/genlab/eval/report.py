@@ -21,6 +21,7 @@ from genlab.eval.feature_metrics import feature_stats, frechet_distance, prdc_pe
 from genlab.eval.memorization import calibrate, memorization_report
 from genlab.matrix import Cell, memorization_split_seed
 from genlab.nn.classifier import Classifier, embed
+from genlab.utils import utc_timestamp
 
 # §4.8 的頂層鍵。測試直接比對這個常數，所以新增欄位一定要同步改計畫。
 CELL_KEYS = (
@@ -116,6 +117,11 @@ def build_cell_report(
     圖之外，並在 `index.html` 單獨列出。沒有這個旗標，一個發散的格位會以一個
     「比較低的分數」混進表格裡，看起來只像是那個設定比較差。
     """
+    # `end_timestamp` 在這裡重蓋，不沿用傳進來的：呼叫端的 `metadata_block` 是在
+    # `evaluate_generated_set` 的引數裡建好的，Python 先算引數再呼叫，那個時間戳因此
+    # 落在 TSTR／FD／PRDC／記憶化**之前**——Phase 6 的 108 格就這樣把每格約 40 秒的
+    # 評估記成 0 秒（`-72`）。報告組裝的這一刻才是這一格真正結束的時間。
+    metadata = {**metadata, "end_timestamp": utc_timestamp()}
     return {
         "cell_id": cell.cell_id,
         "model": cell.model,

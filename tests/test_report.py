@@ -74,3 +74,25 @@ def test_an_injected_nan_makes_the_cell_invalid() -> None:
 def test_any_nonfinite_value_invalidates_the_cell(count: int) -> None:
     cell = Cell("ddpm_unet_pixel", "ddim", 50, 2.0, 0)
     assert build_cell_report(cell, **_blocks(nonfinite=count))["valid"] is False
+
+
+def test_end_timestamp_is_stamped_when_the_report_is_assembled() -> None:
+    """`end_timestamp` 必須是評估結束的時刻，不是 metadata 區塊建好的時刻。
+
+    Phase 6 的 108 格把每格約 40 秒的評估記成 0 秒（`-72`）：`metadata_block` 在
+    `evaluate_generated_set` 的引數裡就建好了，時間戳落在評估之前。報告組裝時重蓋一次：
+    傳進來的值（這裡是一個 1970 年的哨兵）必須被換掉，而且不能改到呼叫端的字典。
+    """
+    from genlab.utils import utc_timestamp
+
+    cell = Cell("ddpm_unet_pixel", "ddim", 50, 2.0, 0)
+    blocks = _blocks()
+    sentinel = "1970-01-01T00:00:00+00:00"
+    blocks["metadata"] = {"git_commit": "abc", "end_timestamp": sentinel}
+    before = utc_timestamp()
+    report = build_cell_report(cell, **blocks)
+    stamped = report["metadata"]["end_timestamp"]
+    assert stamped != sentinel
+    # 同一個固定寬度的 ISO 格式，字串比較就是時間比較。
+    assert stamped >= before
+    assert blocks["metadata"]["end_timestamp"] == sentinel
