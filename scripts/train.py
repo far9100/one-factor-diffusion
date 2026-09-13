@@ -20,18 +20,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import torch
 
-from genlab.config import get_profile, replace
+from genlab import registry
+from genlab.config import get_profile
 from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
 from genlab.diffusion.cfg import drop_labels
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ddpm_loss
 from genlab.diffusion.flow import euler_sample, flow_loss
-from genlab.diffusion.latent import latent_loss_fn, load_latent_wrapper
+from genlab.diffusion.latent import latent_loss_fn
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.matrix import DIFFUSION_MODELS
-from genlab.nn.dit import DiT
-from genlab.nn.unet import UNet
-from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR, train
+from genlab.training import SAMPLES_DIR, train
 from genlab.utils import (
     TRAIN_RESULTS_DIR,
     derive_seed,
@@ -63,12 +62,14 @@ def main() -> int:
     # 一次跑了半小時的正式訓練，或讓 --resume 從一個小網路續跑。
     run_name = f"smoke_{args.model}" if args.smoke else args.model
 
+    # 這個模型是什麼，問登錄表（§4.8）：目標、空間都寫在 spec 裡，不在這裡用名字比對。
+    spec = registry.spec(args.model)
     # 軸向 B：目標換成 Flow Matching。它沒有雜訊排程，下面那個 `schedule` 對它是死的
     # （建了但不進損失，代價只是一次極小的建構），設定輸出因此也不印排程那一行——
     # 印出一組不影響任何結果的 β 只會讓紀錄看起來像是它有作用。
-    is_flow = args.model == "fm_unet_pixel"
+    is_flow = spec.objective == "velocity"
     # 軸向 D：骨幹換成 Transformer。目標、取樣器、操作空間全部不動，
-    # 所以下面的損失、快照、訓練迴圈一行都不必為它分支。
+    # 所以下面的損失、快照、訓練迴圈一行都不必為它分支；這個旗標只決定設定要印哪一行。
     is_dit = args.model == "ddpm_dit_pixel"
 
     print("=== 設定 ===")
@@ -95,23 +96,21 @@ def main() -> int:
     schedule = NoiseSchedule(profile.schedule, device=device)
 
     # 軸向 C：擴散跑在自編碼器的潛碼上。網路用**基準的 UNetConfig**，只把進出通道換成
-    # z_ch——這正是「只換操作空間」的意思，深度、寬度、注意力位置全部不動（§4.4）。
-    is_latent = args.model == "ddpm_unet_latent"
+    # z_ch——這正是「只換操作空間」的意思，深度、寬度、注意力位置全部不動（§4.4）；
+    # 那個換通道的動作在 `registry.build_network` 裡，evaluate.py 與 figures.py 建的是同一個網路。
+    is_latent = spec.space == "latent"
     wrapper = None
-    unet_config = profile.unet
     if is_latent:
         # §4.8：三個 axis C 種子共用同一個 `ae_s0`，所以這裡不跟著 train_seed 走。
-        ae_path = CHECKPOINT_DIR / ("smoke_ae_s0.pt" if args.smoke else "ae_s0.pt")
-        if not ae_path.exists():
-            raise FileNotFoundError(f"缺少 {ae_path}；請先跑 scripts/train_ae.py")
-        wrapper = load_latent_wrapper(ae_path, profile.ae, device)
-        z_ch = profile.ae.z_channels
-        unet_config = replace(profile.unet, in_channels=z_ch, out_channels=z_ch)
-        print(f"latent     : {ae_path}，scale_factor {wrapper.scale_factor:.4f}，潛碼 {wrapper.latent_shape}")
+        wrapper = registry.load_autoencoder(profile, args.smoke, device)
+        print(
+            f"latent     : {registry.autoencoder_path(args.smoke)}，"
+            f"scale_factor {wrapper.scale_factor:.4f}，潛碼 {wrapper.latent_shape}"
+        )
 
     def model_factory() -> torch.nn.Module:
         # §4.5 要求模型在 train() 內部播種之後才建構，所以這裡只是工廠。
-        return DiT(profile.dit) if is_dit else UNet(unet_config)
+        return registry.build_network(args.model, profile)
 
     p_uncond = profile.train.p_uncond
     # null token 的索引只看設定，不需要先建一個模型出來問它——

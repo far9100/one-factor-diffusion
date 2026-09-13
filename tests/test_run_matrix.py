@@ -56,9 +56,12 @@ def isolated(tmp_path, monkeypatch):
     而那個目錄在矩陣執行時是活的——不隔離的話，測試的結果取決於此刻剛好跑到第幾格。
     """
     import genlab.generate as generate_module
+    from genlab import registry
 
     monkeypatch.setattr(run_matrix, "CELLS_DIR", tmp_path / "cells")
-    monkeypatch.setattr(run_matrix, "CHECKPOINT_DIR", tmp_path / "checkpoints")
+    monkeypatch.setattr(run_matrix, "ABLATION_CELLS_DIR", tmp_path / "ablation")
+    # checkpoint 的位置由登錄表回答（`registry.checkpoint_path`），所以要改的是登錄表看的目錄
+    monkeypatch.setattr(registry, "CHECKPOINT_DIR", tmp_path / "checkpoints")
     monkeypatch.setattr(generate_module, "GENERATED_DIR", tmp_path / "generated")
     (tmp_path / "checkpoints").mkdir()
     (tmp_path / "generated").mkdir()
@@ -212,3 +215,56 @@ def test_families_group_by_model_and_sampler() -> None:
         ("ae_prior_latent", "gmm"),
     }
     assert sum(len(v) for v in grouped.values()) == 147
+
+
+# --------------------------------------------------------------------------------------
+# Phase 8：消融矩陣與 C-link 的權重
+# --------------------------------------------------------------------------------------
+
+
+def test_ablation_cells_live_in_their_own_directory(isolated, monkeypatch) -> None:
+    """`--ablation` 的 JSON 寫到 `results/phase8/ablation/cells/`，而且旗標要傳給 evaluate.py。
+
+    主矩陣與消融矩陣的格位互不重疊，但目錄也不能互看：一格消融誤寫進 `results/cells/`
+    會被 `aggregate.py` 當成主矩陣的一格，而它的 id 不在 `build_matrix()` 內，只會安靜地進 `all_cells.csv`。
+    """
+    from genlab.matrix import build_ablation_matrix
+    from genlab.utils import ABLATION_CELLS_DIR, PHASE8_DIR
+
+    assert ABLATION_CELLS_DIR == PHASE8_DIR / "ablation" / "cells"
+    cells = build_ablation_matrix()[:3]
+    for cell in cells:
+        (isolated / "checkpoints" / run_matrix.checkpoint_path(cell, smoke=False).name).write_bytes(b"x")
+    # 消融格位的 JSON 只在消融目錄裡算數
+    _write_cell_json(isolated / "cells", cells[0], valid=True)
+    assert run_matrix.is_missing(run_matrix.status(cells[0], smoke=False, ablation=True))
+    _write_cell_json(isolated / "ablation", cells[0], valid=True)
+    assert not run_matrix.is_missing(run_matrix.status(cells[0], smoke=False, ablation=True))
+    assert run_matrix.cell_json(cells[0], ablation=True).parent == isolated / "ablation"
+
+    commands: list[list[str]] = []
+
+    def fake_run(command, **kwargs):  # noqa: ANN001, ANN202
+        commands.append(list(command))
+        return type("R", (), {"returncode": 0})()
+
+    monkeypatch.setattr(run_matrix, "subprocess", _FakeSubprocess(fake_run))
+    assert run_matrix.do_run(cells, default_profile(), [], ablation=True) == 0
+    assert [c[c.index("--cell") + 1] for c in commands] == [c.cell_id for c in cells[1:]]
+    assert all("--ablation" in c for c in commands)
+
+
+def test_c_link_cells_share_the_autoencoder_checkpoint(isolated) -> None:
+    """§4.8：`ae_prior_latent` 的三個種子都對到 `ae_s0.pt`，不是 `ae_prior_latent_s{seed}.pt`。"""
+    c_link = [c for c in build_matrix() if c.model == "ae_prior_latent"]
+    assert len(c_link) == 3
+    assert {run_matrix.checkpoint_path(c, smoke=False).name for c in c_link} == {"ae_s0.pt"}
+    assert all(not run_matrix.status(c, smoke=False)["checkpoint"] for c in c_link)
+    (isolated / "checkpoints" / "ae_s0.pt").write_bytes(b"x")
+    assert all(run_matrix.status(c, smoke=False)["checkpoint"] for c in c_link)
+
+
+def test_dry_run_does_not_time_density_samplers() -> None:
+    """gauss／gmm 要先擬合才能取樣，估時不做擬合：直接回 None，不去載任何權重。"""
+    gmm = next(c for c in build_matrix() if c.sampler == "gmm")
+    assert run_matrix.time_one_batch(gmm, default_profile(), __import__("torch").device("cpu")) is None

@@ -16,14 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import torch
 
+from genlab import registry
 from genlab.config import get_profile
 from genlab.data import from_uint8, to_uint8
-from genlab.diffusion.ddim import ddim_sample
-from genlab.diffusion.ddpm import ancestral_sample
-from genlab.diffusion.flow import euler_sample
 from genlab.diffusion.schedule import NoiseSchedule
-from genlab.matrix import SAMPLERS
-from genlab.nn.unet import UNet
+from genlab.matrix import DIFFUSION_MODELS, DIFFUSION_SAMPLERS, Cell
 from genlab.training import SAMPLES_DIR, load_ema_model
 from genlab.utils import clip_stats, save_image_grid, setup_runtime, timed
 
@@ -36,7 +33,9 @@ def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="從 checkpoint 取樣並存成 10×8 類別網格")
     parser.add_argument("--checkpoint", required=True)
-    parser.add_argument("--sampler", default="ancestral", choices=list(SAMPLERS))
+    # 網路由登錄表依 --model 建（§4.8）；checkpoint 的路徑仍由使用者給，冒煙與正式的都能看。
+    parser.add_argument("--model", default="ddpm_unet_pixel", choices=list(DIFFUSION_MODELS))
+    parser.add_argument("--sampler", default="ancestral", choices=list(DIFFUSION_SAMPLERS))
     parser.add_argument("--steps", type=int, default=None, help="預設：ancestral 用協定的 T，ddim 與 euler 用 50")
     parser.add_argument("--w", type=float, default=2.0)
     parser.add_argument("--out", default=None, help="輸出路徑；未給則放在 samples/ 下")
@@ -52,6 +51,7 @@ def main() -> int:
     print("=== 設定 ===")
     print(f"argv       : {' '.join(sys.argv)}")
     print(f"checkpoint : {args.checkpoint}")
+    print(f"model      : {args.model}")
     print(f"sampler    : {args.sampler}  steps {steps}")
     print(f"w          : {args.w}")
     print(f"per class  : {PER_CLASS}")
@@ -62,30 +62,26 @@ def main() -> int:
             f"祖先取樣會走完全部 T = {schedule.num_timesteps} 步（§4.6），不接受 --steps {steps}"
         )
 
-    model = load_ema_model(UNet(profile.unet), args.checkpoint, device)
+    spec = registry.spec(args.model)
+    model = load_ema_model(registry.build_network(args.model, profile), args.checkpoint, device)
+    # 潛空間模型的取樣器輸出是潛碼，要先解碼回像素（§4.6）。
+    wrapper = registry.load_autoencoder(profile, args.smoke, device) if spec.space == "latent" else None
+    sample_shape = wrapper.latent_shape if wrapper is not None else (profile.unet.in_channels, 28, 28)
 
     # 每列一個類別：labels 依類別排序，網格的 nrow 設為每類張數。
     labels = torch.arange(10, dtype=torch.int64, device=device).repeat_interleave(PER_CLASS)
     generator = torch.Generator(device=device).manual_seed(0)
 
+    # 走與 evaluate.py 相同的派工（`registry.diffusion_sampler`），這裡看到的取樣器就是評估用的那個。
+    # 種子 0 只是為了組出一個合法的 Cell；取樣的隨機性來自上面的 generator。
+    sampler = registry.diffusion_sampler(Cell(args.model, args.sampler, steps, args.w, 0), model, schedule)
+
     print("\n=== 取樣 ===")
     with timed() as clock:
-        shape = (labels.shape[0], profile.unet.in_channels, 28, 28)
-        if args.sampler == "ancestral":
-            samples = ancestral_sample(
-                model, schedule, shape, labels, w=args.w, generator=generator, device=device
-            )
-        elif args.sampler == "euler":
-            # Flow Matching：沒有 schedule，而且這裡的初始張量是 x_0（雜訊那一端）。
-            samples = euler_sample(
-                model, shape, labels,
-                steps=steps, w=args.w, generator=generator, device=device,
-            )
-        else:
-            samples = ddim_sample(
-                model, schedule, shape, labels,
-                steps=steps, w=args.w, generator=generator, device=device,
-            )
+        shape = (labels.shape[0], *sample_shape)
+        samples = sampler(shape=shape, labels=labels, w=args.w, generator=generator, device=device)
+        if wrapper is not None:
+            samples = wrapper.decode(samples)
     print(f"{labels.shape[0]} 張，{clock['seconds']:.1f} 秒")
 
     # 走與生成集合完全相同的量化路徑，網格看到的才是評估實際會用到的影像。

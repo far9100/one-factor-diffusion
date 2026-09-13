@@ -152,12 +152,16 @@ def save_generated(
     metadata: dict,
     generation: dict,
     root: Path | str = GENERATED_DIR,
+    extra: dict | None = None,
 ) -> tuple[Path, Path]:
     """存下生成集合與它的 sidecar。
 
     sidecar 記下 `git_commit`：重算一個 cell 的最常見理由，正是取樣器、排程索引或
     guidance 組合被修好了。§2.4 第 3 條要求連影像一起刪除，而這個欄位是第二道防線——
     只刪了 JSON 卻留著舊影像時，執行器能看出這批影像是舊程式產生的（§2.3 第 1 條）。
+
+    `extra` 是 Phase 8 加的自由欄位（旋鈕、是否條件生成、事後密度的擬合紀錄），
+    只進 sidecar（不入版控），不進 cell JSON 的 schema。
     """
     if images.dtype != torch.uint8:
         raise TypeError(f"生成集合必須以 uint8 儲存，收到 {images.dtype}")
@@ -168,18 +172,17 @@ def save_generated(
     pt_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"images": images, "labels": labels}, pt_path)
 
-    write_json(
-        json_path,
-        {
-            "cell_id": cell_id,
-            "count": int(images.shape[0]),
-            "per_class": torch.bincount(labels, minlength=10).tolist(),
-            "generation": to_plain(generation),
-            "git_commit": git_commit(),
-            "metadata": to_plain(metadata),
-        },
-        overwrite=True,
-    )
+    payload = {
+        "cell_id": cell_id,
+        "count": int(images.shape[0]),
+        "per_class": torch.bincount(labels, minlength=10).tolist(),
+        "generation": to_plain(generation),
+        "git_commit": git_commit(),
+        "metadata": to_plain(metadata),
+    }
+    if extra:
+        payload.update(to_plain(extra))
+    write_json(json_path, payload, overwrite=True)
     return pt_path, json_path
 
 

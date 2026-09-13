@@ -31,18 +31,18 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from genlab.config import Profile, get_profile, replace
+from genlab.config import Profile, get_profile
 from genlab.data import from_uint8, load_split, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample
 from genlab.diffusion.flow import euler_sample
 from genlab.diffusion.latent import load_latent_wrapper
 from genlab.diffusion.schedule import NoiseSchedule
-from genlab.matrix import AXIS_BY_MODEL_SAMPLER
+from genlab import registry
+from genlab.matrix import AXIS_BY_MODEL_SAMPLER, DIFFUSION_MODELS, cell_knob, main_knob_value
 from genlab.nn.autoencoder import Autoencoder
-from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
-from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR, load_ema_model
+from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR
 from genlab.generate import generated_paths, load_generated
 from genlab.utils import (
     CELLS_DIR,
@@ -57,15 +57,10 @@ from genlab.utils import (
 
 LOG_PATH = FIGURES_DIR / "figures_log.json"
 
-# 每個模型的**協定取樣器**。V1、V3、V11 都是「每個模型一張」，所以要用這張表
+# 每個模型的**協定取樣器**，由登錄表給（§4.8）。V1、V3、V11 都是「每個模型一張」，所以要用這張表
 # 而不是五個主設定——五個主設定裡 baseline 與 ddim50 是同一個模型，
 # 用它挑會讓兩格搶同一個檔名 `samples_ddpm_unet_pixel_w2.0.png`，後寫的蓋掉先寫的。
-PROTOCOL_CELLS = {
-    "ddpm_unet_pixel": ("ancestral", 1000),
-    "fm_unet_pixel": ("euler", 50),
-    "ddpm_unet_latent": ("ancestral", 1000),
-    "ddpm_dit_pixel": ("ancestral", 1000),
-}
+PROTOCOL_CELLS = registry.protocol_cells()
 
 
 def model_axis(model_name: str) -> str:
@@ -79,10 +74,19 @@ def model_axis(model_name: str) -> str:
 
 
 def is_protocol_cell(cell: dict, profile: Profile) -> bool:
-    """這一格是不是某個模型在 w_main、種子 0 上的協定設定。"""
-    if cell["w"] != profile.evaluation.w_main or cell["train_seed"] != 0:
+    """這一格是不是某個模型在旋鈕主值（w_main／tau_main／psi_main）、種子 0 上的協定設定。
+
+    旋鈕由 `cell_id` 反解（§4.8）：Phase 8 之前的 JSON 沒有 `knob` 鍵，ψ = ∞ 的 `knob_value` 是 null。
+    """
+    knob, value = cell_knob(cell)
+    if value != main_knob_value(knob, profile.evaluation) or cell["train_seed"] != 0:
         return False
     return PROTOCOL_CELLS.get(cell["model"]) == (cell["sampler"], cell["steps"])
+
+
+def knob_text(cell: dict) -> str:
+    """`w2.0`、`tau1.0`、`psiinf`：檔名與 caption 用的旋鈕字串，就是 cell_id 的第三段。"""
+    return cell["cell_id"].split("-")[2]
 
 
 # --------------------------------------------------------------------------------------
@@ -178,34 +182,23 @@ def figure_noise(
 def load_trained(
     model_name: str, profile: Profile, device: torch.device, smoke: bool
 ) -> tuple[UNet, NoiseSchedule, object]:
-    """載入某個模型的 EMA 權重，回傳 (模型, 排程, 潛空間包裝或 None)。
+    """載入某個模型（種子 0）的 EMA 權重，回傳 (模型, 排程, 潛空間包裝或 None)。
 
     回傳三元組而不是兩元組，是因為 V4 與 V6 是「每個模型一張」（§4.10），
     而軸向 C 的取樣器輸出是潛碼——畫圖前必須先解碼。包裝跟著模型一起交出來，
     呼叫端就不必自己判斷「這個模型要不要解碼」。
 
-    找不到 checkpoint 時回 `None`（由呼叫端處理），而不是丟例外：
+    找不到 checkpoint（或它需要的自編碼器）時回 `None`（由呼叫端處理），而不是丟例外：
     圖錄是隨階段長出來的，尚未訓練的模型跳過就好，不該讓整批圖產不出來。
+    網路怎麼建、從哪裡載，問登錄表。
     """
-    prefix = "smoke_" if smoke else ""
-    path = CHECKPOINT_DIR / f"{prefix}{model_name}_s0.pt"
-    if not path.exists():
+    if not registry.checkpoint_path(model_name, 0, smoke).exists():
         return None, None, None
-
+    if registry.spec(model_name).space == "latent" and not registry.autoencoder_path(smoke).exists():
+        return None, None, None
+    loaded = registry.load_trained(model_name, 0, profile, device, smoke)
     schedule = NoiseSchedule(profile.schedule, device=device)
-    if model_name == "ddpm_unet_latent":
-        ae_path = CHECKPOINT_DIR / f"{prefix}ae_s0.pt"
-        if not ae_path.exists():
-            return None, None, None
-        wrapper = load_latent_wrapper(ae_path, profile.ae, device)
-        z_ch = profile.ae.z_channels
-        config = replace(profile.unet, in_channels=z_ch, out_channels=z_ch)
-        return load_ema_model(UNet(config), path, device), schedule, wrapper
-
-    if model_name == "ddpm_dit_pixel":
-        return load_ema_model(DiT(profile.dit), path, device), schedule, None
-
-    return load_ema_model(UNet(profile.unet), path, device), schedule, None
+    return loaded.network, schedule, loaded.wrapper
 
 
 def load_baseline(profile: Profile, device: torch.device, smoke: bool) -> tuple[UNet, NoiseSchedule]:
@@ -221,9 +214,9 @@ def throwaway_generator(device: torch.device) -> torch.Generator:
     return torch.Generator(device=device).manual_seed(0)
 
 
-# 用速度而不是 ε 當目標的模型。目前只有軸向 B，但寫成集合是為了讓「哪些模型不走 DDIM」
+# 用速度而不是 ε 當目標的模型，由登錄表給。目前只有軸向 B，但寫成集合是為了讓「哪些模型不走 DDIM」
 # 只有這一處在回答——散在各個產生器裡的話，只改其中一處就會讓兩張圖用不同的取樣器。
-FLOW_MODELS = ("fm_unet_pixel",)
+FLOW_MODELS = registry.flow_models()
 
 
 def visual_sample(
@@ -234,7 +227,12 @@ def visual_sample(
     兩者的介面差一個 `schedule`（Flow Matching 沒有雜訊排程），所以不能直接互換；
     這個薄包裝把差別關在一個地方。`x_init` 對 DDIM 是 x_T、對 Euler 是 x_0——
     同一個高斯抽樣，位在路徑的相反兩端，用它的圖（V5、V10）必須在 caption 講明。
+
+    只給擴散模型：Phase 8 的 VAE／GAN 沒有多步的取樣路徑，V4／V5／V6／V7／V10 不畫它們
+    （§4.10），把它們送進 DDIM 會算出一堆合法尺寸但毫無意義的影像，所以直接拒絕。
     """
+    if not registry.spec(model_name).is_diffusion:
+        raise ValueError(f"{model_name!r} 不是擴散模型，沒有 DDIM／Euler 的視覺化路徑（§4.10 規則 3）")
     if model_name in FLOW_MODELS:
         return euler_sample(
             model, shape, labels, steps=steps, w=w,
@@ -255,9 +253,9 @@ V4_WEIGHTS = (0.0, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0)
 
 
 def make_v4(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
-    """V4：guidance 的視覺掃描，每個模型一張。十列各一個固定 x_T，七欄是不同的 w。"""
+    """V4：guidance 的視覺掃描，每個擴散模型一張。十列各一個固定 x_T，七欄是不同的 w。"""
     records = []
-    for model_name in PROTOCOL_CELLS:
+    for model_name in DIFFUSION_MODELS:
         model, schedule, wrapper = load_trained(model_name, profile, device, smoke)
         if model is None:
             continue
@@ -320,9 +318,9 @@ def _guidance_sweep(model_name, model, schedule, wrapper, profile: Profile, devi
 
 
 def make_v6(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
-    """V6：去噪軌跡，每個模型一張。祖先取樣走完 T 步，沿路取 11 個快照。"""
+    """V6：去噪軌跡，每個擴散模型一張。祖先取樣走完 T 步，沿路取 11 個快照。"""
     records = []
-    for model_name in PROTOCOL_CELLS:
+    for model_name in DIFFUSION_MODELS:
         model, schedule, wrapper = load_trained(model_name, profile, device, smoke)
         if model is None:
             continue
@@ -670,8 +668,10 @@ def make_v1(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         if not is_protocol_cell(cell, profile):
             continue
         split = load_generated(cell["cell_id"])
-        path = FIGURES_DIR / f"samples_{cell['model']}_w{profile.evaluation.w_main:.1f}.png"
+        # 檔名帶旋鈕主值：擴散模型仍是 `samples_{model}_w2.0.png`，E 是 `tau1.0`、F 是 `psiinf`。
+        path = FIGURES_DIR / f"samples_{cell['model']}_{knob_text(cell)}.png"
         save_image_grid(take_per_class(split, 8), path, nrow=8)
+        knob, value = cell_knob(cell)
         records.append({
             "figure_id": "V1",
             "axis": cell["axis"],
@@ -680,7 +680,7 @@ def make_v1(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
             "sampler": f"{cell['sampler']}{cell['steps']}",
             "caption": (
                 f"V1 主格位樣本（{cell['model']}，{cell['sampler']}{cell['steps']}，"
-                f"w = {cell['w']:g}，種子 {cell['train_seed']}）。每列一個類別、八張。"
+                f"{knob} = {value:g}，種子 {cell['train_seed']}）。每列一個類別、八張。"
                 "這些就是評估實際打分的那批影像，直接從已儲存的生成集合取出——"
                 "重新取樣會得到另一批沒有任何指標對應的影像。"
             ),
@@ -707,7 +707,12 @@ def make_v2(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
             "sampler": f"{cell['sampler']}{cell['steps']}",
             "caption": (
                 f"V2 格位縮圖（{cell['cell_id']}）。每列一個類別、六張，"
-                f"TSTR {cell['tstr']['accuracy']:.4f}、FD {cell['features']['fd']:.2f}。"
+                + (
+                    f"TSTR {cell['tstr']['accuracy']:.4f}、"
+                    if cell.get("tstr") is not None
+                    else "無條件格位（TSTR 不定義）、"
+                )
+                + f"FD {cell['features']['fd']:.2f}。"
             ),
         })
     return records
@@ -757,7 +762,7 @@ def make_v11(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     """
     records = []
     for cell in evaluated_cells():
-        if not is_protocol_cell(cell, profile):
+        if not is_protocol_cell(cell, profile) or cell.get("trts") is None:
             continue
         errors = cell["trts"]["errors"]
         path = FIGURES_DIR / f"failure_gallery_{cell['model']}.png"
@@ -803,15 +808,20 @@ def make_v11(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
 
 
 def make_v12(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
-    """V12：每個 w_main、seed-0 格位裡最接近訓練集的 16 對（生成, 訓練）。
+    """V12：每個旋鈕主值、seed-0 格位裡最接近訓練集的 16 對（生成, 訓練）。
 
     `mem_rate` 只給一個比例，這張圖回答「那些最接近的到底有多像」。
     上排是生成影像、下排是它的最近鄰訓練影像；兩排看起來一樣就是真的近似複製，
     看起來只是同一個數字的不同寫法就不是。
     """
     records = []
+
+    def at_main(c: dict) -> bool:
+        knob, value = cell_knob(c)
+        return value == main_knob_value(knob, profile.evaluation)
+
     cells = [c for c in evaluated_cells()
-             if c["w"] == profile.evaluation.w_main and c["train_seed"] == 0
+             if at_main(c) and c["train_seed"] == 0
              and c["memorization"].get("nearest")]
     if not cells:
         return records

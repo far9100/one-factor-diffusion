@@ -116,3 +116,57 @@ def test_ancestral_steps_equals_the_schedule_length(smoke: bool) -> None:
 
     profile = get_profile(smoke)
     assert profile.evaluation.ancestral_steps == profile.schedule.num_timesteps
+
+
+# --------------------------------------------------------------------------------------
+# 一次前向的取樣器（Phase 8）
+# --------------------------------------------------------------------------------------
+
+
+class _DecoderSpy:
+    """只有 `decode` 的假 VAE：記下每次被呼叫的 z 批次，回 λ = 0.5 的影像。"""
+
+    def __init__(self) -> None:
+        self.batches: list[int] = []
+
+    def decode(self, z: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        self.batches.append(int(z.shape[0]))
+        return torch.full((z.shape[0], 1, 28, 28), 0.5)
+
+
+def test_one_shot_sampler_calls_the_network_once_per_batch(tmp_path, monkeypatch) -> None:
+    """`prior` 格位的 NFE 是 1：整條 `ensure_generated` 路徑對每個生成批次只解碼一次。
+
+    多呼叫一次不會出錯——解碼器是確定性的，兩次的輸出一樣——但 `generation_seconds`
+    會被算成兩倍，效率欄就系統性地偏了。
+    """
+    import genlab.generate as generate_module
+    from genlab import registry
+    from genlab.matrix import Cell
+
+    profile = smoke_profile()
+    monkeypatch.setattr(generate_module, "GENERATED_DIR", tmp_path)
+    spy = _DecoderSpy()
+    loaded = registry.LoadedModel(registry.spec("cvae_cb_pixel"), profile, spy, None)
+    cell = Cell.of("cvae_cb_pixel", "prior", 1, "tau", 0.7, 0)
+
+    split, generation, fit = evaluate.ensure_generated(cell, loaded, None, profile, "cpu", None)
+
+    total = profile.evaluation.images_per_class * 10
+    batch = profile.evaluation.generation_batch
+    assert spy.batches == [batch] * (total // batch)
+    assert len(split) == total and fit is None
+    # λ = 0.5 經 unit_to_signed 是 0，不會被截斷
+    assert generation["clip_fraction"] == 0.0
+    # sidecar 記旋鈕與條件性；第二次呼叫沿用既有集合，不再解碼
+    from genlab.generate import generated_paths
+    from genlab.utils import read_json
+
+    # 冒煙 profile 的生成集合落在 `generated/smoke/`（`-61`），所以 root 是 generated_root(True)
+    sidecar = read_json(generated_paths(cell.cell_id, root=evaluate.generated_root(profile.smoke))[1])
+    assert sidecar["knob"] == {"name": "tau", "value": 0.7, "text": "tau0.7"}
+    assert sidecar["paired_across_knob"] is True and sidecar["fit"] is None
+    assert sidecar["conditional"] is True
+    before = list(spy.batches)
+    evaluate.ensure_generated(cell, loaded, None, profile, "cpu", None)
+    assert spy.batches == before

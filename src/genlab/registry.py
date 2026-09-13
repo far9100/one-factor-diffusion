@@ -1,0 +1,457 @@
+# 模型登錄表（plan.md §3.2、§4.8）：每個模型怎麼建、從哪個 checkpoint 載、在哪個空間取樣、用哪個取樣器、怎麼變成像素。
+"""腳本問「這個模型是什麼」的唯一地方。
+
+Phase 7 之前，`train.py`、`evaluate.py`、`run_matrix.py`、`figures.py`、`model_report.py`、
+`sample.py` 各自用 `if model == "ddpm_dit_pixel"` 之類的分支決定建哪個網路、要不要自編碼器、
+走哪個取樣器——四個模型還撐得住，Phase 8 再加四個家族與二十幾個變體就撐不住了：
+每加一個模型要改六個地方，漏一個就是一支腳本安靜地把 VAE 當成 U-Net 建起來。
+
+這份表把那些分支收成一個 `ModelSpec`：家族、目標、空間、建構函式、checkpoint 的命名、
+取樣形狀、像素轉換（§4.6 的 `to_pixels`）、允許的取樣器、旋鈕、協定取樣器與視覺化取樣器。
+變體（§6 的消融）由 `matrix.VARIANTS` 對回基底模型，`config_for` 把它覆寫的那一個欄位
+套進 profile，所以變體的 cell JSON 的 `metadata.config` 就是它實際跑的設定。
+
+`matrix.py` 不匯入這個模組（`eval/report.py` 匯入 `matrix`，反向匯入會成環）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+import torch
+from torch import Tensor, nn
+
+from genlab.baselines.density import fit_class_gaussian, fit_class_gmm, posterior_means
+from genlab.baselines.samplers import density_sampler, direct_sampler, prior_sampler, unit_to_signed
+from genlab.config import Profile, replace
+from genlab.data import Split
+from genlab.diffusion.ddim import ddim_sample
+from genlab.diffusion.ddpm import ancestral_sample
+from genlab.diffusion.flow import euler_sample
+from genlab.diffusion.latent import LatentWrapper, load_latent_wrapper
+from genlab.diffusion.schedule import NoiseSchedule
+from genlab.eval.efficiency import count_gflops, forward_gflops, parameter_count
+from genlab.matrix import (
+    DIFFUSION_SAMPLERS,
+    MODELS,
+    ONE_SHOT_SAMPLERS,
+    VARIANTS,
+    Cell,
+    base_model,
+    fit_seed,
+    known_models,
+)
+from genlab.nn.dit import DiT
+from genlab.nn.unet import UNet
+from genlab.training import CHECKPOINT_DIR, load_ema_model
+from genlab.utils import ABLATION_TRAIN_DIR, TRAIN_RESULTS_DIR
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    """一個模型的靜態描述。
+
+    `family`：diffusion／vae／gan／ae_prior。`objective`：擴散的 eps 或 velocity，其他為 None。
+    `space`：pixel 或 latent。`checkpoint_stem` 與 `checkpoint_seed`：checkpoint 是
+    `{prefix}{stem}_s{seed}.pt`，seed 預設跟著 train_seed，`ae_prior_latent` 固定 0
+    （三個種子共用 `ae_s0.pt`，§4.8）。`pixel_transform`：取樣器輸出到像素的那一步——
+    identity、decode_latent（unscale + decode）、unit_to_signed（sigmoid 的 [0, 1] → [−1, 1]）。
+    `protocol`：主表用的 (取樣器, 步數)；`vis_sampler`：§4.10 規則 3 的視覺化取樣器。
+    """
+
+    name: str
+    family: str
+    objective: str | None
+    space: str
+    samplers: tuple[str, ...]
+    protocol: tuple[str, int]
+    vis_sampler: str
+    checkpoint_stem: str
+    checkpoint_seed: int | None
+    pixel_transform: str
+    knob: str
+    display: str
+
+    @property
+    def is_diffusion(self) -> bool:
+        return self.family == "diffusion"
+
+    def is_conditional(self, sampler: str) -> bool:
+        """只有 C-link 的 `prior` 是無條件的（§4.7 第 3 項）：N(0, I) 不知道類別。"""
+        return not (self.family == "ae_prior" and sampler == "prior")
+
+
+_BASE_SPECS: dict[str, ModelSpec] = {
+    "ddpm_unet_pixel": ModelSpec(
+        "ddpm_unet_pixel", "diffusion", "eps", "pixel", ("ancestral", "ddim"), ("ancestral", 1000),
+        "ddim", "ddpm_unet_pixel", None, "identity", "w", "baseline DDPM",
+    ),
+    "fm_unet_pixel": ModelSpec(
+        "fm_unet_pixel", "diffusion", "velocity", "pixel", ("euler",), ("euler", 50),
+        "euler", "fm_unet_pixel", None, "identity", "w", "Flow Matching",
+    ),
+    "ddpm_unet_latent": ModelSpec(
+        "ddpm_unet_latent", "diffusion", "eps", "latent", ("ancestral",), ("ancestral", 1000),
+        "ddim", "ddpm_unet_latent", None, "decode_latent", "w", "latent DDPM",
+    ),
+    "ddpm_dit_pixel": ModelSpec(
+        "ddpm_dit_pixel", "diffusion", "eps", "pixel", ("ancestral",), ("ancestral", 1000),
+        "ddim", "ddpm_dit_pixel", None, "identity", "w", "DiT",
+    ),
+    "cvae_cb_pixel": ModelSpec(
+        "cvae_cb_pixel", "vae", None, "pixel", ("prior", "gmm", "gauss"), ("prior", 1),
+        "prior", "cvae_cb_pixel", None, "unit_to_signed", "tau", "VAE",
+    ),
+    "cgan_sn_pixel": ModelSpec(
+        "cgan_sn_pixel", "gan", None, "pixel", ("direct",), ("direct", 1),
+        "direct", "cgan_sn_pixel", None, "identity", "psi", "GAN",
+    ),
+    "cgan_mlp2014_pixel": ModelSpec(
+        "cgan_mlp2014_pixel", "gan", None, "pixel", ("direct",), ("direct", 1),
+        "direct", "cgan_mlp2014_pixel", None, "unit_to_signed", "psi", "MLP GAN 2014",
+    ),
+    "ae_prior_latent": ModelSpec(
+        "ae_prior_latent", "ae_prior", None, "latent", ("prior", "gauss", "gmm"), ("gmm", 1),
+        "gmm", "ae", 0, "identity", "tau", "AE + prior",
+    ),
+}
+
+
+def spec(name: str) -> ModelSpec:
+    """模型或變體的描述。變體沿用基底的一切，只換名字與 checkpoint 的檔名（有訓練的變體）。"""
+    if name in _BASE_SPECS:
+        return _BASE_SPECS[name]
+    if name in VARIANTS:
+        variant = VARIANTS[name]
+        base = _BASE_SPECS[variant.base]
+        stem = name if variant.trained else base.checkpoint_stem
+        return replace(base, name=name, checkpoint_stem=stem)
+    raise ValueError(f"未知模型 {name!r}；登錄的是 {tuple(_BASE_SPECS)} 與變體 {tuple(VARIANTS)}")
+
+
+def config_for(name: str, profile: Profile) -> Profile:
+    """變體的 profile：把它覆寫的欄位套進對應的設定區塊；基底模型原樣回傳。"""
+    if name not in VARIANTS:
+        base_model(name)  # 未知名字在這裡就報錯
+        return profile
+    variant = VARIANTS[name]
+    block = getattr(profile, variant.profile_field)
+    return replace(profile, **{variant.profile_field: replace(block, **dict(variant.overrides))})
+
+
+def checkpoint_path(name: str, train_seed: int, smoke: bool) -> Path:
+    """`checkpoints/{prefix}{stem}_s{seed}.pt`。smoke 的 checkpoint 與正式的分開（`-09`）。"""
+    s = spec(name)
+    seed = train_seed if s.checkpoint_seed is None else s.checkpoint_seed
+    prefix = "smoke_" if smoke else ""
+    return CHECKPOINT_DIR / f"{prefix}{s.checkpoint_stem}_s{seed}.pt"
+
+
+def autoencoder_path(smoke: bool) -> Path:
+    """軸向 C 與 C-link 共用的 `ae_s0.pt`（§4.8）。"""
+    return CHECKPOINT_DIR / ("smoke_ae_s0.pt" if smoke else "ae_s0.pt")
+
+
+def load_autoencoder(profile: Profile, smoke: bool, device: torch.device | str) -> LatentWrapper:
+    path = autoencoder_path(smoke)
+    if not path.exists():
+        raise FileNotFoundError(f"缺少 {path}；請先跑 scripts/train_ae.py")
+    return load_latent_wrapper(path, profile.ae, device)
+
+
+def train_summary_path(name: str, train_seed: int) -> Path | None:
+    """訓練摘要 JSON：主矩陣的模型在 `results/train/`，有訓練的變體在 `results/phase8/ablation/train/`，
+    C-link 沒有自己的訓練（回 None；它的自編碼器欄位另從 `ae_s0.json` 讀）。"""
+    s = spec(name)
+    if s.family == "ae_prior":
+        return None
+    if name in VARIANTS:
+        if not VARIANTS[name].trained:
+            return TRAIN_RESULTS_DIR / f"{s.checkpoint_stem}_s{train_seed}.json"
+        return ABLATION_TRAIN_DIR / f"{name}_s{train_seed}.json"
+    return TRAIN_RESULTS_DIR / f"{name}_s{train_seed}.json"
+
+
+# --------------------------------------------------------------------------------------
+# 建構與載入
+# --------------------------------------------------------------------------------------
+
+
+def build_network(name: str, profile: Profile) -> nn.Module:
+    """依 profile 建網路（不載權重）。`profile` 應是 `config_for(name, ...)` 的結果。
+
+    擴散模型照 §4.4：像素 U-Net、潛空間 U-Net（只換進出通道）、DiT。
+    設定 E／F 的網路在 Phase 8 任務 2 與 3 加入；在那之前這裡明說，而不是建錯的東西。
+    """
+    s = spec(name)
+    if s.family == "diffusion":
+        if name == "ddpm_dit_pixel":
+            return DiT(profile.dit)
+        if s.space == "latent":
+            z = profile.ae.z_channels
+            return UNet(replace(profile.unet, in_channels=z, out_channels=z))
+        return UNet(profile.unet)
+    if s.family == "vae":
+        from genlab.nn import vae as vae_module  # Phase 8 任務 2
+
+        return vae_module.CVAE(profile.vae)
+    if s.family == "gan":
+        from genlab.nn import gan as gan_module  # Phase 8 任務 3
+
+        cfg = profile.gan2014 if base_model(name) == "cgan_mlp2014_pixel" else profile.gan
+        return gan_module.build_generator(cfg)
+    raise ValueError(f"{name!r}（家族 {s.family}）沒有自己的網路；C-link 讀自編碼器")
+
+
+@dataclass
+class LoadedModel:
+    """評估與畫圖用的一組東西：spec、套用變體後的 profile、取樣網路（EMA 權重）、自編碼器包裝。"""
+
+    spec: ModelSpec
+    profile: Profile
+    network: nn.Module | None
+    wrapper: LatentWrapper | None
+
+    @property
+    def gan_config(self):
+        return self.profile.gan2014 if base_model(self.spec.name) == "cgan_mlp2014_pixel" else self.profile.gan
+
+
+def load_trained(
+    name: str, train_seed: int, profile: Profile, device: torch.device | str, smoke: bool
+) -> LoadedModel:
+    """載入一個模型的 EMA 權重（§4.5：取樣與評估一律用 EMA）與它需要的自編碼器。
+
+    `profile` 可以是原始的 profile；變體的覆寫在這裡套上，回傳的 `LoadedModel.profile`
+    才是寫進 metadata 的那一份。找不到 checkpoint 就 FileNotFoundError，訊息說要先訓練誰。
+    """
+    s = spec(name)
+    profile = config_for(name, profile)
+    wrapper = load_autoencoder(profile, smoke, device) if s.space == "latent" else None
+    if s.family == "ae_prior":
+        return LoadedModel(s, profile, None, wrapper)
+    path = checkpoint_path(name, train_seed, smoke)
+    if not path.exists():
+        raise FileNotFoundError(f"缺少 {path}；請先訓練 {name}（種子 {train_seed}）")
+    network = load_ema_model(build_network(name, profile), path, device)
+    return LoadedModel(s, profile, network, wrapper)
+
+
+# --------------------------------------------------------------------------------------
+# 取樣形狀、像素轉換、取樣器
+# --------------------------------------------------------------------------------------
+
+
+def sample_shape(loaded: LoadedModel) -> tuple[int, ...]:
+    """取樣器工作的單張形狀：像素擴散 (C, 28, 28)、潛空間 (z, 7, 7)、VAE (d_z,)、GAN (z_dim,)。"""
+    s, p = loaded.spec, loaded.profile
+    if s.family == "diffusion":
+        return loaded.wrapper.latent_shape if s.space == "latent" else (p.unet.in_channels, 28, 28)
+    if s.family == "vae":
+        return (p.vae.d_z,)
+    if s.family == "gan":
+        return (loaded.gan_config.z_dim,)
+    return loaded.wrapper.latent_shape  # ae_prior
+
+
+def pixel_transform(loaded: LoadedModel) -> Callable[[Tensor], Tensor] | None:
+    """`generate_set` 的 `to_pixels`：None（恆等）、潛空間的 unscale + decode、或 [0, 1] → [−1, 1]。"""
+    kind = loaded.spec.pixel_transform
+    if kind == "identity":
+        return None
+    if kind == "decode_latent":
+        return loaded.wrapper.decode
+    if kind == "unit_to_signed":
+        return unit_to_signed
+    raise ValueError(f"未知的像素轉換 {kind!r}")
+
+
+def diffusion_sampler(cell: Cell, model, schedule: NoiseSchedule):
+    """三個擴散取樣器包成 `generate.SamplerFn` 的形狀（原 `evaluate.build_sampler`）。
+
+    `ancestral_sample` 與 `ddim_sample` 都多了 `model` 與 `schedule` 兩個位置引數，
+    DDIM 還多一個必填的 `steps`，所以都不能直接當 `SamplerFn` 用。閉包把它們補上。
+    `euler_sample` 只多一個 `model`——Flow Matching 沒有雜訊排程（§4.6）。
+
+    **`steps` 一定要從 cell 傳進來**：漏掉的話 DDIM 會沿用預設值，
+    `ddim{10,20,50,100}` 四格就全部變成同一個設定，而四份結果看起來都很正常。
+    """
+    if cell.sampler == "ancestral":
+        if cell.steps != schedule.num_timesteps:
+            raise ValueError(
+                f"祖先取樣會走完全部 T = {schedule.num_timesteps} 步（§4.6），"
+                f"但 cell 指定 {cell.steps} 步"
+            )
+
+        def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+            return ancestral_sample(model, schedule, shape, labels, w=w, generator=generator, device=device)
+
+    elif cell.sampler == "ddim":
+
+        def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+            return ddim_sample(
+                model, schedule, shape, labels, steps=cell.steps, w=w, generator=generator, device=device
+            )
+
+    elif cell.sampler == "euler":
+
+        def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+            return euler_sample(model, shape, labels, steps=cell.steps, w=w, generator=generator, device=device)
+
+    else:
+        raise NotImplementedError(f"取樣器 {cell.sampler} 不是擴散取樣器")
+    return sampler
+
+
+@dataclass
+class SamplerBuild:
+    """`build_sampler` 的結果：取樣器本身，加上事後密度的擬合紀錄（沒有就是 None）。"""
+
+    sampler: Callable
+    fit: dict | None = None
+
+
+def _encode_mean(loaded: LoadedModel) -> Callable[[Tensor, Tensor], Tensor]:
+    """後驗均值的編碼函式：VAE 看標籤，自編碼器不看。"""
+    if loaded.spec.family == "vae":
+        return lambda images, labels: loaded.network.encode(images, labels)[0]
+    return lambda images, labels: loaded.wrapper.autoencoder.encode(images)[0]
+
+
+def _decode(loaded: LoadedModel) -> Callable[[Tensor, Tensor], Tensor]:
+    """潛碼到影像：VAE 的解碼器（回傳 λ ∈ [0, 1]），C-link 的自編碼器解碼器（原始潛碼，不除 scale_factor）。"""
+    if loaded.spec.family == "vae":
+        return lambda z, labels: loaded.network.decode(z, labels)
+    return lambda z, labels: loaded.wrapper.autoencoder.decode(z)
+
+
+def build_sampler(
+    cell: Cell,
+    loaded: LoadedModel,
+    schedule: NoiseSchedule | None,
+    *,
+    device: torch.device | str,
+    fit_split: Split | None = None,
+) -> SamplerBuild:
+    """依 (模型, 取樣器) 組出 `generate.SamplerFn`（§4.6）。
+
+    `gauss`／`gmm` 在這裡就地擬合事後密度：`fit_split` 是訓練集，種子 `fit_seed(model, train_seed)`，
+    擬合紀錄（種子、分量數、每類的最終對數似然）回傳給呼叫端寫進 sidecar 與 metadata。
+    """
+    s = loaded.spec
+    if cell.sampler not in s.samplers:
+        raise ValueError(f"模型 {s.name!r} 沒有取樣器 {cell.sampler!r}（§4.8 允許的是 {s.samplers}）")
+    if s.family == "diffusion":
+        return SamplerBuild(diffusion_sampler(cell, loaded.network, schedule))
+    if s.family == "gan":
+        return SamplerBuild(direct_sampler(loaded.network, z_distribution=loaded.gan_config.z_distribution))
+    decode = _decode(loaded)
+    if cell.sampler == "prior":
+        return SamplerBuild(prior_sampler(decode))
+
+    if fit_split is None:
+        raise ValueError(f"{cell.sampler} 取樣器要在訓練集的後驗均值上擬合，請傳 fit_split")
+    seed = fit_seed(cell.model, cell.train_seed)
+    generator = torch.Generator(device=device).manual_seed(seed)
+    means = posterior_means(_encode_mean(loaded), fit_split.to(device))
+    if cell.sampler == "gauss":
+        density = fit_class_gaussian(means, fit_split.labels.to(device), ridge=loaded.profile.gmm.ridge)
+        fit = {"kind": "gauss", "seed": seed, "seed_key": f"fit|{cell.model}|s{cell.train_seed}",
+               "points": int(means.shape[0]), "ridge": loaded.profile.gmm.ridge}
+    else:
+        gmm_cfg = loaded.profile.gmm
+        density = fit_class_gmm(
+            means, fit_split.labels.to(device),
+            components=gmm_cfg.components, steps=gmm_cfg.em_steps,
+            variance_floor=gmm_cfg.variance_floor, generator=generator,
+        )
+        fit = {
+            "kind": "gmm", "seed": seed, "seed_key": f"fit|{cell.model}|s{cell.train_seed}",
+            "points": int(means.shape[0]), "components": gmm_cfg.components, "em_steps": gmm_cfg.em_steps,
+            "variance_floor": gmm_cfg.variance_floor,
+            "final_log_likelihood_per_class": [h[-1] for h in density.log_likelihoods],
+        }
+    return SamplerBuild(density_sampler(decode, density), fit)
+
+
+# --------------------------------------------------------------------------------------
+# 效率欄（§4.7 第 5 項）
+# --------------------------------------------------------------------------------------
+
+
+def sampling_network(loaded: LoadedModel) -> nn.Module:
+    """生成時真正跑的那個網路：擴散網路、VAE 的解碼器、GAN 的生成器、C-link 的自編碼器解碼器。"""
+    s = loaded.spec
+    if s.family == "diffusion" or s.family == "gan":
+        return loaded.network
+    if s.family == "vae":
+        return loaded.network.decoder
+    return loaded.wrapper.autoencoder.decoder
+
+
+def sampling_params(loaded: LoadedModel) -> int:
+    return parameter_count(sampling_network(loaded))
+
+
+def probe_gflops(loaded: LoadedModel, device: torch.device | str) -> float:
+    """單次網路呼叫在 batch 1 的 GFLOPs。
+
+    擴散網路照 `forward_gflops`（在它實際跑的形狀上量：像素 (1, 28, 28)、潛空間 (4, 7, 7)）；
+    一次前向的模型直接量它的解碼器／生成器：`FlopCounterMode` 本來就支援 ConvTranspose2d，
+    不需要另寫解析公式。
+    """
+    s = loaded.spec
+    net = sampling_network(loaded)
+    if s.family == "diffusion":
+        return forward_gflops(net, sample_shape(loaded))
+    z = torch.zeros(1, *sample_shape(loaded), device=device)
+    y = torch.zeros(1, dtype=torch.int64, device=device)
+    if s.family == "vae":
+        return count_gflops(lambda: net(z, y))
+    if s.family == "gan":
+        return count_gflops(lambda: net(z, y))
+    return count_gflops(lambda: net(z))  # ae_prior：自編碼器的解碼器只吃潛碼
+
+
+# --------------------------------------------------------------------------------------
+# 給 figures.py 與 aggregate.py 的查詢
+# --------------------------------------------------------------------------------------
+
+
+def protocol_cells() -> dict[str, tuple[str, int]]:
+    """每個模型的協定 (取樣器, 步數)：V1／V3／V11 每個模型一張，用它挑格位。"""
+    return {name: spec(name).protocol for name in MODELS}
+
+
+def flow_models() -> tuple[str, ...]:
+    """用速度而不是 ε 當目標的模型（§4.10 規則 3 的視覺化取樣器要分這個）。"""
+    return tuple(name for name in MODELS if spec(name).objective == "velocity")
+
+
+__all__ = [
+    "DIFFUSION_SAMPLERS",
+    "LoadedModel",
+    "ModelSpec",
+    "ONE_SHOT_SAMPLERS",
+    "SamplerBuild",
+    "autoencoder_path",
+    "build_network",
+    "build_sampler",
+    "checkpoint_path",
+    "config_for",
+    "diffusion_sampler",
+    "flow_models",
+    "known_models",
+    "load_autoencoder",
+    "load_trained",
+    "pixel_transform",
+    "probe_gflops",
+    "protocol_cells",
+    "sample_shape",
+    "sampling_network",
+    "sampling_params",
+    "spec",
+    "train_summary_path",
+]

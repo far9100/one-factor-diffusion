@@ -1,4 +1,4 @@
-# 跑完 §6 的整個矩陣（plan.md §3.4、§5 Phase 6 任務 1）。
+# 跑完 §6 的整個矩陣（plan.md §3.4、§5 Phase 6 任務 1；Phase 8 加 --ablation）。
 """矩陣的執行器：列出、估時、執行、盤點缺口。
 
 這支腳本自己**不算任何指標**。它只決定「哪一格該跑」，然後把每一格交給
@@ -16,6 +16,9 @@
 
 **永不覆寫**（§3.4）：沒有 overwrite 模式。要重算一格，依 §2.4 第 3 條先在一個說明理由的
 commit 裡刪掉它的 JSON 與生成集合。
+
+`--ablation`（Phase 8）：改跑 §6 的 43 個消融格位，JSON 寫到 `results/phase8/ablation/cells/`；
+主矩陣與消融矩陣的格位互不重疊，兩個目錄也不互看。
 """
 
 from __future__ import annotations
@@ -31,28 +34,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import torch
 
+from genlab import registry
 from genlab.config import get_profile
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.generate import balanced_labels, generated_is_stale, generated_paths, generated_root
-from genlab.matrix import Cell, build_matrix
-from genlab.training import CHECKPOINT_DIR
-from genlab.utils import CELLS_DIR, read_json, setup_runtime
+from genlab.matrix import ONE_SHOT_SAMPLERS, Cell, build_ablation_matrix, build_matrix
+from genlab.utils import ABLATION_CELLS_DIR, CELLS_DIR, read_json, setup_runtime
 
 EVALUATE = Path(__file__).resolve().parent / "evaluate.py"
 
 
 def checkpoint_path(cell: Cell, smoke: bool) -> Path:
-    prefix = "smoke_" if smoke else ""
-    return CHECKPOINT_DIR / f"{prefix}{cell.model}_s{cell.train_seed}.pt"
+    """由登錄表決定：變體有自己的檔名，C-link 對到 `ae_s0.pt`（§4.8）。"""
+    return registry.checkpoint_path(cell.model, cell.train_seed, smoke)
 
 
-def cell_json(cell: Cell) -> Path:
-    return CELLS_DIR / f"{cell.cell_id}.json"
+def cells_dir(ablation: bool) -> Path:
+    return ABLATION_CELLS_DIR if ablation else CELLS_DIR
 
 
-def status(cell: Cell, smoke: bool) -> dict:
+def cell_json(cell: Cell, ablation: bool = False) -> Path:
+    return cells_dir(ablation) / f"{cell.cell_id}.json"
+
+
+def status(cell: Cell, smoke: bool, *, ablation: bool = False) -> dict:
     """一格的現況。全部由檔案系統決定，不靠任何記憶體裡的狀態。"""
-    path = cell_json(cell)
+    path = cell_json(cell, ablation)
     done = path.exists()
     valid = None
     if done:
@@ -79,6 +86,9 @@ def is_missing(row: dict) -> bool:
 
     無效的格位保留它的 JSON 與指標，但 `aggregate.py` 會把它排除在每張表與每張圖之外，
     所以它與「還沒跑」在盤點上是同一件事：矩陣還不完整。
+
+    生成集合的「過期」（sidecar 的 commit 與現況不同）**不**算缺口：已有 JSON 的格位不重跑
+    （沒有 overwrite 模式），過期只在 `evaluate.py` 真的要重算那一格時才會觸發重生成。
     """
     return (not row["done"]) or row["valid"] is False
 
@@ -102,8 +112,8 @@ def families(cells: list[Cell]) -> dict[tuple[str, str], list[Cell]]:
 # --------------------------------------------------------------------------------------
 
 
-def do_list(cells: list[Cell], smoke: bool) -> int:
-    rows = [status(cell, smoke) for cell in cells]
+def do_list(cells: list[Cell], smoke: bool, *, ablation: bool = False) -> int:
+    rows = [status(cell, smoke, ablation=ablation) for cell in cells]
     print(f"{'cell_id':44s} {'軸向':>6s} {'NFE':>5s} {'JSON':>6s} {'生成集':>8s} {'權重':>5s}")
     for row in rows:
         cell = row["cell"]
@@ -118,10 +128,10 @@ def do_list(cells: list[Cell], smoke: bool) -> int:
     return 0
 
 
-def do_missing(cells: list[Cell], smoke: bool) -> int:
+def do_missing(cells: list[Cell], smoke: bool, *, ablation: bool = False) -> int:
     """驗收條件之一是這個指令**什麼都不印**（§5 Phase 6）。"""
     for cell in cells:
-        row = status(cell, smoke)
+        row = status(cell, smoke, ablation=ablation)
         if is_missing(row):
             reason = "無效" if row["done"] else ("缺權重" if not row["checkpoint"] else "未評估")
             print(f"{cell.cell_id}\t{reason}")
@@ -133,7 +143,7 @@ def do_missing(cells: list[Cell], smoke: bool) -> int:
 # --------------------------------------------------------------------------------------
 
 
-def time_one_batch(cell: Cell, profile, device: torch.device) -> float:
+def time_one_batch(cell: Cell, profile, device: torch.device) -> float | None:
     """量一個家族的每-影像-每-NFE 秒數：跑**一批**協定批次大小的生成。
 
     為什麼不整格跑：一格是 10,000 張，光是兩個 ancestral 家族就要好幾個小時，
@@ -142,56 +152,31 @@ def time_one_batch(cell: Cell, profile, device: torch.device) -> float:
     每張影像的吞吐量（batch 250 比 1000 快 20%），所以縮小批次來估時會系統性地偏掉。
 
     回傳秒／影像／NFE。同一個家族的其他格位用這個速率乘上自己的 NFE 換算。
+    `gauss`／`gmm` 要先在訓練集上擬合密度才能取樣，估時不做這件事：回 None，
+    這兩個家族的生成時間本來就以毫秒計，每格的成本全在評估那 40 秒。
     """
-    # 這裡不能匯入 evaluate.py 的 build_sampler：那會把整支腳本的匯入鏈拉進來。
-    # 估時只需要跑取樣器，所以直接建模型與取樣器。
-    from genlab.diffusion.ddim import ddim_sample
-    from genlab.diffusion.ddpm import ancestral_sample
-    from genlab.diffusion.flow import euler_sample
-    from genlab.diffusion.latent import load_latent_wrapper
-    from genlab.nn.dit import DiT
-    from genlab.nn.unet import UNet
-    from genlab.config import replace as replace_config
-    from genlab.training import load_ema_model
-
+    if cell.sampler in ("gauss", "gmm"):
+        return None
     schedule = NoiseSchedule(profile.schedule, device=device)
-    wrapper = None
-    if cell.model == "ddpm_unet_latent":
-        wrapper = load_latent_wrapper(CHECKPOINT_DIR / "ae_s0.pt", profile.ae, device)
-        z = profile.ae.z_channels
-        network = UNet(replace_config(profile.unet, in_channels=z, out_channels=z))
-        shape = (profile.evaluation.generation_batch, *wrapper.latent_shape)
-    elif cell.model == "ddpm_dit_pixel":
-        network = DiT(profile.dit)
-        shape = (profile.evaluation.generation_batch, profile.unet.in_channels, 28, 28)
-    else:
-        network = UNet(profile.unet)
-        shape = (profile.evaluation.generation_batch, profile.unet.in_channels, 28, 28)
-
-    model = load_ema_model(network, checkpoint_path(cell, profile.smoke), device)
+    loaded = registry.load_trained(cell.model, cell.train_seed, profile, device, profile.smoke)
+    build = registry.build_sampler(cell, loaded, schedule, device=device)
+    shape = (profile.evaluation.generation_batch, *registry.sample_shape(loaded))
     labels = balanced_labels(shape[0] // 10, device)
     generator = torch.Generator(device=device).manual_seed(cell.gen_seed)
 
     if device.type == "cuda":
         torch.cuda.synchronize()
     start = time.perf_counter()
-    if cell.sampler == "ancestral":
-        ancestral_sample(model, schedule, shape, labels, w=cell.w, generator=generator, device=device)
-    elif cell.sampler == "ddim":
-        ddim_sample(model, schedule, shape, labels, steps=cell.steps, w=cell.w,
-                    generator=generator, device=device)
-    else:
-        euler_sample(model, shape, labels, steps=cell.steps, w=cell.w,
-                     generator=generator, device=device)
+    build.sampler(shape=shape, labels=labels, w=cell.value, generator=generator, device=device)
     if device.type == "cuda":
         torch.cuda.synchronize()
     seconds = time.perf_counter() - start
     return seconds / (shape[0] * cell.nfe)
 
 
-def do_dry_run(cells: list[Cell], profile, device: torch.device) -> int:
+def do_dry_run(cells: list[Cell], profile, device: torch.device, *, ablation: bool = False) -> int:
     """§2.4 第 2 條的成本閘門要的那份 ETA。"""
-    rows = [status(cell, profile.smoke) for cell in cells]
+    rows = [status(cell, profile.smoke, ablation=ablation) for cell in cells]
     pending = [row["cell"] for row in rows if is_missing(row)]
     no_checkpoint = sorted({
         checkpoint_path(row["cell"], profile.smoke).name
@@ -200,8 +185,12 @@ def do_dry_run(cells: list[Cell], profile, device: torch.device) -> int:
 
     print("=== 現況 ===")
     print(f"矩陣 {len(cells)} 格，已完成 {len(cells) - len(pending)} 格，待處理 {len(pending)} 格")
-    print(f"生成集合已存在 {sum(1 for row in rows if row['generated'])} 份"
-          f"（其中 {sum(1 for row in rows if row['stale'])} 份的 commit 已過期，視同缺少）")
+    stale_done = sum(1 for row in rows if row["stale"] and not is_missing(row))
+    stale_pending = sum(1 for row in rows if row["stale"] and is_missing(row))
+    print(
+        f"生成集合已存在 {sum(1 for row in rows if row['generated'])} 份"
+        f"（已評估但 commit 已過期 {stale_done} 份：不重跑；待處理且過期 {stale_pending} 份：會重新生成）"
+    )
     if no_checkpoint:
         print(f"缺少的權重（要先訓練）：{', '.join(no_checkpoint)}")
 
@@ -214,7 +203,10 @@ def do_dry_run(cells: list[Cell], profile, device: torch.device) -> int:
             print(f"{key[0]}-{key[1]:<10s} 缺權重，跳過估時")
             continue
         rate = time_one_batch(representative, profile, device)
-        outstanding = [c for c in group if is_missing(status(c, profile.smoke))]
+        outstanding = [c for c in group if is_missing(status(c, profile.smoke, ablation=ablation))]
+        if rate is None:
+            print(f"{key[0]}-{key[1]:<10s} 事後密度取樣，生成時間以毫秒計，只算評估　待處理 {len(outstanding):3d} 格")
+            continue
         seconds = sum(rate * per_image * c.nfe for c in outstanding)
         total += seconds
         print(
@@ -235,8 +227,8 @@ def do_dry_run(cells: list[Cell], profile, device: torch.device) -> int:
 # --------------------------------------------------------------------------------------
 
 
-def do_run(cells: list[Cell], profile, extra: list[str]) -> int:
-    rows = [status(cell, profile.smoke) for cell in cells]
+def do_run(cells: list[Cell], profile, extra: list[str], *, ablation: bool = False) -> int:
+    rows = [status(cell, profile.smoke, ablation=ablation) for cell in cells]
     pending = [row for row in rows if is_missing(row)]
     ready = [row for row in pending if row["checkpoint"]]
     blocked = [row for row in pending if not row["checkpoint"]]
@@ -245,6 +237,7 @@ def do_run(cells: list[Cell], profile, extra: list[str]) -> int:
     for row in blocked:
         print(f"  跳過 {row['cell'].cell_id}：缺 {checkpoint_path(row['cell'], profile.smoke)}")
 
+    flags = [*extra, *(["--ablation"] if ablation else [])]
     started = time.perf_counter()
     failures: list[str] = []
     for index, row in enumerate(ready, start=1):
@@ -252,7 +245,7 @@ def do_run(cells: list[Cell], profile, extra: list[str]) -> int:
         elapsed = time.perf_counter() - started
         print(f"\n===== [{index}/{len(ready)}] {cell_id}　已用 {elapsed / 3600:.2f} 小時 =====")
         result = subprocess.run(
-            [sys.executable, str(EVALUATE), "--cell", cell_id, *extra],
+            [sys.executable, str(EVALUATE), "--cell", cell_id, *flags],
             check=False,
         )
         if result.returncode != 0:
@@ -278,28 +271,31 @@ def main() -> int:
     mode.add_argument("--run", action="store_true", help="逐格執行，已完成的跳過")
     mode.add_argument("--missing", action="store_true", help="列出缺口；完整時什麼都不印")
     parser.add_argument("--filter", default=None, help="以 glob 篩選 cell_id，例如 'ddpm_dit_*'")
+    parser.add_argument("--ablation", action="store_true", help="改跑 §6 的消融格位（results/phase8/ablation/）")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
 
     profile = get_profile(args.smoke)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    cells = select(build_matrix(profile.evaluation), args.filter)
+    matrix = build_ablation_matrix(profile.evaluation) if args.ablation else build_matrix(profile.evaluation)
+    cells = select(matrix, args.filter)
 
     if not args.missing:
         print("=== 設定 ===")
         print(f"argv    : {' '.join(sys.argv)}")
         print(f"profile : {profile.name}")
         print(f"device  : {device}")
+        print(f"matrix  : {'消融（' + str(cells_dir(True)) + '）' if args.ablation else '主矩陣'}")
         print(f"格位    : {len(cells)}" + (f"（篩選 {args.filter}）" if args.filter else ""))
         print()
 
     if args.list:
-        return do_list(cells, profile.smoke)
+        return do_list(cells, profile.smoke, ablation=args.ablation)
     if args.missing:
-        return do_missing(cells, profile.smoke)
+        return do_missing(cells, profile.smoke, ablation=args.ablation)
     if args.dry_run:
-        return do_dry_run(cells, profile, device)
-    return do_run(cells, profile, ["--smoke"] if args.smoke else [])
+        return do_dry_run(cells, profile, device, ablation=args.ablation)
+    return do_run(cells, profile, ["--smoke"] if args.smoke else [], ablation=args.ablation)
 
 
 if __name__ == "__main__":

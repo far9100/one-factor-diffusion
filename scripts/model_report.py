@@ -20,30 +20,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import torch
 
-from genlab.config import UNetConfig, get_profile, replace
+from genlab import registry
+from genlab.config import get_profile, replace
 from genlab.eval.efficiency import forward_gflops
 from genlab.matrix import DIFFUSION_MODELS
 from genlab.nn.dit import DiT
-from genlab.nn.unet import UNet
 from genlab.utils import REFERENCE_DIR, metadata_block, read_json, setup_runtime, utc_timestamp, write_json
 
 
 
-# 哪個模型用哪個骨幹、在哪個空間跑。潛空間的 U-Net 用同一份 UNetConfig，
+# 哪個模型用哪個骨幹、在哪個空間跑，由登錄表決定。潛空間的 U-Net 用同一份 UNetConfig，
 # 只把輸入與輸出通道換成 z_ch——這正是軸向 C「只改變操作空間」的意思。
 PIXEL_SHAPE = (1, 28, 28)
 
 
 def build_model(model_name: str, profile) -> tuple[torch.nn.Module, tuple[int, int, int]]:
-    if model_name in ("ddpm_unet_pixel", "fm_unet_pixel"):
-        return UNet(profile.unet), PIXEL_SHAPE
-    if model_name == "ddpm_unet_latent":
-        z = profile.ae.z_channels
-        cfg = UNetConfig(**{**profile.unet.__dict__, "in_channels": z, "out_channels": z})
-        return UNet(cfg), (z, 7, 7)
-    if model_name == "ddpm_dit_pixel":
-        return DiT(profile.dit), PIXEL_SHAPE
-    raise ValueError(f"未知模型 {model_name!r}；這支目前只認得 {DIFFUSION_MODELS}")
+    """建網路並回它的輸入形狀：像素是 (1, 28, 28)，潛空間是 (z_ch, 7, 7)。"""
+    spec = registry.spec(model_name)
+    if not spec.is_diffusion:
+        raise ValueError(f"{model_name!r} 不是擴散模型；這支只量 {DIFFUSION_MODELS}")
+    shape = (profile.ae.z_channels, 7, 7) if spec.space == "latent" else PIXEL_SHAPE
+    return registry.build_network(model_name, profile), shape
 
 
 # §5 Phase 5 任務 2 的配對規則：d、heads、p 固定，只動 N。
