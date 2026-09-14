@@ -654,6 +654,83 @@ def build_probe_null(profile, device: torch.device) -> int:
     return 0
 
 
+BLUR_SIGMAS = (0.5, 1.0, 1.5, 2.0)
+
+
+def gaussian_blur(images: torch.Tensor, sigma: float) -> torch.Tensor:
+    """[-1, 1] 的影像在 [0, 1] 上做高斯模糊（半徑 ⌈3σ⌉、邊界補 0，也就是背景色），再回到 [-1, 1]；σ = 0 原樣回傳。"""
+    if sigma <= 0:
+        return images
+    radius = int(math.ceil(3.0 * sigma))
+    t = torch.arange(-radius, radius + 1, device=images.device, dtype=images.dtype)
+    weights = torch.exp(-t.pow(2) / (2.0 * sigma * sigma))
+    weights = weights / weights.sum()
+    kernel = (weights[:, None] * weights[None, :])[None, None]
+    unit = (images + 1.0) * 0.5
+    blurred = torch.nn.functional.conv2d(torch.nn.functional.pad(unit, (radius, radius, radius, radius)), kernel)
+    return blurred * 2.0 - 1.0
+
+
+def build_blur(profile, device: torch.device) -> int:
+    """`results/reference/blur_shift.json`：模糊的真實影像在 judge 空間的 FD、PRDC 與 judge 準確率（CHANGELOG 2026-09-14-27）。
+
+    測試集以固定種子分兩半：一半原樣當參考，另一半做 σ ∈ {0.5, 1, 1.5, 2} 像素的高斯模糊，σ = 0 是同規模的
+    real-vs-real 基準。它回答讀表時的一個問題：judge 空間的 density 與 precision 對模糊怎麼反應——
+    VAE 的樣本偏模糊，它的 density 要對著這幾列讀，不能直接當成家族之間的品質排序。
+    """
+    from genlab.data import from_uint8, to_uint8
+    from genlab.nn.classifier import accuracy, predict
+
+    start = utc_timestamp()
+    cfg = profile.evaluation
+    test_split = load_split("test", device=device)
+    judge = load_judge(profile.classifier, CHECKPOINT_DIR / "judge.pt", device)
+    split_key = "reference|blur|split"
+    order = torch.randperm(len(test_split), generator=torch.Generator().manual_seed(derive_seed(split_key))).to(test_split.images.device)
+    half = len(test_split) // 2
+    reference_images, reference_labels = test_split.images[order[:half]], test_split.labels[order[:half]]
+    images_to_blur, labels_to_blur = test_split.images[order[half:]], test_split.labels[order[half:]]
+    with torch.no_grad():
+        reference_features = embed(judge, reference_images)
+    mu_reference, sigma_reference = feature_stats(reference_features, ridge=cfg.fd_ridge)
+    rows = []
+    for sigma in (0.0, *BLUR_SIGMAS):
+        images = from_uint8(to_uint8(gaussian_blur(images_to_blur, sigma)))
+        with torch.no_grad():
+            features = embed(judge, images)
+        mu, cov = feature_stats(features, ridge=cfg.fd_ridge)
+        unit = (images + 1.0) * 0.5
+        row = {
+            "sigma": sigma,
+            "fd": frechet_distance(mu_reference, sigma_reference, mu, cov),
+            "prdc": prdc_per_class(features, labels_to_blur, reference_features, reference_labels, k=cfg.prdc_k),
+            "judge_accuracy": accuracy(predict(judge, images), labels_to_blur),
+            "full_ink_fraction": float((unit >= 254.5 / 255.0).float().mean()),
+            "mid_tone_fraction": float(((unit > 0.1) & (unit < 0.9)).float().mean()),
+        }
+        rows.append(row)
+        p = row["prdc"]
+        print(f"σ = {sigma:.1f}：FD {row['fd']:.2f}，precision {p['precision']:.3f}，recall {p['recall']:.3f}，"
+              f"density {p['density']:.3f}，coverage {p['coverage']:.3f}，judge {row['judge_accuracy']:.4f}，"
+              f"中間調 {row['mid_tone_fraction']:.4f}")
+    payload = {
+        "kind": "blur_shift",
+        "n_reference": int(half),
+        "n_blurred": int(len(test_split) - half),
+        "split_seed_key": split_key,
+        "split_seed": derive_seed(split_key),
+        "kernel": "Gaussian, radius ceil(3 sigma), zero padding on [0, 1], uint8 round trip before the judge",
+        "rows": rows,
+        "metadata": metadata_block(start_timestamp=start, config=profile),
+    }
+    if profile.smoke:
+        print("\nsmoke 模式：不寫入 JSON")
+        return 0
+    write_json(REFERENCE_DIR / "blur_shift.json", payload, overwrite=True)
+    print(f"已寫入 {REFERENCE_DIR / 'blur_shift.json'}")
+    return 0
+
+
 def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="產生參考數值")
@@ -663,12 +740,13 @@ def main() -> int:
     parser.add_argument("--floors", action="store_true")
     parser.add_argument("--binarise", action="store_true", help="E 家族的兩個參考數字（二值化的域偏移地板與 TSTR 天花板）")
     parser.add_argument("--probe-null", action="store_true", help="GAN 探針的 null 分布（探針的地板與抽樣雜訊的上界）")
+    parser.add_argument("--blur", action="store_true", help="模糊的真實影像在 judge 空間的 FD、PRDC 與 judge 準確率（讀 density 用）")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
 
-    if not (args.judge or args.ceiling or args.sanity or args.floors or args.binarise or args.probe_null or args.all):
-        parser.error("至少要指定 --judge、--ceiling、--sanity、--floors、--binarise、--probe-null 或 --all 其中之一")
+    if not (args.judge or args.ceiling or args.sanity or args.floors or args.binarise or args.probe_null or args.blur or args.all):
+        parser.error("至少要指定 --judge、--ceiling、--sanity、--floors、--binarise、--probe-null、--blur 或 --all 其中之一")
 
     profile = get_profile(args.smoke)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -694,6 +772,8 @@ def main() -> int:
         steps.append(("binarise", build_binarise))
     if args.probe_null or args.all:
         steps.append(("probe_null", build_probe_null))
+    if args.blur or args.all:
+        steps.append(("blur", build_blur))
 
     for name, build in steps:
         print(f"\n=== {name} ===")

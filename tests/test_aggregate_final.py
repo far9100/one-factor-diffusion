@@ -302,6 +302,23 @@ def test_equivalent_w_rows_use_seed_mean_coverage_against_the_baseline_curve() -
     assert rows[("F", math.inf)]["equivalent_w"] == pytest.approx(2.5) and rows[("F", math.inf)]["n_seeds"] == 1
 
 
+def test_equivalent_w_rows_report_the_tstr_gap_at_matched_coverage() -> None:
+    """同一個 coverage 下的 TSTR 差：基準 TSTR 在等效 w 上線性內插，差的標準誤合併家族與基準的種子標準誤。"""
+    cells = []
+    for w, cov, tstr in ((1.0, 0.92, 0.980), (2.0, 0.88, 0.970), (3.0, 0.80, 0.960)):
+        for seed in range(3):
+            cells.append(_coverage_cell("ddpm_unet_pixel", "ancestral", 1000, "w", w, seed, cov, tstr=tstr + 0.001 * (seed - 1)))
+    for seed in range(3):
+        cells.append(_coverage_cell("cgan_sn_pixel", "direct", 1, "psi", math.inf, seed, 0.90, tstr=0.979 + 0.001 * (seed - 1)))
+    row = next(r for r in aggregate.equivalent_w_rows(cells) if r["family"] == "F")
+    assert row["equivalent_w"] == pytest.approx(1.5)
+    assert row["baseline_tstr"] == pytest.approx(0.975)
+    assert row["tstr_mean"] == pytest.approx(0.979)
+    assert row["tstr_gap"] == pytest.approx(0.004)
+    assert row["tstr_gap_se"] == pytest.approx(math.sqrt(2) * 0.001 / math.sqrt(3))
+    assert aggregate.interpolate_at_w(aggregate.baseline_tstr_points(cells), 5.0) == (None, None)
+
+
 def test_ablation_group_covers_every_variant() -> None:
     from genlab.matrix import VARIANTS, build_ablation_matrix
 
@@ -340,13 +357,13 @@ def test_ablation_tables_list_every_matrix_cell_with_base_reference_rows(tmp_pat
     main_cells = [_coverage_cell("cvae_bern_pixel", "prior", 1, "tau", 1.0, 0, 0.9)]
     md_path, csv_path = aggregate.write_ablation_tables(main_cells)
     text = md_path.read_text(encoding="utf-8")
-    assert "矩陣 47 格，已評估 1 格" in text
+    assert "矩陣 48 格，已評估 1 格" in text
     assert "| E-dz | `cvae_bern_pixel_dz2` | `cvae_bern_pixel` | d_z=2 | prior | tau | 1.0 | 0 | True | 0.9000 |" in text
     assert "| E-dz（基底） | `cvae_bern_pixel` |" in text  # 基底同 (prior, 1.0, 0) 的主矩陣格位
     assert "E-lik：似然與資料表示法" in text
     with csv_path.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
-    assert sum(r["is_reference"] == "0" for r in rows) == 47
+    assert sum(r["is_reference"] == "0" for r in rows) == 48
     assert any(r["is_reference"] == "1" and r["model"] == "cvae_bern_pixel" for r in rows)
     assert {r["group"] for r in rows} == set(aggregate.ABLATION_GROUP_ORDER)
 

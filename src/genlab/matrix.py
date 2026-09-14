@@ -121,6 +121,9 @@ VARIANTS: dict[str, Variant] = {
     "cvae_bern_pixel_sigma": _v("cvae_bern_pixel", "vae", ("likelihood", "gaussian"), ("data", "grey")),
     # E-gate：事後密度的分量數（Ghosh et al. 2020）；K = 1 的全共變異高斯就是 `gauss` 取樣器
     "cvae_bern_pixel_gmm30": _v("cvae_bern_pixel", "gmm", ("components", 30), trained=False),
+    # C-cov：C-link 的事後密度換成 K = 1 的對角高斯，分開「分量數」與「對角共變異」兩個變因
+    # （ae_s0 的潛碼每類有 81 % 的共變異能量在非對角上；CHANGELOG 2026-09-14-27）
+    "ae_prior_latent_k1": _v("ae_prior_latent", "gmm", ("components", 1), trained=False),
     # F-ema：沒有 G-EMA 就沒有「平均後的權重配 live 統計量」的錯配，standing statistics 一併關掉
     "cgan_sn_pixel_noema": _v("cgan_sn_pixel", "gan", ("ema_decay", 0.0), ("standing_stats_batches", 0)),
     # F-sn：拿掉 spectral norm（保留 hinge）；拿掉 spectral norm 且換非飽和損失
@@ -456,7 +459,7 @@ def build_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
 
 
 def build_ablation_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
-    """§6 的 47 個消融格位：每個變體在旋鈕主值與一個銳利化點各一格；E-lik 的四列改為 τ = 1 的 prior 與 gmm 各一格，F0 系只在主值。
+    """§6 的 48 個消融格位：每個變體在旋鈕主值與一個銳利化點各一格；E-lik 的四列改為 τ = 1 的 prior 與 gmm 各一格，F0 系只在主值。
 
     它們寫到 `results/phase8/ablation/`，不進主表、F1 到 F10 與等效 w 表。
     """
@@ -477,6 +480,8 @@ def build_ablation_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
     # E-gate：K = 1 的全共變異高斯（`gauss`）與 K = 30 的 GMM，都在基底的 checkpoint 上
     cells.append(Cell.of("cvae_bern_pixel", "gauss", 1, "tau", cfg.tau_main, 0))
     cells.append(Cell.of("cvae_bern_pixel_gmm30", "gmm", 1, "tau", cfg.tau_main, 0))
+    # C-cov：C-link 的 K = 1 對角 GMM，對照主矩陣的 gauss（全共變異）與 gmm（K = 10 對角）
+    cells.append(Cell.of("ae_prior_latent_k1", "gmm", 1, "tau", cfg.tau_main, 0))
     # F-ema 三種子：主張是離散
     for train_seed in TRAIN_SEEDS:
         for psi in psis:

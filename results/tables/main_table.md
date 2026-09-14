@@ -50,3 +50,4 @@ F 與 F0 ψ = ∞（不截斷）。主表的擴散列在 w = 2 是銳利化過�
 - metric sanity：測試集兩半的 FD 2.70、雜訊對真實 12196.4、τ_mem 1.2848、null rate 0.0092
 - 動態二值化的真實測試集對灰階真實測試集（E 家族在 judge 空間的域偏移地板）：FD **78.44**、density 0.327、coverage 0.468、judge 讀二值化影像 0.9733
 - 二值化真實訓練影像的 TSTR 天花板（每類 1000 張，索引 0/1/2）：**0.9825 ± 0.0025**，與灰階天花板差 -0.72 pp
+- 真實測試集一半對另一半（`blur_shift.json`）：原樣 precision 0.944、recall 0.942、density 0.998、coverage 0.966；高斯模糊 σ = 0.5 像素 precision 0.988、recall 0.424、density 1.449、coverage 0.728——judge 空間的 density 與 precision 隨模糊上升、recall 下降，模糊的樣本（例如 VAE）的 density 要對著這一列讀

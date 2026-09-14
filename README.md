@@ -58,7 +58,7 @@ Phase 8 另有兩個不進主表的診斷設定：F0（Goodfellow 與 Mirza 的 
 事先固定的，另外掃 `w ∈ {1, 1.5, 2, 3, 5, 8}`；Phase 8 的旋鈕同樣事先固定：VAE 的
 τ ∈ {0.5, 0.7, 0.85, 1.0, 1.2}（主值 1.0）、GAN 的 ψ ∈ {0.5, 1.0, 1.5, 2.0, ∞}（主值 ∞）；
 每格 10,000 張生成影像（每類 1,000）；主矩陣共 147 格（Phase 8 前 108 格，`plan.md` §6），
-另有 47 格消融放在 `results/phase8/ablation/`（每個變體只改基底的一個設定，取樣點是主值與
+另有 48 格消融放在 `results/phase8/ablation/`（每個變體只改基底的一個設定，取樣點是主值與
 `ablation_tau = 0.7`、`ablation_psi = 1.0`）。結果的解讀住在 `CHANGELOG.md` 的 phase 條目裡，本檔不下判斷。
 
 ## 環境
@@ -83,7 +83,7 @@ Python 3.12.13、torch 2.11.0+cu128、torchvision 0.26.0+cu128。
 uv run python scripts/env_check.py
 uv run python scripts/model_report.py --model ddpm_unet_pixel                 # → results/reference/unet_params.json
 uv run python scripts/model_report.py --model ddpm_dit_pixel --match-unet     # → results/reference/dit_matching.json
-uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --binarise | --probe-null | --all
+uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --binarise | --probe-null | --blur | --all
 uv run python scripts/train.py --model ddpm_unet_pixel --train-seed 0 [--resume]
 uv run python scripts/train_ae.py --train-seed 0
 uv run python scripts/train_vae.py --model cvae_bern_pixel --train-seed 0 [--resume] [--likelihood [--iwae-k K]]   # Phase 8，也接 §6 的變體
@@ -153,6 +153,7 @@ F 與 F0 ψ = ∞（不截斷）。主表的擴散列在 w = 2 是銳利化過�
 - metric sanity：測試集兩半的 FD 2.70、雜訊對真實 12196.4、τ_mem 1.2848、null rate 0.0092
 - 動態二值化的真實測試集對灰階真實測試集（E 家族在 judge 空間的域偏移地板）：FD **78.44**、density 0.327、coverage 0.468、judge 讀二值化影像 0.9733
 - 二值化真實訓練影像的 TSTR 天花板（每類 1000 張，索引 0/1/2）：**0.9825 ± 0.0025**，與灰階天花板差 -0.72 pp
+- 真實測試集一半對另一半（`blur_shift.json`）：原樣 precision 0.944、recall 0.942、density 0.998、coverage 0.966；高斯模糊 σ = 0.5 像素 precision 0.988、recall 0.424、density 1.449、coverage 0.728——judge 空間的 density 與 precision 隨模糊上升、recall 下降，模糊的樣本（例如 VAE）的 density 要對著這一列讀
 <!-- /aggregate:main-table -->
 
 ## 圖
@@ -199,7 +200,7 @@ bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 都在時跳過、只有 `_last.pt` 時以 `--resume` 續訓，E 的似然 JSON 已存在就跳過；reference、自編碼器
 與 model_report 每次重跑並覆寫自己的 JSON（它們是參考值，不是格位結果）。因此，**要從零重現矩陣，
 得先在一個說明理由的 commit 裡刪掉 `results/cells/`（消融則是 `results/phase8/ablation/cells/`）
-與 `generated/`**——fresh clone 裡這些 JSON 是版控的，不刪的話主矩陣 147 格與消融 47 格全部會被跳過。
+與 `generated/`**——fresh clone 裡這些 JSON 是版控的，不刪的話主矩陣 147 格與消融 48 格全部會被跳過。
 單次超過 2 GPU-小時的執行（整個矩陣就是）依 `plan.md` §2.4 第 2 條要先跑 `run_matrix.py --dry-run`
 再取得成本許可。
 

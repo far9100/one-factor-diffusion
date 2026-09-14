@@ -657,6 +657,27 @@ def main_table_body(cells: list[dict], w_main: float, evaluation=None) -> list[s
             + (f"，與灰階天花板差 {gap:+.2f} pp" if gap is not None else "")
         )
 
+    # judge 空間對模糊的反應（`reference.py --blur`）：VAE 的 density 要對著這一列讀（CHANGELOG 2026-09-14-27）
+    blur_path = REFERENCE_DIR / "blur_shift.json"
+    if blur_path.exists():
+        by_sigma = {row.get("sigma"): row for row in read_json(blur_path).get("rows", [])}
+        clean, blurred = by_sigma.get(0.0), by_sigma.get(0.5)
+        if clean and blurred:
+            def prdc_text(row: dict) -> str:
+                p = row.get("prdc") or {}
+                return (f"precision {num(p.get('precision'), '.3f')}、recall {num(p.get('recall'), '.3f')}、"
+                        f"density {num(p.get('density'), '.3f')}、coverage {num(p.get('coverage'), '.3f')}")
+
+            c, b = clean.get("prdc") or {}, blurred.get("prdc") or {}
+            rewards_blur = all(k in c and k in b for k in ("density", "precision", "recall")) and (
+                b["density"] > c["density"] and b["precision"] > c["precision"] and b["recall"] < c["recall"]
+            )
+            lines.append(
+                f"- 真實測試集一半對另一半（`blur_shift.json`）：原樣 {prdc_text(clean)}；高斯模糊 σ = 0.5 像素 {prdc_text(blurred)}"
+                + ("——judge 空間的 density 與 precision 隨模糊上升、recall 下降，模糊的樣本（例如 VAE）的 density 要對著這一列讀"
+                   if rewards_blur else "")
+            )
+
     return lines
 
 
@@ -1574,7 +1595,7 @@ def write_vae_likelihood_table(rows: list[dict]) -> Path:
     return path
 
 
-ABLATION_GROUP_ORDER = ["E-dz", "E-beta", "E-lik", "E-gate", "F-ema", "F-sn", "F-ndis", "F-cond", "F-orth", "F-r1"]
+ABLATION_GROUP_ORDER = ["E-dz", "E-beta", "E-lik", "E-gate", "F-ema", "F-sn", "F-ndis", "F-cond", "F-orth", "F-r1", "C-cov"]
 ABLATION_METRICS = [
     ("TSTR", "tstr.accuracy", ".4f"),
     ("TRTS", "trts.accuracy", ".4f"),
@@ -1607,6 +1628,8 @@ def ablation_group(model: str) -> str:
         return "F-orth"
     if base_model(model) == "cgan_mlp2014_pixel":
         return "F-r1"
+    if model == "ae_prior_latent_k1":
+        return "C-cov"
     raise ValueError(f"{model!r} 不屬於 §6 的任何消融群組")
 
 
@@ -1820,9 +1843,37 @@ def inverse_piecewise_linear(curve: list[tuple[float, float]], target: float) ->
 EQUIVALENT_W_FAMILIES = [("E", "cvae_bern_pixel", "prior"), ("F", "cgan_sn_pixel", "direct")]
 
 
+def baseline_tstr_points(cells: list[dict]) -> list[tuple[float, float, float | None]]:
+    """基準 DDPM（ancestral1000）沿 w_grid 的 (w, 種子平均 TSTR, 種子標準誤)，w 遞增；只有一個種子時標準誤是 None。"""
+    by_w: dict[float, list[float]] = {}
+    for c in valid_cells(cells):
+        if (c["model"], c["sampler"], c["steps"]) == ("ddpm_unet_pixel", "ancestral", 1000):
+            value = dig(c, "tstr.accuracy")
+            if value is not None:
+                by_w.setdefault(c["w"], []).append(value)
+    points = []
+    for w in sorted(by_w):
+        mean, std = mean_std(by_w[w])
+        points.append((w, mean, std / len(by_w[w]) ** 0.5 if std is not None else None))
+    return points
+
+
+def interpolate_at_w(points: list[tuple[float, float, float | None]], w: float) -> tuple[float | None, float | None]:
+    """在 (w, 值, 標準誤) 的折線上取 w 處的值（線性內插）與標準誤（線段兩端較大的那個）；範圍外回 (None, None)。"""
+    for (w0, v0, s0), (w1, v1, s1) in zip(points, points[1:]):
+        if w0 <= w <= w1:
+            fraction = 0.0 if w1 == w0 else (w - w0) / (w1 - w0)
+            return v0 + fraction * (v1 - v0), (None if s0 is None or s1 is None else max(s0, s1))
+    return None, None
+
+
 def equivalent_w_rows(cells: list[dict]) -> list[dict]:
-    """每個 τ（E 的 prior）與每個 ψ（F）：三個種子的平均 coverage，與基準曲線上取到同一個 coverage 的 w。"""
+    """每個 τ（E 的 prior）與每個 ψ（F）：三個種子的平均 coverage、基準曲線上取到同一個 coverage 的 w，
+    以及在那個 w 上內插出的基準 TSTR 與家族 TSTR 的差——同一個 coverage 下的 TSTR 差（Q2；CHANGELOG 2026-09-14-27）。
+    差的標準誤是家族的種子標準誤與基準在線段兩端較大的種子標準誤的平方和開根號。
+    """
     curve = baseline_coverage_curve(cells)
+    tstr_points = baseline_tstr_points(cells)
     good = valid_cells(cells)
     rows = []
     for family, model, sampler in EQUIVALENT_W_FAMILIES:
@@ -1831,11 +1882,23 @@ def equivalent_w_rows(cells: list[dict]) -> list[dict]:
             if c["model"] == model and c["sampler"] == sampler:
                 by_value.setdefault(cell_knob(c)[1], []).append(c)
         for value in sorted(by_value):
-            mean, std = seed_mean(by_value[value], "features.prdc.coverage")
+            group = by_value[value]
+            mean, std = seed_mean(group, "features.prdc.coverage")
+            equivalent_w = inverse_piecewise_linear(curve, mean) if (curve and mean is not None) else None
+            tstr_values = [v for v in (dig(c, "tstr.accuracy") for c in group) if v is not None]
+            tstr_mean, tstr_std = mean_std(tstr_values)
+            baseline_tstr, baseline_se = interpolate_at_w(tstr_points, equivalent_w) if equivalent_w is not None else (None, None)
+            gap = tstr_mean - baseline_tstr if (tstr_mean is not None and baseline_tstr is not None) else None
+            family_se = tstr_std / len(tstr_values) ** 0.5 if tstr_std is not None else None
+            gap_se = (
+                (family_se ** 2 + baseline_se ** 2) ** 0.5
+                if (gap is not None and family_se is not None and baseline_se is not None) else None
+            )
             rows.append({
                 "family": family, "model": model, "knob": KNOB_BY_SAMPLER[sampler], "value": value,
-                "coverage_mean": mean, "coverage_std": std, "n_seeds": len(by_value[value]),
-                "equivalent_w": inverse_piecewise_linear(curve, mean) if (curve and mean is not None) else None,
+                "coverage_mean": mean, "coverage_std": std, "n_seeds": len(group), "equivalent_w": equivalent_w,
+                "tstr_mean": tstr_mean, "tstr_std": tstr_std, "baseline_tstr": baseline_tstr,
+                "tstr_gap": gap, "tstr_gap_se": gap_se,
             })
     return rows
 
@@ -1844,11 +1907,20 @@ def write_equivalent_w_tables(cells: list[dict]) -> tuple[Path, Path]:
     TABLES_DIR.mkdir(parents=True, exist_ok=True)
     curve = baseline_coverage_curve(cells)
     rows = equivalent_w_rows(cells)
-    header = ["家族", "模型", "旋鈕", "值", "coverage（種子平均）", "n", "等效 w"]
+    header = ["家族", "模型", "旋鈕", "值", "coverage（種子平均）", "n", "等效 w", "TSTR（種子平均）", "基準在等效 w 的 TSTR", "TSTR 差（pp）"]
+
+    def gap_text(r: dict) -> str:
+        if r["tstr_gap"] is None:
+            return "—"
+        return f"{r['tstr_gap'] * 100:+.2f}" + (f" ± {r['tstr_gap_se'] * 100:.2f}" if r["tstr_gap_se"] is not None else "")
+
     body = [[
         r["family"], f"`{r['model']}`", r["knob"], format_knob_value(r["value"]),
         format_pm(r["coverage_mean"], r["coverage_std"], ".3f"), str(r["n_seeds"]),
         "—" if r["equivalent_w"] is None else f"{r['equivalent_w']:.2f}",
+        format_pm(r["tstr_mean"], r["tstr_std"], ".4f"),
+        "—" if r["baseline_tstr"] is None else f"{r['baseline_tstr']:.4f}",
+        gap_text(r),
     ] for r in rows]
     curve_text = "、".join(f"w = {w:g}: {cov:.3f}" for w, cov in curve) if curve else "（尚無基準格位）"
     lines = [
@@ -1857,6 +1929,8 @@ def write_equivalent_w_tables(cells: list[dict]) -> tuple[Path, Path]:
         "對 E 的每個 τ 與 F 的每個 ψ，找基準 DDPM（`ddpm_unet_pixel`，ancestral1000）沿 w_grid 的種子平均 coverage 曲線上",
         "取到同一個 coverage 的 w（分段線性反插，沿 w 遞增取第一個跨越的線段；超出基準範圍記 `—`）。",
         "這是三個旋鈕之間唯一有意義的換算：不比旋鈕值，只比它們造成的 coverage。",
+        "在等效 w 上用同一個線段內插基準的種子平均 TSTR，最後一欄是家族的 TSTR 減去它（同一個 coverage 下的 TSTR 差，百分點）；",
+        "± 是家族的種子標準誤與基準在線段兩端較大的種子標準誤的平方和開根號。",
         "",
         f"基準曲線：{curve_text}。",
         "",
@@ -1866,8 +1940,10 @@ def write_equivalent_w_tables(cells: list[dict]) -> tuple[Path, Path]:
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     csv_path = write_csv_table(
         TABLES_DIR / "equivalent_w.csv",
-        ["family", "model", "knob", "knob_value", "coverage_mean", "coverage_std", "n_seeds", "equivalent_w"],
-        [[r["family"], r["model"], r["knob"], r["value"], r["coverage_mean"], r["coverage_std"], r["n_seeds"], r["equivalent_w"]] for r in rows],
+        ["family", "model", "knob", "knob_value", "coverage_mean", "coverage_std", "n_seeds", "equivalent_w",
+         "tstr_mean", "tstr_std", "baseline_tstr_at_equivalent_w", "tstr_gap", "tstr_gap_se"],
+        [[r["family"], r["model"], r["knob"], r["value"], r["coverage_mean"], r["coverage_std"], r["n_seeds"], r["equivalent_w"],
+          r["tstr_mean"], r["tstr_std"], r["baseline_tstr"], r["tstr_gap"], r["tstr_gap_se"]] for r in rows],
     )
     return md_path, csv_path
 

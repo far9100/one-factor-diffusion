@@ -174,6 +174,8 @@ stage_reference() {
   run uv run python scripts/reference.py --binarise
   # Phase 8：GAN 探針的 null 分布與閘門 G-F(iii) 的門檻（CPU 幾十秒；train_gan.py 讀它）
   run uv run python scripts/reference.py --probe-null
+  # Phase 8：模糊的真實影像在 judge 空間的 PRDC（讀 VAE 的 density 用；CPU／GPU 幾秒）
+  run uv run python scripts/reference.py --blur
 }
 
 # 依模型名挑訓練腳本：VAE 走 train_vae.py，GAN 走 train_gan.py（登錄表的家族）。

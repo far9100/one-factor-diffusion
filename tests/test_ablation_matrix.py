@@ -22,11 +22,11 @@ from genlab.matrix import (
 )
 
 
-def test_ablation_matrix_has_47_cells() -> None:
+def test_ablation_matrix_has_48_cells() -> None:
     cells = build_ablation_matrix()
-    assert len(cells) == 47
+    assert len(cells) == 48
     ids = [c.cell_id for c in cells]
-    assert len(set(ids)) == 47
+    assert len(set(ids)) == 48
 
 
 def test_ablation_groups_add_up_as_in_section_6() -> None:
@@ -99,3 +99,13 @@ def test_variant_networks_count_is_24() -> None:
     runs = sum(3 if name == "cgan_sn_pixel_noema" else 1 for name in trained)
     assert runs == 24
     assert set(known_models()) == set(MODELS) | set(VARIANTS)
+
+
+def test_c_cov_control_is_an_untrained_variant_of_c_link() -> None:
+    """C-cov：`ae_prior_latent_k1` 不訓練、沿用 `ae_s0`，只把 gmm 的分量數換成 1（對角高斯），在 tau_main 一格。"""
+    from genlab.matrix import VARIANTS, build_ablation_matrix
+
+    variant = VARIANTS["ae_prior_latent_k1"]
+    assert variant.base == "ae_prior_latent" and variant.trained is False and dict(variant.overrides) == {"components": 1}
+    ids = [c.cell_id for c in build_ablation_matrix() if c.model == "ae_prior_latent_k1"]
+    assert ids == ["ae_prior_latent_k1-gmm1-tau1.0-s0"]
