@@ -112,6 +112,8 @@ uv run pytest [-m "not smoke"]
 - judge 在真實測試集上：**0.9948**
 - real-vs-real（10000 對真實測試集）：FD **2.40**、density 0.933、coverage 0.945 —— 這是與格位同規模的有限樣本地板
 - metric sanity：測試集兩半的 FD 2.70、雜訊對真實 12196.4、τ_mem 1.2848、null rate 0.0092
+- 動態二值化的真實測試集對灰階真實測試集（E 家族在 judge 空間的域偏移地板）：FD **78.44**、density 0.327、coverage 0.468、judge 讀二值化影像 0.9733
+- 二值化真實訓練影像的 TSTR 天花板（每類 1000 張，索引 0/1/2）：**0.9825 ± 0.0025**，與灰階天花板差 -0.72 pp
 <!-- /aggregate:main-table -->
 
 ## 圖
