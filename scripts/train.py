@@ -29,7 +29,7 @@ from genlab.diffusion.ddpm import ddpm_loss
 from genlab.diffusion.flow import euler_sample, flow_loss
 from genlab.diffusion.latent import latent_loss_fn
 from genlab.diffusion.schedule import NoiseSchedule
-from genlab.matrix import DIFFUSION_MODELS
+from genlab.matrix import DIFFUSION_MODELS, TRAIN_SEEDS
 from genlab.training import SAMPLES_DIR, train
 from genlab.utils import (
     TRAIN_RESULTS_DIR,
@@ -48,7 +48,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="訓練一個擴散網路")
     # 這支只訓練四個擴散網路；Phase 8 的 VAE 與 GAN 各有自己的腳本（train_vae.py、train_gan.py）。
     parser.add_argument("--model", required=True, choices=list(DIFFUSION_MODELS))
-    parser.add_argument("--train-seed", type=int, required=True, choices=[0, 1, 2])
+    parser.add_argument("--train-seed", type=int, required=True, choices=list(TRAIN_SEEDS))
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()

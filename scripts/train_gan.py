@@ -28,7 +28,7 @@ from genlab.baselines.gan import FD_STABILITY_WINDOW, fd_stability_statistics
 from genlab.config import get_profile
 from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
 from genlab.eval.classifier_metrics import load_judge
-from genlab.matrix import VARIANTS, base_model, known_models
+from genlab.matrix import TRAIN_SEEDS, VARIANTS, base_model, known_models
 from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR
 from genlab.training_gan import FDProbe, sample_z, to_pixels, train_gan
 from genlab.utils import (
@@ -50,8 +50,8 @@ GAN_MODELS = tuple(
 
 
 def gan_config(model_name: str, profile):  # noqa: ANN001
-    """F0 走 `profile.gan2014`，其餘走 `profile.gan`（與 `registry.LoadedModel.gan_config` 同一條規則）。"""
-    return profile.gan2014 if base_model(model_name) == "cgan_mlp2014_pixel" else profile.gan
+    """F0 走 `profile.gan2014`，其餘走 `profile.gan`；規則只寫在 `registry.gan_config_for`。"""
+    return registry.gan_config_for(model_name, profile)
 
 
 PROBE_FD_FLOOR_DEFINITION = (
@@ -129,7 +129,7 @@ def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="訓練設定 F 的 SN-GAN 或診斷 F0 的 2014 MLP GAN")
     parser.add_argument("--model", required=True, choices=list(GAN_MODELS))
-    parser.add_argument("--train-seed", type=int, required=True, choices=[0, 1, 2])
+    parser.add_argument("--train-seed", type=int, required=True, choices=list(TRAIN_SEEDS))
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--gate", action="store_true", help="只用既有摘要的 fd_curve 重算閘門 G-F(iii) 的統計量並寫回，不訓練")

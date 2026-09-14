@@ -180,6 +180,14 @@ def train_summary_path(name: str, train_seed: int) -> Path | None:
 # --------------------------------------------------------------------------------------
 
 
+def gan_config_for(name: str, profile: Profile):
+    """GAN 家族的設定區塊：F0（`cgan_mlp2014_pixel` 與它的變體）走 `profile.gan2014`，其餘走 `profile.gan`。
+
+    這條規則只寫在這裡；`build_network`、`LoadedModel.gan_config` 與 `scripts/train_gan.py` 都問它。
+    """
+    return profile.gan2014 if base_model(name) == "cgan_mlp2014_pixel" else profile.gan
+
+
 def build_network(name: str, profile: Profile) -> nn.Module:
     """依 profile 建網路（不載權重）。`profile` 應是 `config_for(name, ...)` 的結果。
 
@@ -201,8 +209,7 @@ def build_network(name: str, profile: Profile) -> nn.Module:
     if s.family == "gan":
         from genlab.nn import gan as gan_module  # Phase 8 任務 3
 
-        cfg = profile.gan2014 if base_model(name) == "cgan_mlp2014_pixel" else profile.gan
-        return gan_module.build_generator(cfg)
+        return gan_module.build_generator(gan_config_for(name, profile))
     raise ValueError(f"{name!r}（家族 {s.family}）沒有自己的網路；C-link 讀自編碼器")
 
 
@@ -217,7 +224,7 @@ class LoadedModel:
 
     @property
     def gan_config(self):
-        return self.profile.gan2014 if base_model(self.spec.name) == "cgan_mlp2014_pixel" else self.profile.gan
+        return gan_config_for(self.spec.name, self.profile)
 
 
 def load_trained(
@@ -334,7 +341,7 @@ def _encode_mean(
 
 
 def _decode(loaded: LoadedModel) -> Callable[[Tensor, Tensor], Tensor]:
-    """潛碼到影像：VAE 的解碼器（回傳 λ ∈ [0, 1]），C-link 的自編碼器解碼器（原始潛碼，不除 scale_factor）。"""
+    """潛碼到影像：VAE 的解碼器（回傳解碼器均值，落在 [0, 1]；見 `nn/vae.py`），C-link 的自編碼器解碼器（原始潛碼，不除 scale_factor）。"""
     if loaded.spec.family == "vae":
         return lambda z, labels: loaded.network.decode(z, labels)
     return lambda z, labels: loaded.wrapper.autoencoder.decode(z)

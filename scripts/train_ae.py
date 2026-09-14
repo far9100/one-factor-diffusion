@@ -26,7 +26,7 @@ import torch
 from genlab.config import get_profile
 from genlab.data import Split, iter_batches, load_split, per_class_subset
 from genlab.eval.classifier_metrics import load_judge, tstr
-from genlab.matrix import ae_scale_seed, real_ceiling_subset_seed, real_ceiling_tstr_seed
+from genlab.matrix import TRAIN_SEEDS, ae_scale_seed, real_ceiling_subset_seed, real_ceiling_tstr_seed
 from genlab.nn.autoencoder import Autoencoder, ae_loss
 from genlab.nn.classifier import accuracy, predict
 from genlab.training import CHECKPOINT_DIR
@@ -182,7 +182,7 @@ def run_gate(model: Autoencoder, profile, device, train_seed: int) -> int:
 def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="訓練軸向 C 的自編碼器")
-    parser.add_argument("--train-seed", type=int, default=0, choices=[0, 1, 2])
+    parser.add_argument("--train-seed", type=int, default=0, choices=list(TRAIN_SEEDS))
     parser.add_argument("--gate", action="store_true", help="只跑重建閘門，不重新訓練")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()

@@ -17,27 +17,21 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+# 主控台的 UTF-8 與 TF32 的設定只寫在 `utils`（每支腳本開頭的 `setup_runtime` 就是這兩個函式）；
+# 這裡分開呼叫，是為了先印版本，再印數值設定走的是哪一組 API。
+from genlab.utils import force_utf8_console, setup_numerics
 
 
 def _fmt_gib(n_bytes: int) -> str:
     return f"{n_bytes / 1024 ** 3:.2f} GiB"
 
 
-def _force_utf8_console() -> None:
-    """讓標準輸出用 UTF-8。
-
-    Windows 上 Python 3.12 的 stdout 預設跟隨系統 locale（本機是 cp950），
-    而 plan.md §2.2 規定所有散文用繁體中文，於是每支腳本印出的設定與結論都會變亂碼，
-    重導到檔案時甚至可能丟出 UnicodeEncodeError。這裡在任何輸出之前先固定編碼。
-    """
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
-            reconfigure(encoding="utf-8")
-
-
 def main() -> int:
-    _force_utf8_console()
+    force_utf8_console()
     parser = argparse.ArgumentParser(description="檢查 CUDA 環境（plan.md §3.1）")
     # --smoke 是 §3.4 要求每支腳本都要接受的旗標。本腳本沒有小型化的餘地，
     # 檢查本身就已經很便宜，所以這裡接受但不改變行為。
@@ -97,14 +91,8 @@ def main() -> int:
     # 官方也明說不支援新舊混用，所以優先用新 API，只有在新屬性不存在時才回退。
     print()
     print("=== 數值設定 ===")
-    if hasattr(torch.backends.cuda.matmul, "fp32_precision"):
-        torch.backends.cuda.matmul.fp32_precision = "tf32"
-        torch.backends.cudnn.conv.fp32_precision = "tf32"
-        print("tf32 api    : fp32_precision（新 API）")
-    else:
-        torch.backends.cuda.matmul.allow_tf32 = True
-        torch.backends.cudnn.allow_tf32 = True
-        print("tf32 api    : allow_tf32（舊 API 回退）")
+    api = setup_numerics()
+    print(f"tf32 api    : {api}" + ("（新 API）" if api == "fp32_precision" else "（舊 API 回退）"))
 
     # 實際啟動核心。前面所有檢查都只是讀屬性，只有這裡會真的編譯／載入 GPU 程式碼。
     print()

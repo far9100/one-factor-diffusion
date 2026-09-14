@@ -49,7 +49,7 @@ from genlab.config import get_profile
 from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
 from genlab.eval.classifier_metrics import load_judge
 from genlab.eval.efficiency import parameter_count
-from genlab.matrix import VARIANTS, base_model, main_knob_value
+from genlab.matrix import TRAIN_SEEDS, VARIANTS, base_model, main_knob_value
 from genlab.nn.classifier import accuracy, predict
 from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR, train
 from genlab.utils import (
@@ -227,7 +227,7 @@ def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="訓練設定 E 的類別條件 VAE（或算它的似然／閘門）")
     parser.add_argument("--model", default="cvae_bern_pixel", choices=list(VAE_MODELS))
-    parser.add_argument("--train-seed", type=int, required=True, choices=[0, 1, 2])
+    parser.add_argument("--train-seed", type=int, required=True, choices=list(TRAIN_SEEDS))
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--likelihood", action="store_true", help="對已訓練的 checkpoint 算測試集 ELBO 與 IWAE，不訓練")
     parser.add_argument("--iwae-k", type=int, default=None, help="IWAE 的樣本數；預設取 profile（正式 1000，開發用 100）")

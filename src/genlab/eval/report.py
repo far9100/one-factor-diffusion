@@ -82,7 +82,7 @@ def memorization_metrics(
     """記憶化區塊（§4.7 第 4 項）。
 
     τ_mem 在這裡就地校準，而不是從 `metric_sanity.json` 讀。兩個理由：
-    校準只花 0.2 秒，重算 108 次也只有 22 秒；而且這樣 `evaluate.py` 不依賴
+    校準只花 0.2 秒，每一格重算一次也不貴；而且這樣 `evaluate.py` 不依賴
     `reference.py --sanity` 先跑過，格位可以獨立重算。兩邊用的是同一個函式與
     同一個種子（`memorization_split_seed()`），所以數值必然一致。
 

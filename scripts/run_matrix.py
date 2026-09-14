@@ -153,7 +153,7 @@ def time_one_batch(cell: Cell, profile, device: torch.device) -> float | None:
 
     回傳秒／影像／NFE。同一個家族的其他格位用這個速率乘上自己的 NFE 換算。
     `gauss`／`gmm` 要先在訓練集上擬合密度才能取樣，估時不做這件事：回 None，
-    這兩個家族的生成時間本來就以毫秒計，每格的成本全在評估那 40 秒。
+    這兩個家族的生成時間本來就以毫秒計，每格的成本全在評估（`measured_evaluation_seconds`）。
     """
     if cell.sampler in ("gauss", "gmm"):
         return None
@@ -172,6 +172,38 @@ def time_one_batch(cell: Cell, profile, device: torch.device) -> float | None:
         torch.cuda.synchronize()
     seconds = time.perf_counter() - start
     return seconds / (shape[0] * cell.nfe)
+
+
+EVALUATION_SECONDS_FALLBACK = 40.0
+
+
+def measured_evaluation_seconds(directory, minimum: int = 5) -> float | None:
+    """已完成格位的評估秒數中位數：`end_timestamp − start_timestamp − generation_seconds`。
+
+    Phase 6 的 108 份 JSON 把結束時間蓋在評估之前（`-72`），算出來是 0 或負的，一律略過；
+    正值的紀錄少於 `minimum` 份就回 None，由呼叫端用 `EVALUATION_SECONDS_FALLBACK`。
+    """
+    import json
+    from datetime import datetime
+    from pathlib import Path
+
+    directory = Path(directory)
+    durations: list[float] = []
+    for path in sorted(directory.glob("*.json")) if directory.exists() else []:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        meta = data.get("metadata") or {}
+        try:
+            elapsed = (datetime.fromisoformat(meta["end_timestamp"]) - datetime.fromisoformat(meta["start_timestamp"])).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            continue
+        seconds = elapsed - float((data.get("generation") or {}).get("generation_seconds") or 0.0)
+        if seconds > 1.0:
+            durations.append(seconds)
+    if len(durations) < minimum:
+        return None
+    durations.sort()
+    middle = len(durations) // 2
+    return durations[middle] if len(durations) % 2 else (durations[middle - 1] + durations[middle]) / 2
 
 
 def do_dry_run(cells: list[Cell], profile, device: torch.device, *, ablation: bool = False) -> int:
@@ -214,10 +246,12 @@ def do_dry_run(cells: list[Cell], profile, device: torch.device, *, ablation: bo
             f"　待處理 {len(outstanding):3d} 格　{seconds / 3600:6.2f} GPU-小時"
         )
 
+    measured = measured_evaluation_seconds(ABLATION_CELLS_DIR if ablation else CELLS_DIR)
+    per_cell = measured if measured is not None else EVALUATION_SECONDS_FALLBACK
+    source = f"已完成格位的中位數 {per_cell:.0f} 秒" if measured is not None else f"紀錄不足，暫以 {per_cell:.0f} 秒估"
     print(f"\n生成合計 **{total / 3600:.1f} GPU-小時**")
-    print(f"每格的評估（TSTR、FD、PRDC、記憶化）另計，實測約 40 秒："
-          f"{len(pending) * 40 / 3600:.1f} GPU-小時")
-    print(f"總計約 **{(total + len(pending) * 40) / 3600:.1f} GPU-小時**")
+    print(f"每格的評估（TSTR、FD、PRDC、記憶化）另計，{source}：{len(pending) * per_cell / 3600:.1f} GPU-小時")
+    print(f"總計約 **{(total + len(pending) * per_cell) / 3600:.1f} GPU-小時**")
     print("\n依 §2.4 第 2 條，把這個數字寫進 CHANGELOG 之後要另外取得成本許可才能 --run。")
     return 0
 

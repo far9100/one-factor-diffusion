@@ -62,7 +62,6 @@ class NoiseSchedule:
         self.sqrt_alphas_cumprod = to32(torch.sqrt(alphas_cumprod))
         self.sqrt_one_minus_alphas_cumprod = to32(torch.sqrt(1.0 - alphas_cumprod))
         self.posterior_variance = to32(posterior_variance)
-        self.posterior_log_variance = to32(torch.log(posterior_variance.clamp_min(1e-20)))
         self.posterior_coef_x0 = to32(posterior_coef_x0)
         self.posterior_coef_xt = to32(posterior_coef_xt)
         self.device = torch.device(device)

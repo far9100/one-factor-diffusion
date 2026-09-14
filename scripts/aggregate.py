@@ -114,6 +114,8 @@ F_SERIES_IDS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"]
 # 擴散設定的主 guidance 權重（§4.9 的 protocol constant）。F1–F8 只畫五個擴散設定，
 # 都在這個值上；Phase 8 的 E／F 各有自己的旋鈕主值，由 `main_knob_value` 給。
 W_MAIN = main_knob_value("w")
+# F7 直方圖的右緣（§4.8 的 `mem_hist_max`，protocol constant）：由設定決定，不在圖裡寫死。
+MEM_HIST_MAX = get_profile(False).evaluation.mem_hist_max
 
 STYLE = """
 body { font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
@@ -1033,7 +1035,7 @@ def make_f2(cells: list[dict]) -> dict | None:
         "figure_id": "F2",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "caption": (
-            "F2 步數掃描（w = 2）。橫軸是取樣步數（對數）；點是三個訓練種子的平均、誤差棒是標準差，"
+            f"F2 步數掃描（{knob_text('w', W_MAIN)}）。橫軸是取樣步數（對數）；點是三個訓練種子的平均、誤差棒是標準差，"
             "祖先取樣的參考線也是三個種子的平均。第三個面板是每張影像的生成秒數——"
             "沒有它，「DDIM 掉了多少品質」就沒有對照的「換到了多少速度」。"
             "Euler 與 DDIM 在相同步數下的差距**不能**歸因於目標函數本身："
@@ -1081,7 +1083,7 @@ def make_f3(cells: list[dict]) -> dict | None:
         "figure_id": "F3",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "caption": (
-            "F3 品質對計算（w = 2）。每個設定一點：縱軸是三個訓練種子的平均、誤差棒是標準差，"
+            f"F3 品質對計算（{knob_text('w', W_MAIN)}）。每個設定一點：縱軸是三個訓練種子的平均、誤差棒是標準差，"
             "標記形狀代表模型，標籤是取樣器與步數。橫軸是每張影像的 GFLOPs，與主表同一個定義："
             "單次前向的 GFLOPs 乘以 NFE，軸向 C 再加一次解碼器。"
             "四個軸向的成本結構不同——潛空間讓單次前向便宜、DDIM 讓步數變少——"
@@ -1131,7 +1133,7 @@ def make_f4(cells: list[dict]) -> dict | None:
         "figure_id": "F4",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "caption": (
-            "F4 混淆矩陣（w = 2，種子 0），列已正規化，格內是百分比（≥ 1% 才標）。"
+            f"F4 混淆矩陣（{knob_text('w', W_MAIN)}，種子 0），列已正規化，格內是百分比（≥ 1% 才標）。"
             "上排 TSTR：用生成資料訓練的分類器在真實測試集上把什麼弄混。"
             "下排 TRTS：模型被要求畫某個類別時，judge 實際讀成了什麼——"
             "**列是要求的類別、行是 judge 的判斷**，所以「叫它畫 4 卻畫成 9」有固定的位置。"
@@ -1179,7 +1181,7 @@ def make_f5(cells: list[dict]) -> dict | None:
         if markers is not None:
             axis.scatter(range(10), markers, marker="_", s=140, color="#333",
                          label=marker_label, zorder=5)
-        axis.set_title(f"{title} per class (w = 2)", fontsize=10)
+        axis.set_title(f"{title} per class (w = {W_MAIN:g})", fontsize=10)
         axis.set_xticks(range(10))
         axis.set_xlabel("class", fontsize=8)
         axis.set_ylim(0, 1.02)
@@ -1193,7 +1195,7 @@ def make_f5(cells: list[dict]) -> dict | None:
         "figure_id": "F5",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "caption": (
-            "F5 逐類準確率（w = 2），長條是各設定三個種子的平均；橫槓在 TSTR 面板是真實天花板的"
+            f"F5 逐類準確率（{knob_text('w', W_MAIN)}），長條是各設定三個種子的平均；橫槓在 TSTR 面板是真實天花板的"
             "逐類值（三次抽樣的平均），在 TRTS 面板是 judge 在真實測試集上的逐類值。"
             "整體準確率會把「某一類特別差」平均掉；MNIST 的 4／9 與 3／5／8 本來就容易混，"
             "逐類看才知道生成器是全面均勻地差一點，還是壞在特定幾類。"
@@ -1314,12 +1316,12 @@ def make_f7(cells: list[dict]) -> dict | None:
                                 squeeze=False)
     for axis, (label, cell) in zip(axes[0], present):
         hist = cell["memorization"]["hist"]
-        edges = [i * 8.0 / len(hist) for i in range(len(hist))]
+        edges = [i * MEM_HIST_MAX / len(hist) for i in range(len(hist))]
         if null_hist:
             scale = sum(hist) / max(sum(null_hist), 1)
-            axis.bar(edges, [v * scale for v in null_hist], width=8.0 / len(hist),
+            axis.bar(edges, [v * scale for v in null_hist], width=MEM_HIST_MAX / len(hist),
                      color="#bbb", label="real test (null)", align="edge")
-        axis.bar(edges, hist, width=8.0 / len(hist), color="#1f77b4", alpha=0.7,
+        axis.bar(edges, hist, width=MEM_HIST_MAX / len(hist), color="#1f77b4", alpha=0.7,
                  label="generated", align="edge")
         axis.axvline(cell["memorization"]["tau"], color="#d62728", linestyle="--", linewidth=1.2)
         axis.set_title(f"{label}\nmem_rate {cell['memorization']['mem_rate']:.4f}", fontsize=8)
@@ -1333,7 +1335,7 @@ def make_f7(cells: list[dict]) -> dict | None:
         "figure_id": "F7",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "caption": (
-            "F7 最近鄰距離分布（五個主設定，w = 2，種子 0）。灰色是真實測試影像的 null 分布（已依張數縮放），"
+            f"F7 最近鄰距離分布（五個主設定，{knob_text('w', W_MAIN)}，種子 0）。灰色是真實測試影像的 null 分布（已依張數縮放），"
             "藍色是生成影像，紅色虛線是 τ_mem。`mem_rate` 只是紅線左邊的比例，"
             "它分不出「少數幾張近似複製」（左尾多一小撮）與「整個分布往訓練集偏移」（整條左移）——"
             "直方圖分得出。CFG 的 w 越大分布越往左，原因是樣本趨於典型樣貌而不是抄襲（§4.7 第 4 項）。"
@@ -1390,7 +1392,7 @@ def make_f8(cells: list[dict]) -> dict | None:
             "它不是 0，而且 n 越小越高，這是 FD 的系統性正偏差。"
             "紅星是實際的操作點（n = 10,000，訓練子集對測試集），格位的 FD 就在那個規模上量的；"
             "§4.7 第 3 項指定的地板是這一點，不是 5,000 那一列（後者的偏差約為兩倍）。"
-            "虛線是五個主設定的 FD（w = 2，三個種子的平均）：只有明顯高出地板的差距才代表分布真的不同。" + CAPTION_CAVEAT
+            f"虛線是五個主設定的 FD（{knob_text('w', W_MAIN)}，三個種子的平均）：只有明顯高出地板的差距才代表分布真的不同。" + CAPTION_CAVEAT
         ),
     }
 

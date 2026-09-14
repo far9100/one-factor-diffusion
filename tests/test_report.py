@@ -1,5 +1,5 @@
 # cell JSON 的組裝與 valid 旗標（plan.md §4.8、§5 Phase 2 任務 1）。
-"""§4.8 的 schema 是一份契約：五個軸向、108 個格位都必須產出同樣的鍵。
+"""§4.8 的 schema 是一份契約：每個家族、兩個矩陣的每一格都必須產出同樣的鍵。
 
 契約若在某個軸向漏了一欄，`aggregate.py` 那一欄就會變成空白，而表格看起來仍然完整。
 所以這裡直接比對 `CELL_KEYS`——與 `test_utils.py` 對 `METADATA_KEYS` 的做法一致。
