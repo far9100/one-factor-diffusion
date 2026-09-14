@@ -1,0 +1,55 @@
+group,model,base,overrides,sampler,knob,knob_value,train_seed,is_reference,cell_id,valid,tstr,trts,fd,density,coverage,mem_rate
+E-dz,cvae_bern_pixel_dz2,cvae_bern_pixel,d_z=2,prior,tau,1.0,0,0,cvae_bern_pixel_dz2-prior1-tau1.0-s0,,,,,,,
+E-dz,cvae_bern_pixel_dz2,cvae_bern_pixel,d_z=2,prior,tau,0.7,0,0,cvae_bern_pixel_dz2-prior1-tau0.7-s0,,,,,,,
+E-dz,cvae_bern_pixel_dz10,cvae_bern_pixel,d_z=10,prior,tau,1.0,0,0,cvae_bern_pixel_dz10-prior1-tau1.0-s0,,,,,,,
+E-dz,cvae_bern_pixel_dz10,cvae_bern_pixel,d_z=10,prior,tau,0.7,0,0,cvae_bern_pixel_dz10-prior1-tau0.7-s0,,,,,,,
+E-dz,cvae_bern_pixel_dz50,cvae_bern_pixel,d_z=50,prior,tau,1.0,0,0,cvae_bern_pixel_dz50-prior1-tau1.0-s0,,,,,,,
+E-dz,cvae_bern_pixel_dz50,cvae_bern_pixel,d_z=50,prior,tau,0.7,0,0,cvae_bern_pixel_dz50-prior1-tau0.7-s0,,,,,,,
+E-dz,cvae_bern_pixel_dz200,cvae_bern_pixel,d_z=200,prior,tau,1.0,0,0,cvae_bern_pixel_dz200-prior1-tau1.0-s0,,,,,,,
+E-dz,cvae_bern_pixel_dz200,cvae_bern_pixel,d_z=200,prior,tau,0.7,0,0,cvae_bern_pixel_dz200-prior1-tau0.7-s0,,,,,,,
+E-dz,cvae_bern_pixel,cvae_bern_pixel,,prior,tau,1.0,0,1,cvae_bern_pixel-prior1-tau1.0-s0,True,0.9303999543190002,0.9887999892234802,26.00256567264705,1.14042,0.8902617742445619,0.0165
+E-dz,cvae_bern_pixel,cvae_bern_pixel,,prior,tau,0.7,0,1,cvae_bern_pixel-prior1-tau0.7-s0,True,0.9405999779701233,0.9993999600410461,30.024688119257007,1.55102,0.8224627678200009,0.032
+E-beta,cvae_bern_pixel_beta025,cvae_bern_pixel,beta=0.25,prior,tau,1.0,0,0,cvae_bern_pixel_beta025-prior1-tau1.0-s0,,,,,,,
+E-beta,cvae_bern_pixel_beta025,cvae_bern_pixel,beta=0.25,prior,tau,0.7,0,0,cvae_bern_pixel_beta025-prior1-tau0.7-s0,,,,,,,
+E-beta,cvae_bern_pixel_beta05,cvae_bern_pixel,beta=0.5,prior,tau,1.0,0,0,cvae_bern_pixel_beta05-prior1-tau1.0-s0,,,,,,,
+E-beta,cvae_bern_pixel_beta05,cvae_bern_pixel,beta=0.5,prior,tau,0.7,0,0,cvae_bern_pixel_beta05-prior1-tau0.7-s0,,,,,,,
+E-beta,cvae_bern_pixel_beta2,cvae_bern_pixel,beta=2.0,prior,tau,1.0,0,0,cvae_bern_pixel_beta2-prior1-tau1.0-s0,,,,,,,
+E-beta,cvae_bern_pixel_beta2,cvae_bern_pixel,beta=2.0,prior,tau,0.7,0,0,cvae_bern_pixel_beta2-prior1-tau0.7-s0,,,,,,,
+E-beta,cvae_bern_pixel_beta4,cvae_bern_pixel,beta=4.0,prior,tau,1.0,0,0,cvae_bern_pixel_beta4-prior1-tau1.0-s0,,,,,,,
+E-beta,cvae_bern_pixel_beta4,cvae_bern_pixel,beta=4.0,prior,tau,0.7,0,0,cvae_bern_pixel_beta4-prior1-tau0.7-s0,,,,,,,
+E-beta,cvae_bern_pixel,cvae_bern_pixel,,prior,tau,1.0,0,1,cvae_bern_pixel-prior1-tau1.0-s0,True,0.9303999543190002,0.9887999892234802,26.00256567264705,1.14042,0.8902617742445619,0.0165
+E-beta,cvae_bern_pixel,cvae_bern_pixel,,prior,tau,0.7,0,1,cvae_bern_pixel-prior1-tau0.7-s0,True,0.9405999779701233,0.9993999600410461,30.024688119257007,1.55102,0.8224627678200009,0.032
+E-lik,cvae_cb_pixel,cvae_bern_pixel,"likelihood=cb, data=grey",prior,tau,1.0,0,0,cvae_cb_pixel-prior1-tau1.0-s0,True,0.8939999938011169,0.4756999909877777,352.8607981445009,0.18112,0.24238171207366013,0.0
+E-lik,cvae_cb_pixel,cvae_bern_pixel,"likelihood=cb, data=grey",gmm,tau,1.0,0,0,cvae_cb_pixel-gmm1-tau1.0-s0,True,0.9710999727249146,0.9273999929428101,28.385071867004626,0.3823,0.6681711698712738,0.0005
+E-lik,cvae_bern_pixel_cbdeq,cvae_bern_pixel,"likelihood=cb, data=dequantise",prior,tau,1.0,0,0,cvae_bern_pixel_cbdeq-prior1-tau1.0-s0,True,0.8352999687194824,0.7550999522209167,114.6793430174389,0.31322,0.47623289261391194,0.0
+E-lik,cvae_bern_pixel_cbdeq,cvae_bern_pixel,"likelihood=cb, data=dequantise",gmm,tau,1.0,0,0,cvae_bern_pixel_cbdeq-gmm1-tau1.0-s0,True,0.9728999733924866,0.9580000042915344,18.451795317686447,0.41559999999999997,0.7061168427362332,0.0015
+E-lik,cvae_bern_pixel_cbwarp,cvae_bern_pixel,"likelihood=cb, data=warp",prior,tau,1.0,0,0,cvae_bern_pixel_cbwarp-prior1-tau1.0-s0,True,0.972599983215332,0.9733999967575073,27.37839971797348,0.40678000000000003,0.6688968059105268,0.00030000000000000003
+E-lik,cvae_bern_pixel_cbwarp,cvae_bern_pixel,"likelihood=cb, data=warp",gmm,tau,1.0,0,0,cvae_bern_pixel_cbwarp-gmm1-tau1.0-s0,True,0.9800999760627747,0.9861999750137329,45.3785821610395,0.42596,0.681977303549256,0.0017000000000000001
+E-lik,cvae_bern_pixel_sigma,cvae_bern_pixel,"likelihood=gaussian, data=grey",prior,tau,1.0,0,0,cvae_bern_pixel_sigma-prior1-tau1.0-s0,True,0.9702999591827393,0.9490999579429626,71.75909304214065,0.9348599999999999,0.7442226946264654,0.00030000000000000003
+E-lik,cvae_bern_pixel_sigma,cvae_bern_pixel,"likelihood=gaussian, data=grey",gmm,tau,1.0,0,0,cvae_bern_pixel_sigma-gmm1-tau1.0-s0,True,0.9794999957084656,0.9866999983787537,10.61349060945031,1.07404,0.9352676474879642,0.0117
+E-lik,cvae_bern_pixel,cvae_bern_pixel,,prior,tau,1.0,0,1,cvae_bern_pixel-prior1-tau1.0-s0,True,0.9303999543190002,0.9887999892234802,26.00256567264705,1.14042,0.8902617742445619,0.0165
+E-lik,cvae_bern_pixel,cvae_bern_pixel,,gmm,tau,1.0,0,1,cvae_bern_pixel-gmm1-tau1.0-s0,True,0.9585999846458435,0.9928999543190002,13.655922056391319,1.252,0.921389326886135,0.029
+E-gate,cvae_bern_pixel,cvae_bern_pixel,—,gauss,tau,1.0,0,0,cvae_bern_pixel-gauss1-tau1.0-s0,True,0.9655999541282654,0.9947999715805054,14.254124280705582,1.2330999999999999,0.9060086250565049,0.0221
+E-gate,cvae_bern_pixel_gmm30,cvae_bern_pixel,components=30,gmm,tau,1.0,0,0,cvae_bern_pixel_gmm30-gmm1-tau1.0-s0,True,0.9692999720573425,0.9942999482154846,11.852153098114286,1.2715,0.9298076373275406,0.0346
+E-gate,cvae_bern_pixel,cvae_bern_pixel,,gmm,tau,1.0,0,1,cvae_bern_pixel-gmm1-tau1.0-s0,True,0.9585999846458435,0.9928999543190002,13.655922056391319,1.252,0.921389326886135,0.029
+F-ema,cgan_sn_pixel_noema,cgan_sn_pixel,"ema_decay=0.0, standing_stats_batches=0",direct,psi,inf,0,0,cgan_sn_pixel_noema-direct1-psiinf-s0,,,,,,,
+F-ema,cgan_sn_pixel_noema,cgan_sn_pixel,"ema_decay=0.0, standing_stats_batches=0",direct,psi,1.0,0,0,cgan_sn_pixel_noema-direct1-psi1.0-s0,,,,,,,
+F-ema,cgan_sn_pixel_noema,cgan_sn_pixel,"ema_decay=0.0, standing_stats_batches=0",direct,psi,inf,1,0,cgan_sn_pixel_noema-direct1-psiinf-s1,,,,,,,
+F-ema,cgan_sn_pixel_noema,cgan_sn_pixel,"ema_decay=0.0, standing_stats_batches=0",direct,psi,1.0,1,0,cgan_sn_pixel_noema-direct1-psi1.0-s1,,,,,,,
+F-ema,cgan_sn_pixel_noema,cgan_sn_pixel,"ema_decay=0.0, standing_stats_batches=0",direct,psi,inf,2,0,cgan_sn_pixel_noema-direct1-psiinf-s2,,,,,,,
+F-ema,cgan_sn_pixel_noema,cgan_sn_pixel,"ema_decay=0.0, standing_stats_batches=0",direct,psi,1.0,2,0,cgan_sn_pixel_noema-direct1-psi1.0-s2,,,,,,,
+F-sn,cgan_sn_pixel_nosn,cgan_sn_pixel,spectral_norm=False,direct,psi,inf,0,0,cgan_sn_pixel_nosn-direct1-psiinf-s0,,,,,,,
+F-sn,cgan_sn_pixel_nosn,cgan_sn_pixel,spectral_norm=False,direct,psi,1.0,0,0,cgan_sn_pixel_nosn-direct1-psi1.0-s0,,,,,,,
+F-sn,cgan_sn_pixel_nosnns,cgan_sn_pixel,"spectral_norm=False, loss=ns",direct,psi,inf,0,0,cgan_sn_pixel_nosnns-direct1-psiinf-s0,,,,,,,
+F-sn,cgan_sn_pixel_nosnns,cgan_sn_pixel,"spectral_norm=False, loss=ns",direct,psi,1.0,0,0,cgan_sn_pixel_nosnns-direct1-psi1.0-s0,,,,,,,
+F-ndis,cgan_sn_pixel_ndis1,cgan_sn_pixel,n_dis=1,direct,psi,inf,0,0,cgan_sn_pixel_ndis1-direct1-psiinf-s0,,,,,,,
+F-ndis,cgan_sn_pixel_ndis1,cgan_sn_pixel,n_dis=1,direct,psi,1.0,0,0,cgan_sn_pixel_ndis1-direct1-psi1.0-s0,,,,,,,
+F-ndis,cgan_sn_pixel_ndis5,cgan_sn_pixel,n_dis=5,direct,psi,inf,0,0,cgan_sn_pixel_ndis5-direct1-psiinf-s0,,,,,,,
+F-ndis,cgan_sn_pixel_ndis5,cgan_sn_pixel,n_dis=5,direct,psi,1.0,0,0,cgan_sn_pixel_ndis5-direct1-psi1.0-s0,,,,,,,
+F-cond,cgan_sn_pixel_concat,cgan_sn_pixel,conditioning=concat,direct,psi,inf,0,0,cgan_sn_pixel_concat-direct1-psiinf-s0,,,,,,,
+F-cond,cgan_sn_pixel_concat,cgan_sn_pixel,conditioning=concat,direct,psi,1.0,0,0,cgan_sn_pixel_concat-direct1-psi1.0-s0,,,,,,,
+F-orth,cgan_sn_pixel_orth,cgan_sn_pixel,orthogonal_beta=0.0001,direct,psi,inf,0,0,cgan_sn_pixel_orth-direct1-psiinf-s0,,,,,,,
+F-orth,cgan_sn_pixel_orth,cgan_sn_pixel,orthogonal_beta=0.0001,direct,psi,1.0,0,0,cgan_sn_pixel_orth-direct1-psi1.0-s0,,,,,,,
+F-r1,cgan_mlp2014_pixel_r1,cgan_mlp2014_pixel,r1_gamma=10.0,direct,psi,inf,0,0,cgan_mlp2014_pixel_r1-direct1-psiinf-s0,,,,,,,
+F-r1,cgan_mlp2014_pixel_adam,cgan_mlp2014_pixel,"optimizer=adam, lr=0.0002, betas=(0.5, 0.999), lr_decay=1.0, lr_min=0.0",direct,psi,inf,0,0,cgan_mlp2014_pixel_adam-direct1-psiinf-s0,,,,,,,
+F-r1,cgan_mlp2014_pixel_minimax,cgan_mlp2014_pixel,loss=minimax,direct,psi,inf,0,0,cgan_mlp2014_pixel_minimax-direct1-psiinf-s0,,,,,,,

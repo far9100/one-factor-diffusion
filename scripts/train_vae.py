@@ -56,6 +56,7 @@ from genlab.utils import (
     VAE_LIKELIHOOD_DIR,
     derive_seed,
     metadata_block,
+    read_json,
     save_image_grid,
     setup_runtime,
     utc_timestamp,
@@ -230,7 +231,7 @@ def main() -> int:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--likelihood", action="store_true", help="對已訓練的 checkpoint 算測試集 ELBO 與 IWAE，不訓練")
     parser.add_argument("--iwae-k", type=int, default=None, help="IWAE 的樣本數；預設取 profile（正式 1000，開發用 100）")
-    parser.add_argument("--gate", action="store_true", help="只算閘門 G-E(ii) 的統計量，不訓練")
+    parser.add_argument("--gate", action="store_true", help="只算閘門 G-E(ii) 的統計量與保險絲並寫回既有的摘要，不訓練")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
 
@@ -258,6 +259,20 @@ def main() -> int:
             print("\n=== 閘門 G-E(ii) ===")
             stats = gate_statistics(loaded.network, profile, device, model_name=args.model)
             print_gate(stats)
+            # 同一個 checkpoint 的重新量測寫回既有的摘要（摘要本來就是可覆寫的紀錄）：
+            # 保險絲欄位是 2026-09-14 才加的，先前訓練的網路（例如降為消融的 `cvae_cb_pixel`）靠這裡補上。
+            summary_path = registry.train_summary_path(args.model, args.train_seed)
+            if not args.smoke and summary_path is not None and summary_path.exists():
+                summary = read_json(summary_path)
+                summary.update({
+                    "gate": stats,
+                    "data": cfg.data,
+                    "logits_p99": stats["logits_p99"],
+                    "reconstruction_log_prob_per_pixel": stats["reconstruction_log_prob_per_pixel"],
+                    "degenerate_likelihood": stats["degenerate_likelihood"],
+                })
+                write_json(summary_path, summary, overwrite=True)
+                print(f"已把閘門統計量寫回 {summary_path}")
             return 0 if stats["passed"] or not stats["enforced"] else 1
         return run_likelihood(loaded.network, args, profile, device, start)
 

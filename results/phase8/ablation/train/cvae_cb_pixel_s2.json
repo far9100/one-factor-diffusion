@@ -289,8 +289,17 @@
       "active_units": 8
     },
     "passed": true,
-    "enforced": true,
-    "n_images": 10000
+    "enforced": false,
+    "n_images": 10000,
+    "likelihood": "cb",
+    "data": "grey",
+    "logits_p99": 44960.6953125,
+    "reconstruction_log_prob_per_pixel": 7.947126116071429,
+    "degenerate_likelihood": true,
+    "fuse_thresholds": {
+      "per_pixel_nats": 5.0,
+      "logits_p99": 200.0
+    }
   },
   "metadata": {
     "start_timestamp": "2026-09-13T16:51:49+00:00",
@@ -626,5 +635,9 @@
     },
     "checkpoint": "checkpoints\\cvae_cb_pixel_s2.pt",
     "generated_file": null
-  }
+  },
+  "data": "grey",
+  "logits_p99": 44960.6953125,
+  "reconstruction_log_prob_per_pixel": 7.947126116071429,
+  "degenerate_likelihood": true
 }
