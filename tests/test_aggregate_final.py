@@ -438,3 +438,47 @@ def test_measured_time_counts_only_cells_whose_evaluation_time_was_recorded(tmp_
     assert "其餘 1 格的 JSON 在 CHANGELOG `-74` 修正前寫出" in lines
     only_stale = "\n".join(aggregate.measured_time_lines([stale]))
     assert "不在此計算" in only_stale
+
+
+def test_unsharpened_table_puts_every_family_at_the_identity_value_of_its_knob(tmp_path, monkeypatch) -> None:
+    """未銳利化操作點表（§4.10）：擴散取 w = 1 而不是 w_main，E 取 τ = 1，F／F0 取 ψ = ∞，C-link 三個取樣器都有列；
+    讀法那一行的方向詞由數字算出，「更忠實、更不多樣」只在 TRTS 全升且 coverage 全降時才是肯定句。"""
+    cells = []
+    for seed in range(3):
+        low = _cell("ddpm_unet_pixel", "ancestral", 1000, 1.0, seed, 0.90, 5.0)
+        low["trts"], low["features"]["prdc"] = {"accuracy": 0.95}, {"coverage": 0.95, "density": 0.9}
+        high = _cell("ddpm_unet_pixel", "ancestral", 1000, 2.0, seed, 0.97, 3.0)
+        high["trts"], high["features"]["prdc"] = {"accuracy": 0.99}, {"coverage": 0.90, "density": 1.0}
+        cells += [low, high]
+    cells += [_phase8_cell("cvae_bern_pixel", "prior", 1.0, 0, 0.93), _phase8_cell("cvae_bern_pixel", "prior", 0.7, 0, 0.5)]
+    cells += [_phase8_cell("cgan_sn_pixel", "direct", math.inf, 0, 0.98), _phase8_cell("cgan_sn_pixel", "direct", 1.0, 0, 0.96)]
+    cells += [_phase8_cell("cgan_mlp2014_pixel", "direct", math.inf, 0, 0.66)]
+    cells += [_phase8_cell("ae_prior_latent", "gauss", 1.0, 0, 0.95)]
+
+    rows = {row["label"]: row for row in aggregate.unsharpened_rows(cells)}
+    assert list(rows) == [label for label, *_ in aggregate.UNSHARPENED_ROWS]
+    assert rows["baseline"]["n"] == 3 and rows["baseline"]["knob_value"] == 1.0
+    assert rows["baseline"]["metrics"]["TSTR"][0] == pytest.approx(0.90), "要 w = 1 的格位，不是 w_main 的 0.97"
+    assert rows["E: VAE"]["metrics"]["TSTR"] == (0.93, None)
+    assert rows["F: GAN"]["knob_value"] == math.inf and rows["F: GAN"]["metrics"]["TSTR"] == (0.98, None)
+    assert rows["F0: GAN 2014"]["n"] == 1 and rows["C-link: gauss"]["n"] == 1 and rows["C-link: prior"]["n"] == 0
+
+    body = "\n".join(aggregate.main_table_body(cells, 2.0))
+    assert "## 未銳利化操作點" in body and body.index("## 未銳利化操作點") < body.index("## 參考列")
+    assert "| F0: GAN 2014 (n=1) | ψ = ∞ |" in body and "| C-link: prior | τ = 1 |" in body
+    assert "TRTS 由 0.9500 升到 0.9900" in body and "coverage 由 0.950 降到 0.900" in body
+    assert "——銳利化讓類別更忠實、但更不多樣（Dhariwal" in body
+
+    # coverage 反而上升時，讀法不能硬寫成肯定句。
+    for c in cells:
+        if c.get("w") == 2.0:
+            c["features"]["prdc"]["coverage"] = 0.97
+    body2 = "\n".join(aggregate.main_table_body(cells, 2.0))
+    assert "coverage 由 0.950 升到 0.970" in body2 and "不完全一致" in body2
+
+    monkeypatch.setattr(aggregate, "TABLES_DIR", tmp_path)
+    csv_path = aggregate.write_unsharpened_csv(aggregate.unsharpened_rows(cells))
+    with csv_path.open(encoding="utf-8", newline="") as handle:
+        table = {row["label"]: row for row in csv.DictReader(handle)}
+    assert (table["baseline"]["knob"], table["baseline"]["knob_value"], table["baseline"]["n_seeds"]) == ("w", "1.0", "3")
+    assert table["F: GAN"]["knob_value"] == "inf" and table["C-link: prior"]["tstr_mean"] == ""

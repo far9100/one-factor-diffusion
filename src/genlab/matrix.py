@@ -48,6 +48,15 @@ KNOB_BY_SAMPLER = {
     "direct": "psi",
 }
 
+# 每個旋鈕的恆等值（§4.2）：w = 1 是不做 CFG 的條件取樣、τ = 1 是模型自己的先驗、ψ = ∞ 是不截斷——
+# 各家族的「未銳利化操作點」。主表的 w_main 是銳利化過的點；把家族放回各自的恆等值才是同一種操作點。
+UNSHARPENED_KNOB_VALUE = {"w": 1.0, "tau": 1.0, "psi": math.inf}
+
+
+def unsharpened_knob_value(knob: str) -> float:
+    """旋鈕的恆等值（§4.2）；`aggregate.py` 的未銳利化操作點表用它選格位。"""
+    return UNSHARPENED_KNOB_VALUE[knob]
+
 # axis 無法從模型名或取樣器名單獨推出來：ddpm_unet_pixel 配 ancestral 是基準，
 # 配 ddim 就是軸向 A。§4.8 把這張對照表定為規範，這裡是它的唯一實作。
 AXIS_BY_MODEL_SAMPLER = {
@@ -513,6 +522,8 @@ __all__ = [
     "known_models",
     "main_knob_value",
     "make_cell_id",
+    "UNSHARPENED_KNOB_VALUE",
+    "unsharpened_knob_value",
     "memorization_split_seed",
     "parse_cell_id",
     "real_ceiling_subset_seed",

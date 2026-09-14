@@ -47,6 +47,7 @@ from genlab.matrix import (
     main_knob_value,
     make_cell_id,
     parse_cell_id,
+    unsharpened_knob_value,
 )
 from genlab.utils import (
     ABLATION_CELLS_DIR,
@@ -224,6 +225,15 @@ MAIN_TABLE_ROWS = MAIN_CONFIGURATIONS + [
     ("F: GAN", "cgan_sn_pixel", "direct", 1),
 ]
 
+# 未銳利化操作點表的列（§4.10）：主表的七列加上兩個診斷——F0 與 C-link 的三個取樣器——每一列都在自己旋鈕的
+# 恆等值上（擴散 w = 1、E 與 C-link τ = 1、F 與 F0 ψ = ∞；`matrix.UNSHARPENED_KNOB_VALUE`）。
+UNSHARPENED_ROWS = MAIN_TABLE_ROWS + [
+    ("F0: GAN 2014", "cgan_mlp2014_pixel", "direct", 1),
+    ("C-link: prior", "ae_prior_latent", "prior", 1),
+    ("C-link: gauss", "ae_prior_latent", "gauss", 1),
+    ("C-link: gmm", "ae_prior_latent", "gmm", 1),
+]
+
 # 旋鈕在表格裡的寫法（`.md` 用符號；`.csv` 用 §4.8 的識別字 w／tau／psi）。
 KNOB_SYMBOL = {"w": "w", "tau": "τ", "psi": "ψ"}
 
@@ -399,6 +409,133 @@ def main_table_rows(cells: list[dict], w_main: float, evaluation=None) -> list[d
     return rows
 
 
+def unsharpened_rows(cells: list[dict]) -> list[dict]:
+    """未銳利化操作點表的內容（§4.10）：`UNSHARPENED_ROWS` 的每一列在自己旋鈕的恆等值上，六個指標欄的 mean ± std。
+
+    與 `main_table_rows` 的差別只有目標值：那裡是 w_main／tau_main／psi_main，這裡一律是 `unsharpened_knob_value`
+    （w = 1、τ = 1、ψ = ∞；§4.2）。沒有效率欄——那些數字不隨旋鈕變，主表已經有了。
+    """
+    rows = []
+    for label, model, sampler, steps in UNSHARPENED_ROWS:
+        knob = KNOB_BY_SAMPLER[sampler]
+        target = unsharpened_knob_value(knob)
+        group = [
+            c for c in cells
+            if c.get("valid", True)
+            and c["model"] == model and c["sampler"] == sampler and c["steps"] == steps
+            and knob_of(c) == (knob, target)
+        ]
+        row = {"label": label, "model": model, "sampler": sampler, "steps": steps,
+               "knob": knob, "knob_value": target, "n": len(group), "metrics": {}}
+        for title, path_, _ in MAIN_COLUMNS:
+            values = [dig(c, path_) for c in group if dig(c, path_) is not None]
+            row["metrics"][title] = mean_std(values) if values else (None, None)
+        rows.append(row)
+    return rows
+
+
+def sharpening_shift_text(cells: list[dict], w_main: float) -> tuple[str, bool] | None:
+    """擴散設定由 w = 1 到 w_main，TRTS 與 coverage 的種子平均怎麼動：(那一句, 是否「TRTS 全升且 coverage 全降」)。
+
+    讀法那一行的方向詞由數字決定（全升寫「升到」、全降寫「降到」、否則寫「變為」）；
+    「銳利化讓類別更忠實、但更不多樣」只在兩個方向都成立時才寫成肯定句（§2.2 第 10 條）。
+    五個設定裡沒有一個在兩個 w 上都有格位就回 None。
+    """
+    def seed_mean(model: str, sampler: str, steps: int, target: float, path_: str) -> float | None:
+        values = [
+            dig(c, path_) for c in cells
+            if c.get("valid", True) and c["model"] == model and c["sampler"] == sampler and c["steps"] == steps
+            and knob_of(c) == ("w", target) and dig(c, path_) is not None
+        ]
+        return sum(values) / len(values) if values else None
+
+    unsharp = unsharpened_knob_value("w")
+    quads = []
+    for _, model, sampler, steps in MAIN_CONFIGURATIONS:
+        quad = tuple(
+            seed_mean(model, sampler, steps, target, path_)
+            for target in (unsharp, w_main) for path_ in ("trts.accuracy", "features.prdc.coverage")
+        )
+        if all(v is not None for v in quad):
+            quads.append(quad)
+    if not quads:
+        return None
+
+    def span(index: int, spec: str) -> str:
+        lo, hi = min(q[index] for q in quads), max(q[index] for q in quads)
+        return format(lo, spec) if lo == hi else f"{format(lo, spec)}–{format(hi, spec)}"
+
+    def move(before: int, after: int, spec: str) -> tuple[str, int]:
+        deltas = [q[after] - q[before] for q in quads]
+        direction = 1 if all(d > 0 for d in deltas) else -1 if all(d < 0 for d in deltas) else 0
+        word = {1: "升到", -1: "降到", 0: "變為"}[direction]
+        return f"{span(before, spec)} {word} {span(after, spec)}", direction
+
+    trts_text, trts_direction = move(0, 2, ".4f")
+    coverage_text, coverage_direction = move(1, 3, ".3f")
+    text = (
+        f"由 {knob_text('w', unsharp)} 到主表的 {knob_text('w', w_main)}，{len(quads)} 個擴散設定的 TRTS 由 {trts_text}、"
+        f"coverage 由 {coverage_text}（種子平均的範圍）"
+    )
+    return text, trts_direction > 0 and coverage_direction < 0
+
+
+def unsharpened_body(cells: list[dict], w_main: float) -> list[str]:
+    """`main_table.md` 的第二張表：每個家族在自己旋鈕的恆等值上（§4.10），讀法那一行由數字算出。"""
+    rows = unsharpened_rows(cells)
+    unsharp_w = knob_text("w", unsharpened_knob_value("w"))
+    lines = [
+        "## 未銳利化操作點",
+        "",
+        f"每個家族在自己旋鈕的恆等值上（plan.md §4.2）：擴散設定 {unsharp_w}（不做 CFG）、"
+        f"E 與 C-link {knob_text('tau', unsharpened_knob_value('tau'))}（模型自己的先驗）、",
+        f"F 與 F0 {knob_text('psi', unsharpened_knob_value('psi'))}（不截斷）。主表的擴散列在 {knob_text('w', w_main)} 是銳利化過的點，"
+        "與 F 的 ψ = ∞ 不是同一種操作點；",
+        "這張表把所有家族放回各自的未銳利化點，E 與 F 的列與主表相同。C-link 的 prior 格是無條件的，沒有 TSTR／TRTS。",
+        "",
+        "| 設定 | 旋鈕 | " + " | ".join(t for t, _, _ in MAIN_COLUMNS) + " |",
+        "|---" * (2 + len(MAIN_COLUMNS)) + "|",
+    ]
+    for row in rows:
+        knob = knob_text(row["knob"], row["knob_value"])
+        if row["n"] == 0:
+            lines.append(f"| {row['label']} | {knob} | " + " | ".join(["—"] * len(MAIN_COLUMNS)) + " |")
+            continue
+        cells_out = [f"{row['label']} (n={row['n']})", knob]
+        for title, _, spec in MAIN_COLUMNS:
+            cells_out.append(format_pm(*row["metrics"][title], spec))
+        lines.append("| " + " | ".join(cells_out) + " |")
+    refs = "Dhariwal & Nichol 2021 §4；Stein et al. 2023"
+    shift = sharpening_shift_text(cells, w_main)
+    if shift is None:
+        lines += ["", f"讀法：擴散設定在 {unsharp_w} 的格位尚未評估，變化量待補；預期是銳利化讓類別更忠實、但更不多樣（{refs}）。"]
+    elif shift[1]:
+        lines += ["", f"讀法：{shift[0]}——銳利化讓類別更忠實、但更不多樣（{refs}）。"]
+    else:
+        lines += ["", f"讀法：{shift[0]}——與「類別更忠實、但更不多樣」（{refs}）的預期不完全一致，逐設定看上表。"]
+    return lines
+
+
+def write_unsharpened_csv(rows: list[dict]) -> Path:
+    """機器可讀的未銳利化操作點表（§4.10）：指標欄與 `main_table.csv` 相同，沒有 `w` 與效率欄。"""
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    header = ["label", "model", "sampler", "steps", "knob", "knob_value", "n_seeds"]
+    for title, _, _ in MAIN_COLUMNS:
+        header += [f"{CSV_KEYS[title]}_mean", f"{CSV_KEYS[title]}_std"]
+    path = TABLES_DIR / "unsharpened.csv"
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        for row in rows:
+            knob_value = "inf" if row["knob_value"] == float("inf") else row["knob_value"]
+            line = [row["label"], row["model"], row["sampler"], row["steps"], row["knob"], knob_value, row["n"]]
+            for title, _, _ in MAIN_COLUMNS:
+                mean, std = row["metrics"][title]
+                line += ["" if mean is None else mean, "" if std is None else std]
+            writer.writerow(line)
+    return path
+
+
 def write_main_table_csv(rows: list[dict], w_main: float) -> Path:
     """機器可讀的主表（§5 Phase 6 任務 5）。
 
@@ -470,6 +607,7 @@ def main_table_body(cells: list[dict], w_main: float, evaluation=None) -> list[s
             cells_out.append(format_single(fmt, value) if value is not None else "—")
         lines.append("| " + " | ".join(cells_out) + " |")
 
+    lines += [""] + unsharpened_body(cells, w_main)
     lines += ["", "## 參考列", ""]
     ceiling_path = REFERENCE_DIR / "real_ceiling.json"
     if ceiling_path.exists():
@@ -2146,7 +2284,7 @@ def main() -> int:
     print(f"已寫入 {table_path}")
     print(f"已寫入 {table_csv}")
     # Phase 8 的三張表（§4.10）：都只讀 results/。
-    for path in (*write_equivalent_w_tables(cells), *write_ablation_tables(cells), write_vae_likelihood_table(likelihood_rows())):
+    for path in (*write_equivalent_w_tables(cells), *write_ablation_tables(cells), write_vae_likelihood_table(likelihood_rows()), write_unsharpened_csv(unsharpened_rows(cells))):
         print(f"已寫入 {path}")
     # README 的主表與實測時間也是衍生物；冒煙模式不碰倉庫根目錄的 README。
     if not args.smoke:

@@ -17,7 +17,9 @@ import pytest
 from genlab.config import default_profile
 from genlab.matrix import (
     DIFFUSION_MODELS,
+    KNOBS,
     MODELS,
+    UNSHARPENED_KNOB_VALUE,
     ONE_SHOT_SAMPLERS,
     TRAIN_SEEDS,
     Cell,
@@ -28,6 +30,7 @@ from genlab.matrix import (
     format_w,
     make_cell_id,
     parse_cell_id,
+    unsharpened_knob_value,
 )
 
 
@@ -251,3 +254,11 @@ def test_is_main_covers_every_axis_of_the_matrix() -> None:
     # ψ = ∞ 是 F 的主值
     f_main = [c for c in main_cells if c.model == "cgan_sn_pixel"]
     assert len(f_main) == 3 and all(math.isinf(c.value) for c in f_main)
+
+
+def test_unsharpened_knob_value_is_the_identity_of_each_knob() -> None:
+    """§4.2：w = 1 不做 CFG、τ = 1 是模型自己的先驗、ψ = ∞ 不截斷——三個家族的未銳利化操作點。"""
+    assert unsharpened_knob_value("w") == 1.0
+    assert unsharpened_knob_value("tau") == 1.0
+    assert unsharpened_knob_value("psi") == math.inf
+    assert set(UNSHARPENED_KNOB_VALUE) == set(KNOBS)
