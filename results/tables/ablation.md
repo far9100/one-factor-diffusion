@@ -60,21 +60,36 @@
 | F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | 1.0 | 1 | — | — | — | — | — | — | — |
 | F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | inf | 2 | — | — | — | — | — | — | — |
 | F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | 1.0 | 2 | — | — | — | — | — | — | — |
+| F-ema（基底） | `cgan_sn_pixel` |  | — | direct | psi | inf | 0 | True | 0.9778 | 0.9936 | 4.77 | 0.848 | 0.896 | 0.0025 |
+| F-ema（基底） | `cgan_sn_pixel` |  | — | direct | psi | 1.0 | 0 | True | 0.9630 | 0.9998 | 63.64 | 1.356 | 0.737 | 0.0115 |
+| F-ema（基底） | `cgan_sn_pixel` |  | — | direct | psi | inf | 1 | True | 0.9788 | 0.9936 | 4.81 | 0.841 | 0.900 | 0.0020 |
+| F-ema（基底） | `cgan_sn_pixel` |  | — | direct | psi | 1.0 | 1 | True | 0.9588 | 0.9991 | 70.64 | 1.310 | 0.726 | 0.0137 |
+| F-ema（基底） | `cgan_sn_pixel` |  | — | direct | psi | inf | 2 | True | 0.9797 | 0.9941 | 5.34 | 0.834 | 0.896 | 0.0016 |
+| F-ema（基底） | `cgan_sn_pixel` |  | — | direct | psi | 1.0 | 2 | True | 0.9604 | 0.9998 | 66.92 | 1.341 | 0.728 | 0.0123 |
 | F-sn | `cgan_sn_pixel_nosn` | `cgan_sn_pixel` | spectral_norm=False | direct | psi | inf | 0 | — | — | — | — | — | — | — |
 | F-sn | `cgan_sn_pixel_nosn` | `cgan_sn_pixel` | spectral_norm=False | direct | psi | 1.0 | 0 | — | — | — | — | — | — | — |
 | F-sn | `cgan_sn_pixel_nosnns` | `cgan_sn_pixel` | spectral_norm=False, loss=ns | direct | psi | inf | 0 | — | — | — | — | — | — | — |
 | F-sn | `cgan_sn_pixel_nosnns` | `cgan_sn_pixel` | spectral_norm=False, loss=ns | direct | psi | 1.0 | 0 | — | — | — | — | — | — | — |
+| F-sn（基底） | `cgan_sn_pixel` |  | — | direct | psi | inf | 0 | True | 0.9778 | 0.9936 | 4.77 | 0.848 | 0.896 | 0.0025 |
+| F-sn（基底） | `cgan_sn_pixel` |  | — | direct | psi | 1.0 | 0 | True | 0.9630 | 0.9998 | 63.64 | 1.356 | 0.737 | 0.0115 |
 | F-ndis | `cgan_sn_pixel_ndis1` | `cgan_sn_pixel` | n_dis=1 | direct | psi | inf | 0 | — | — | — | — | — | — | — |
 | F-ndis | `cgan_sn_pixel_ndis1` | `cgan_sn_pixel` | n_dis=1 | direct | psi | 1.0 | 0 | — | — | — | — | — | — | — |
 | F-ndis | `cgan_sn_pixel_ndis5` | `cgan_sn_pixel` | n_dis=5 | direct | psi | inf | 0 | — | — | — | — | — | — | — |
 | F-ndis | `cgan_sn_pixel_ndis5` | `cgan_sn_pixel` | n_dis=5 | direct | psi | 1.0 | 0 | — | — | — | — | — | — | — |
+| F-ndis（基底） | `cgan_sn_pixel` |  | — | direct | psi | inf | 0 | True | 0.9778 | 0.9936 | 4.77 | 0.848 | 0.896 | 0.0025 |
+| F-ndis（基底） | `cgan_sn_pixel` |  | — | direct | psi | 1.0 | 0 | True | 0.9630 | 0.9998 | 63.64 | 1.356 | 0.737 | 0.0115 |
 | F-cond | `cgan_sn_pixel_concat` | `cgan_sn_pixel` | conditioning=concat | direct | psi | inf | 0 | — | — | — | — | — | — | — |
 | F-cond | `cgan_sn_pixel_concat` | `cgan_sn_pixel` | conditioning=concat | direct | psi | 1.0 | 0 | — | — | — | — | — | — | — |
+| F-cond（基底） | `cgan_sn_pixel` |  | — | direct | psi | inf | 0 | True | 0.9778 | 0.9936 | 4.77 | 0.848 | 0.896 | 0.0025 |
+| F-cond（基底） | `cgan_sn_pixel` |  | — | direct | psi | 1.0 | 0 | True | 0.9630 | 0.9998 | 63.64 | 1.356 | 0.737 | 0.0115 |
 | F-orth | `cgan_sn_pixel_orth` | `cgan_sn_pixel` | orthogonal_beta=0.0001 | direct | psi | inf | 0 | — | — | — | — | — | — | — |
 | F-orth | `cgan_sn_pixel_orth` | `cgan_sn_pixel` | orthogonal_beta=0.0001 | direct | psi | 1.0 | 0 | — | — | — | — | — | — | — |
+| F-orth（基底） | `cgan_sn_pixel` |  | — | direct | psi | inf | 0 | True | 0.9778 | 0.9936 | 4.77 | 0.848 | 0.896 | 0.0025 |
+| F-orth（基底） | `cgan_sn_pixel` |  | — | direct | psi | 1.0 | 0 | True | 0.9630 | 0.9998 | 63.64 | 1.356 | 0.737 | 0.0115 |
 | F-r1 | `cgan_mlp2014_pixel_r1` | `cgan_mlp2014_pixel` | r1_gamma=10.0 | direct | psi | inf | 0 | — | — | — | — | — | — | — |
 | F-r1 | `cgan_mlp2014_pixel_adam` | `cgan_mlp2014_pixel` | optimizer=adam, lr=0.0002, betas=(0.5, 0.999), lr_decay=1.0, lr_min=0.0 | direct | psi | inf | 0 | — | — | — | — | — | — | — |
 | F-r1 | `cgan_mlp2014_pixel_minimax` | `cgan_mlp2014_pixel` | loss=minimax | direct | psi | inf | 0 | — | — | — | — | — | — | — |
+| F-r1（基底） | `cgan_mlp2014_pixel` |  | — | direct | psi | inf | 0 | True | 0.6700 | 1.0000 | 276.32 | 1.705 | 0.011 | 0.0000 |
 
 ## 矩陣之外的紀錄
 

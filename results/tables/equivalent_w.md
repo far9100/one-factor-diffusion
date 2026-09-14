@@ -13,3 +13,8 @@
 | E | `cvae_bern_pixel` | tau | 0.85 | 0.890 ± 0.008 | 3 | 1.97 |
 | E | `cvae_bern_pixel` | tau | 1.0 | 0.889 ± 0.007 | 3 | 1.98 |
 | E | `cvae_bern_pixel` | tau | 1.2 | 0.819 ± 0.009 | 3 | 3.30 |
+| F | `cgan_sn_pixel` | psi | 0.5 | 0.383 ± 0.012 | 3 | — |
+| F | `cgan_sn_pixel` | psi | 1.0 | 0.730 ± 0.006 | 3 | 5.48 |
+| F | `cgan_sn_pixel` | psi | 1.5 | 0.864 ± 0.004 | 3 | 2.43 |
+| F | `cgan_sn_pixel` | psi | 2.0 | 0.896 ± 0.003 | 3 | 1.88 |
+| F | `cgan_sn_pixel` | psi | inf | 0.897 ± 0.002 | 3 | 1.86 |

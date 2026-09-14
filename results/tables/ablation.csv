@@ -38,18 +38,33 @@ F-ema,cgan_sn_pixel_noema,cgan_sn_pixel,"ema_decay=0.0, standing_stats_batches=0
 F-ema,cgan_sn_pixel_noema,cgan_sn_pixel,"ema_decay=0.0, standing_stats_batches=0",direct,psi,1.0,1,0,cgan_sn_pixel_noema-direct1-psi1.0-s1,,,,,,,
 F-ema,cgan_sn_pixel_noema,cgan_sn_pixel,"ema_decay=0.0, standing_stats_batches=0",direct,psi,inf,2,0,cgan_sn_pixel_noema-direct1-psiinf-s2,,,,,,,
 F-ema,cgan_sn_pixel_noema,cgan_sn_pixel,"ema_decay=0.0, standing_stats_batches=0",direct,psi,1.0,2,0,cgan_sn_pixel_noema-direct1-psi1.0-s2,,,,,,,
+F-ema,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,inf,0,1,cgan_sn_pixel-direct1-psiinf-s0,True,0.9777999520301819,0.9935999512672424,4.774425476677607,0.84788,0.8963372616536704,0.0025
+F-ema,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,1.0,0,1,cgan_sn_pixel-direct1-psi1.0-s0,True,0.9629999995231628,0.9997999668121338,63.64313661092774,1.35564,0.7371650046316942,0.0115
+F-ema,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,inf,1,1,cgan_sn_pixel-direct1-psiinf-s1,True,0.9787999987602234,0.9935999512672424,4.8122695317283615,0.8406,0.9002073994736175,0.002
+F-ema,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,1.0,1,1,cgan_sn_pixel-direct1-psi1.0-s1,True,0.9587999582290649,0.9990999698638916,70.63670019503115,1.3098,0.7259083774178154,0.0137
+F-ema,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,inf,2,1,cgan_sn_pixel-direct1-psiinf-s2,True,0.979699969291687,0.9940999746322632,5.340268747191658,0.83374,0.8955920366136167,0.0016
+F-ema,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,1.0,2,1,cgan_sn_pixel-direct1-psi1.0-s2,True,0.9603999853134155,0.9997999668121338,66.91727361191579,1.341,0.727539854858619,0.0123
 F-sn,cgan_sn_pixel_nosn,cgan_sn_pixel,spectral_norm=False,direct,psi,inf,0,0,cgan_sn_pixel_nosn-direct1-psiinf-s0,,,,,,,
 F-sn,cgan_sn_pixel_nosn,cgan_sn_pixel,spectral_norm=False,direct,psi,1.0,0,0,cgan_sn_pixel_nosn-direct1-psi1.0-s0,,,,,,,
 F-sn,cgan_sn_pixel_nosnns,cgan_sn_pixel,"spectral_norm=False, loss=ns",direct,psi,inf,0,0,cgan_sn_pixel_nosnns-direct1-psiinf-s0,,,,,,,
 F-sn,cgan_sn_pixel_nosnns,cgan_sn_pixel,"spectral_norm=False, loss=ns",direct,psi,1.0,0,0,cgan_sn_pixel_nosnns-direct1-psi1.0-s0,,,,,,,
+F-sn,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,inf,0,1,cgan_sn_pixel-direct1-psiinf-s0,True,0.9777999520301819,0.9935999512672424,4.774425476677607,0.84788,0.8963372616536704,0.0025
+F-sn,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,1.0,0,1,cgan_sn_pixel-direct1-psi1.0-s0,True,0.9629999995231628,0.9997999668121338,63.64313661092774,1.35564,0.7371650046316942,0.0115
 F-ndis,cgan_sn_pixel_ndis1,cgan_sn_pixel,n_dis=1,direct,psi,inf,0,0,cgan_sn_pixel_ndis1-direct1-psiinf-s0,,,,,,,
 F-ndis,cgan_sn_pixel_ndis1,cgan_sn_pixel,n_dis=1,direct,psi,1.0,0,0,cgan_sn_pixel_ndis1-direct1-psi1.0-s0,,,,,,,
 F-ndis,cgan_sn_pixel_ndis5,cgan_sn_pixel,n_dis=5,direct,psi,inf,0,0,cgan_sn_pixel_ndis5-direct1-psiinf-s0,,,,,,,
 F-ndis,cgan_sn_pixel_ndis5,cgan_sn_pixel,n_dis=5,direct,psi,1.0,0,0,cgan_sn_pixel_ndis5-direct1-psi1.0-s0,,,,,,,
+F-ndis,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,inf,0,1,cgan_sn_pixel-direct1-psiinf-s0,True,0.9777999520301819,0.9935999512672424,4.774425476677607,0.84788,0.8963372616536704,0.0025
+F-ndis,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,1.0,0,1,cgan_sn_pixel-direct1-psi1.0-s0,True,0.9629999995231628,0.9997999668121338,63.64313661092774,1.35564,0.7371650046316942,0.0115
 F-cond,cgan_sn_pixel_concat,cgan_sn_pixel,conditioning=concat,direct,psi,inf,0,0,cgan_sn_pixel_concat-direct1-psiinf-s0,,,,,,,
 F-cond,cgan_sn_pixel_concat,cgan_sn_pixel,conditioning=concat,direct,psi,1.0,0,0,cgan_sn_pixel_concat-direct1-psi1.0-s0,,,,,,,
+F-cond,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,inf,0,1,cgan_sn_pixel-direct1-psiinf-s0,True,0.9777999520301819,0.9935999512672424,4.774425476677607,0.84788,0.8963372616536704,0.0025
+F-cond,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,1.0,0,1,cgan_sn_pixel-direct1-psi1.0-s0,True,0.9629999995231628,0.9997999668121338,63.64313661092774,1.35564,0.7371650046316942,0.0115
 F-orth,cgan_sn_pixel_orth,cgan_sn_pixel,orthogonal_beta=0.0001,direct,psi,inf,0,0,cgan_sn_pixel_orth-direct1-psiinf-s0,,,,,,,
 F-orth,cgan_sn_pixel_orth,cgan_sn_pixel,orthogonal_beta=0.0001,direct,psi,1.0,0,0,cgan_sn_pixel_orth-direct1-psi1.0-s0,,,,,,,
+F-orth,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,inf,0,1,cgan_sn_pixel-direct1-psiinf-s0,True,0.9777999520301819,0.9935999512672424,4.774425476677607,0.84788,0.8963372616536704,0.0025
+F-orth,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,1.0,0,1,cgan_sn_pixel-direct1-psi1.0-s0,True,0.9629999995231628,0.9997999668121338,63.64313661092774,1.35564,0.7371650046316942,0.0115
 F-r1,cgan_mlp2014_pixel_r1,cgan_mlp2014_pixel,r1_gamma=10.0,direct,psi,inf,0,0,cgan_mlp2014_pixel_r1-direct1-psiinf-s0,,,,,,,
 F-r1,cgan_mlp2014_pixel_adam,cgan_mlp2014_pixel,"optimizer=adam, lr=0.0002, betas=(0.5, 0.999), lr_decay=1.0, lr_min=0.0",direct,psi,inf,0,0,cgan_mlp2014_pixel_adam-direct1-psiinf-s0,,,,,,,
 F-r1,cgan_mlp2014_pixel_minimax,cgan_mlp2014_pixel,loss=minimax,direct,psi,inf,0,0,cgan_mlp2014_pixel_minimax-direct1-psiinf-s0,,,,,,,
+F-r1,cgan_mlp2014_pixel,cgan_mlp2014_pixel,,direct,psi,inf,0,1,cgan_mlp2014_pixel-direct1-psiinf-s0,True,0.6699999570846558,1.0,276.3230737594863,1.7054000000000002,0.010663135060721713,0.0
