@@ -2555,18 +2555,75 @@ def f_series_section(log: dict) -> list[str]:
         )
     return out
 
+def main_table_section() -> list[str]:
+    """檢視頁的主表（§4.10：頁首之後的第一節），直接呈現 `results/tables/main_table.md`，與 README 的主表同一份。"""
+    out = ["<h2>主表</h2>"]
+    path = TABLES_DIR / "main_table.md"
+    if not path.exists():
+        out.append('<p class="empty">尚未產生 <code>main_table.md</code>。</p>')
+        return out
+    return out + md_to_html_fragment(path.read_text(encoding="utf-8"))
+
+
 def cell_section() -> list[str]:
-    """格位瀏覽器：`results/cells/` 裡每一格一列。"""
-    cells = sorted(CELLS_DIR.glob("*.json")) if CELLS_DIR.exists() else []
+    """格位瀏覽器（§4.10）：`results/cells/` 裡每一格一列，外加無效格位的清單。
+
+    每列是主表的六個指標與有效性，連到它的 V2 縮圖；主旋鈕值、種子 0 的格位另連 V11（該模型的失敗圖廊）與
+    V12（最近鄰配對）。只連實際存在的檔案：這頁沒有伺服器，壞連結不會 404，只會安靜地變成空白。
+    無效的格位保留它的 JSON，但被排除在每張表與圖之外（§4.8），所以要在這裡單獨列出。
+    """
+    paths = sorted(CELLS_DIR.glob("*.json")) if CELLS_DIR.exists() else []
     out = ["<h2>格位</h2>"]
-    if not cells:
+    if not paths:
         out.append(
             '<p class="empty">尚無格位結果。跑過 <code>scripts/run_matrix.py --run</code> 之後，'
             f"這裡會列出 §6 的 {len(build_matrix())} 格，含有效性與各自的 V2 縮圖連結。</p>"
         )
         return out
-    valid = sum(1 for path in cells if read_json(path).get("valid", True))
-    out.append(f"<p>共 {len(cells)} 格，其中有效 {valid} 格。</p>")
+    cells = [read_json(path) for path in paths]
+    invalid = [cell for cell in cells if not cell.get("valid", True)]
+    out.append(
+        f"<p>共 {len(cells)} 格，其中有效 {len(cells) - len(invalid)} 格。V2 是每格十類各六張的縮圖；"
+        "V11 是 judge 讀錯的影像、V12 是離訓練集最近的配對，只有主旋鈕值、種子 0 的格位有。</p>"
+    )
+
+    out.append("<h3>無效的格位</h3>")
+    if invalid:
+        rows = ["<table><tr><th>cell_id</th><th>非有限值個數</th><th>最大絕對值</th></tr>"]
+        for cell in invalid:
+            rows.append(
+                f"<tr><td><code>{esc(cell.get('cell_id'))}</code></td>"
+                f"<td>{esc(dig(cell, 'generation.nonfinite_count'))}</td>"
+                f"<td>{num(dig(cell, 'generation.max_abs'), '.3g')}</td></tr>"
+            )
+        out.append("".join(rows) + "</table>")
+    else:
+        out.append("<p>沒有無效的格位：每一格的 <code>generation.nonfinite_count</code> 都是 0。</p>")
+
+    out.append("<h3>全部格位</h3>")
+    header = ["cell_id", "軸向", "旋鈕", "種子", "valid", *[title for title, _, _ in MAIN_COLUMNS], "圖"]
+    rows = ["<table><tr>" + "".join(f"<th>{esc(title)}</th>" for title in header) + "</tr>"]
+    for cell in cells:
+        cell_id = cell.get("cell_id", "")
+        knob, value = knob_of(cell)
+        is_main = cell.get("train_seed") == 0 and value == main_knob_value(knob)
+        links = []
+        for label, relative in (
+            ("V2", f"cells/{cell_id}.png"),
+            ("V11", f"failure_gallery_{cell.get('model')}.png" if is_main else None),
+            ("V12", f"memorization/{cell_id}.png" if is_main else None),
+        ):
+            if relative is not None and (FIGURES_DIR / relative).exists():
+                links.append(f'<a href="{esc(relative)}">{label}</a>')
+        rows.append(
+            "<tr>"
+            f"<td><code>{esc(cell_id)}</code></td><td>{esc(cell.get('axis'))}</td>"
+            f"<td>{esc(knob_text(knob, value))}</td><td>{esc(cell.get('train_seed'))}</td>"
+            f"<td>{'是' if cell.get('valid', True) else '否'}</td>"
+            + "".join(f"<td>{num(dig(cell, path_), spec)}</td>" for _, path_, spec in MAIN_COLUMNS)
+            + f"<td>{' '.join(links) if links else '—'}</td></tr>"
+        )
+    out.append("".join(rows) + "</table>")
     return out
 
 
@@ -2726,6 +2783,7 @@ def build_index(evaluation=None) -> str:
         "燒進圖裡會讓它在別台機器上變成空框。</p>",
         progress_paragraph(),
     ]
+    parts += main_table_section()
     parts += training_section()
     parts += f_series_section(log)
     parts += figure_section(log)
