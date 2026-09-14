@@ -28,7 +28,7 @@ th:first-child, td:first-child { text-align: left; }
 th { background: #f4f4f2; }
 </style></head><body>
 <h1>genlab：MNIST 上的生成模型實作</h1>
-<p class="meta">commit <code>b604dc5ac26c8730392b4ef602f78fb602a97904</code>．產生於 2026-09-14T14:21:54+00:00．本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>
+<p class="meta">commit <code>b5415529dadba579a631e212827908615f9d79d0</code>．產生於 2026-09-14T14:23:43+00:00．本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>
 <p>這是本地檢視頁（plan.md §4.10 的檢視頁）：只用相對路徑、不連任何外部資源。圖上的中文說明都在這裡，PNG 內只有 ASCII 標籤——matplotlib 的預設字型沒有中文字符，燒進圖裡會讓它在別台機器上變成空框。</p>
 <p><strong>目前進度：</strong>已訓練 <code>cgan_mlp2014_pixel_s0</code>、<code>cgan_mlp2014_pixel_s1</code>、<code>cgan_mlp2014_pixel_s2</code>、<code>cgan_sn_pixel_s0</code>、<code>cgan_sn_pixel_s1</code>、<code>cgan_sn_pixel_s2</code>、<code>cvae_bern_pixel_s0</code>、<code>cvae_bern_pixel_s1</code>、<code>cvae_bern_pixel_s2</code>、<code>ddpm_dit_pixel_s0</code>、<code>ddpm_dit_pixel_s1</code>、<code>ddpm_dit_pixel_s2</code>、<code>ddpm_unet_latent_s0</code>、<code>ddpm_unet_latent_s1</code>、<code>ddpm_unet_latent_s2</code>、<code>ddpm_unet_pixel_s0</code>、<code>ddpm_unet_pixel_s1</code>、<code>ddpm_unet_pixel_s2</code>、<code>fm_unet_pixel_s0</code>、<code>fm_unet_pixel_s1</code>、<code>fm_unet_pixel_s2</code>（外加自編碼器 <code>ae_s0</code>）。已評估 <strong>153/153</strong> 個格位（有效 153）。</p>
 <h2>主表</h2>
@@ -36,7 +36,7 @@ th { background: #f4f4f2; }
 <p>數字為三個訓練種子的 mean ± std；只有一個種子時不顯示 ±。</p>
 <p>擴散設定在 w = 2 上；E（VAE）在 τ = 1、F（GAN）在 ψ = ∞（不截斷）上，各是自己家族的未銳利化點。</p>
 <p>三個旋鈕的值不互相比較，比較的是同一套協定下的指標（plan.md §4.2）；E、F 與擴散模型</p>
-<p>不配平參數與訓練預算，是各自家族的典型規模（§1.2）。</p>
+<p>不配平參數量，是各自家族的典型規模（§1.2）；訓練預算則相同（§4.5）。</p>
 <p>指標的注意事項（plan.md §4.7 第 3 項）：FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的</p>
 <p>256 維特徵空間裡，只在本專案內部可比，<strong>不能</strong>與論文的 Inception-FID 或 DINO 數字比較。</p>
 <p><code>mem_rate</code> 稱為 train-set proximity rate：CFG 的 w 越大，樣本越靠近訓練集的密集區，</p>

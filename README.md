@@ -14,7 +14,7 @@ MNIST 上的生成模型實作：一個 DDPM 基準，加四個單一變因軸�
 | 基準 DDPM | 不換。像素空間、U-Net 預測 ε、線性 β 排程、祖先取樣、T = 1000 | — |
 | 軸向 A：DDIM | 只換取樣器。同一組權重、確定性取樣、較少步數 | 同權重的祖先取樣 |
 | 軸向 B：Flow Matching | 只換訓練目標。同一個 U-Net 回歸線性路徑的速度，Euler 取樣 | 相同步數的 DDIM（目標、路徑與積分器一起換，差距不能只歸給目標） |
-| 軸向 C：潛空間 | 只換操作空間。小型 KL 自編碼器壓成 4×7×7 的潛碼，DDPM 在潛碼上跑 | 基準（同一個 U-Net 設定、同一個取樣器） |
+| 軸向 C：潛空間 | 只換操作空間。小型 KL 自編碼器壓成 4×7×7 的潛碼，DDPM 在潛碼上跑；三個種子共用同一個自編碼器 `ae_s0`，所以 ± 只量擴散階段 | 基準（同一個 U-Net 設定、同一個取樣器） |
 | 軸向 D：DiT | 只換骨幹。patchify 的 Transformer 加 adaLN-Zero，像素空間；配的是參數量不是 FLOPs | 基準（同目標、同取樣器） |
 | 設定 E：VAE（Phase 8） | 換一個家族，不是單一變因。類別條件的卷積 VAE，Bernoulli 解碼器配動態二值化的資料，d_z = 20，一次解碼器前向（continuous-Bernoulli 似然是 E-lik 的消融：它在恰為 0 的像素上沒有上界）；銳利化旋鈕是先驗溫度 τ，另有一個在後驗均值上擬合的逐類 GMM 取樣器。各家族的典型尺度，不配平參數 | 同一套協定下的每個設定，在各自的未銳利化點與旋鈕曲線上 |
 | 設定 F：GAN（Phase 8） | 換一個家族。DCGAN 尺度的條件 GAN：spectral normalization、hinge、投影式判別器、生成器的 conditional BatchNorm 與 EMA，一次生成器前向；旋鈕是截斷閾值 ψ | 同 E |
@@ -53,13 +53,18 @@ Phase 8 另有兩個不進主表的診斷設定：F0（Goodfellow 與 Mirza 的 
 - **未銳利化操作點**（`results/tables/main_table.md` 的第二張表、`unsharpened.csv`）：每個家族放回自己旋鈕的
   恆等值（擴散 w = 1、E 與 C-link τ = 1、F 與 F0 ψ = ∞），主表的擴散列在 w = 2 是銳利化過的點；
   表下一行由數字算出擴散設定由 w = 1 到 w = 2 的 TRTS 與 coverage 變化。
+- **特徵空間的穩健性**（`results/tables/robustness.md`，Phase 9）：協定的 judge 空間仍是每張表的定義；
+  兩個矩陣已存的生成集合另在四個空間裡重打分（換種子的 judge、64 維特徵的 judge、另一個種子的自編碼器、
+  像素的主成分），比的是次序（Kendall τ-b），FD 的數值只在同一個空間之內可比。
 
 協定常數：三個訓練種子（0、1、2），數字一律報 mean ± std；guidance 的主權重 `w_main = 2` 是
 事先固定的，另外掃 `w ∈ {1, 1.5, 2, 3, 5, 8}`；Phase 8 的旋鈕同樣事先固定：VAE 的
 τ ∈ {0.5, 0.7, 0.85, 1.0, 1.2}（主值 1.0）、GAN 的 ψ ∈ {0.5, 1.0, 1.5, 2.0, ∞}（主值 ∞）；
-每格 10,000 張生成影像（每類 1,000）；主矩陣共 147 格（Phase 8 前 108 格，`plan.md` §6），
-另有 48 格消融放在 `results/phase8/ablation/`（每個變體只改基底的一個設定，取樣點是主值與
-`ablation_tau = 0.7`、`ablation_psi = 1.0`）。結果的解讀住在 `CHANGELOG.md` 的 phase 條目裡，本檔不下判斷。
+每格 10,000 張生成影像（每類 1,000）；主矩陣共 153 格（Phase 8 前 108 格、Phase 8 後 147 格，Phase 9 補 C-link
+的種子 1、2；`plan.md` §6），另有 72 格消融放在 `results/phase8/ablation/`：每個變體改基底的一個設定（E-lik 把似然
+與資料表示法一起換，`cgan_sn_pixel_nosnns` 同時拿掉 spectral norm 並換損失）；E-dz、E-beta 與 F 系的變體取主值與
+`ablation_tau = 0.7`／`ablation_psi = 1.0` 兩點，E-lik、E-gate、C-cov 與 F-r1 只取主值，E-lik 與 C-cov 各三個種子。
+結果的解讀住在 `CHANGELOG.md` 的 phase 條目裡，本檔不下判斷。
 
 ## 環境
 
@@ -77,20 +82,22 @@ Python 3.12.13、torch 2.11.0+cu128、torchvision 0.26.0+cu128。
 
 ## 指令
 
-完整的 CLI 契約在 `plan.md` §3.4；每支腳本都接受 `--smoke`（小型設定，跑在合成的資料上）。
+完整的 CLI 契約在 `plan.md` §3.4；每支腳本都接受 `--smoke`（小型設定；腳本仍讀真實 MNIST，但表、圖與訓練日誌
+寫到各自的 smoke 子目錄、不碰正式輸出；只有 pytest 的冒煙測試跑在合成資料上）。
 
 ```
 uv run python scripts/env_check.py
 uv run python scripts/model_report.py --model ddpm_unet_pixel                 # → results/reference/unet_params.json
 uv run python scripts/model_report.py --model ddpm_dit_pixel --match-unet     # → results/reference/dit_matching.json
-uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --binarise | --probe-null | --blur | --all
+uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --binarise | --probe-null | --blur | --all | --robust-spaces   # --robust-spaces 是 Phase 9，不在 --all 裡
 uv run python scripts/train.py --model ddpm_unet_pixel --train-seed 0 [--resume]
-uv run python scripts/train_ae.py --train-seed 0
-uv run python scripts/train_vae.py --model cvae_bern_pixel --train-seed 0 [--resume] [--likelihood [--iwae-k K]]   # Phase 8，也接 §6 的變體
+uv run python scripts/train_ae.py --train-seed 0 [--gate]                     # Phase 9 另訓練種子 1（穩健性空間 ae_s1）
+uv run python scripts/train_vae.py --model cvae_bern_pixel --train-seed 0 [--resume] [--likelihood [--iwae-k K] | --gate]   # Phase 8，也接 §6 的變體；--gate 只重算 G-E(ii) 與保險絲
 uv run python scripts/train_gan.py --model cgan_sn_pixel --train-seed 0 [--resume] [--gate]            # Phase 8，也接 cgan_mlp2014_pixel 與消融變體；--gate 只重算 G-F(iii)
 uv run python scripts/sample.py --checkpoint checkpoints/ddpm_unet_pixel_s0.pt --sampler ddim --steps 50 --w 2.0 [--out PATH] [--model NAME]
 uv run python scripts/evaluate.py --cell ddpm_unet_pixel-ddim50-w2.0-s0 [--ablation]
 uv run python scripts/run_matrix.py --list | --dry-run | --run [--filter GLOB] | --missing [--ablation]
+uv run python scripts/rescore.py --list | --dry-run | --run | --missing | --check [--space NAME | --all-spaces] [--filter GLOB] [--ablation]   # Phase 9：只讀已存的集合
 uv run python scripts/figures.py [--only ID]                                  # V 系列圖，figures/figures_log.json
 uv run python scripts/aggregate.py                                            # results/tables/*、F 系列圖、figures/index.html、本檔的兩個區塊
 bash scripts/reproduce.sh [--dry-run] [--from STAGE]
@@ -106,7 +113,7 @@ uv run pytest [-m "not smoke"]
 數字為三個訓練種子的 mean ± std；只有一個種子時不顯示 ±。
 擴散設定在 w = 2 上；E（VAE）在 τ = 1、F（GAN）在 ψ = ∞（不截斷）上，各是自己家族的未銳利化點。
 三個旋鈕的值不互相比較，比較的是同一套協定下的指標（plan.md §4.2）；E、F 與擴散模型
-不配平參數與訓練預算，是各自家族的典型規模（§1.2）。
+不配平參數量，是各自家族的典型規模（§1.2）；訓練預算則相同（§4.5）。
 
 指標的注意事項（plan.md §4.7 第 3 項）：FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的
 256 維特徵空間裡，只在本專案內部可比，**不能**與論文的 Inception-FID 或 DINO 數字比較。
@@ -175,7 +182,7 @@ F10：同一組序列，縱軸換成 density（`plan.md` §4.7 的 fidelity／di
 
 ![F10 跨家族的 coverage 對 density](figures/density_coverage_all_families.png)
 
-全部的圖、它們的中文說明、格位瀏覽器、Phase 8 的三張表（等效 w、消融格位、VAE 似然）、
+全部的圖、它們的中文說明、主表、格位瀏覽器與無效格位清單、Phase 8 的三張表（等效 w、消融格位、VAE 似然）、Phase 9 的穩健性表、
 參考數值與逐類的 PRDC 表都在一個本機頁面上：
 用瀏覽器開 `figures/index.html`（只用相對路徑、不連任何外部資源、不需要 JavaScript）。
 `aggregate.py` 另外寫一份 `figures/portable.html`，把所有圖內嵌成單一檔案，可以帶到別的裝置離線看
@@ -184,25 +191,31 @@ F10：同一組序列，縱軸換成 density（`plan.md` §4.7 的 fidelity／di
 
 ## 復現
 
-一條指令、九個階段（Phase 8 加了 `baselines` 與 `ablation`）：
+一條指令、十個階段（Phase 8 加了 `baselines` 與 `ablation`，Phase 9 加了 `robustness`）：
 
 ```
 bash scripts/reproduce.sh --dry-run     # 列出各階段的指令與估時，不執行
-bash scripts/reproduce.sh               # env → reference → ae → train → baselines → matrix → ablation → figures → aggregate
+bash scripts/reproduce.sh               # env → reference → ae → train → baselines → matrix → ablation → robustness → figures → aggregate
 bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 ```
 
 `baselines` 在 `train` 之後訓練 E、F、F0 的三個種子並算 E 的似然；`ablation` 在 `matrix` 之後
-訓練 `plan.md` §6 的變體網路、算 E-lik 變體的似然（k = 100）並跑消融矩陣。
+訓練 `plan.md` §6 的變體網路、算 E-lik 變體的似然（k = 100）並跑消融矩陣；`robustness` 在 `ablation` 之後訓練
+`ae_s1`、兩個穩健性 judge 與像素 PCA，在五個特徵空間裡重打分兩個矩陣的集合，最後比對協定 judge 的紀錄與 cell JSON。
 
 續跑的語意沿用各腳本自己的：`run_matrix.py` 跳過已有 JSON 的格位（`plan.md` §2.4 第 3 條，
 結果 JSON 永不覆寫），`train.py`、`train_vae.py` 與 `train_gan.py` 在最終 checkpoint 與訓練摘要
 都在時跳過、只有 `_last.pt` 時以 `--resume` 續訓，E 的似然 JSON 已存在就跳過；reference、自編碼器
 與 model_report 每次重跑並覆寫自己的 JSON（它們是參考值，不是格位結果）。因此，**要從零重現矩陣，
 得先在一個說明理由的 commit 裡刪掉 `results/cells/`（消融則是 `results/phase8/ablation/cells/`）
-與 `generated/`**——fresh clone 裡這些 JSON 是版控的，不刪的話主矩陣 147 格與消融 48 格全部會被跳過。
+與 `generated/`**——fresh clone 裡這些 JSON 是版控的，不刪的話主矩陣 153 格與消融 72 格全部會被跳過；穩健性紀錄（`results/robustness/`）同樣永不覆寫。
 單次超過 2 GPU-小時的執行（整個矩陣就是）依 `plan.md` §2.4 第 2 條要先跑 `run_matrix.py --dry-run`
 再取得成本許可。
+
+版控裡有三類紀錄不是 `reproduce.sh` 產生的，重跑它既不會重建也不會覆寫它們：`cvae_cb_pixel` 三個種子的 k = 1000 似然
+（它還是 E 的主設定時算的，消融只算 k = 100）；`results/phase8/ablation/superseded_lambda/` 的 λ 成像紀錄（CB 列改存
+解碼器均值之前，同 id 已以均值成像重跑）；`results/phase8/archive/` 的矩陣外紀錄（舊主設定的 τ 掃描與 gauss、舊變體
+`cvae_cb_pixel_bern`）。它們依「不刪除、只搬移」保留，表格只列出它們，不進任何統計。
 
 實測時間（由 `aggregate.py` 從 `results/` 加總，標記之間不手動編輯）：
 
@@ -212,7 +225,7 @@ bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 - judge：30 秒（`results/reference/judge.json`）
 - 矩陣 153 格的生成：56.99 GPU-小時（各格 `generation.generation_seconds` 加總）
 - 矩陣 44 格的評估：0.10 GPU-小時（各格 end − start 減去生成秒數）；其餘 109 格的 JSON 在 CHANGELOG `-74` 修正前寫出、沒有評估時間，執行日誌的量測見 `-72`
-- 以上合計：**62.81 GPU-小時**（不含未計時的 reference 其餘部分與圖表）
+- 以上合計：**62.81 GPU-小時**，只含上面列出的項目；消融矩陣、變體網路、似然、穩健性重打分、未計時的 reference 其餘部分與圖表另計，各 phase 的時數在 CHANGELOG 的 `audit` 條目
 <!-- /aggregate:measured-time -->
 
 在一台新機器上：
@@ -228,7 +241,7 @@ bash scripts/reproduce.sh --dry-run
 ## 沒有做的事（`plan.md` §8）
 
 - 任何兩個變因的組合（潛空間裡的 DiT、DiT 配 Flow Matching、SD3 式的整合）。
-- Phase 8 的四個設定（E、F、F0、C-link）以外的 VAE 與 GAN：2013 年 MLP VAE 的複刻（E0）、Stacked MNIST 的 mode 計數、birthday paradox 支撐集估計、Parzen window 似然、多 judge 的穩健性欄、更大的或 ResNet 的 GAN；學習的變異數、其他雜訊排程、高階 ODE 解算器、協定裡 η > 0 的 DDIM。
+- Phase 8 的四個設定（E、F、F0、C-link）以外的 VAE 與 GAN：2013 年 MLP VAE 的複刻（E0）、Stacked MNIST 的 mode 計數、birthday paradox 支撐集估計、Parzen window 似然、更大的或 ResNet 的 GAN；學習的變異數、其他雜訊排程、高階 ODE 解算器、協定裡 η > 0 的 DDIM。Phase 9 的特徵空間穩健性紀錄是作者核准的例外（`plan.md` §4.7 第 6 項）：它們在本倉庫訓練的空間裡重打分已存的集合，自成一張表，不改任何協定欄位。
 - 感知或對抗式的自編碼器損失、VQ 潛碼。
 - Inception FID、DINO 或 CLIP 特徵、任何預訓練網路；其他資料集或解析度。
 - 逐模型的超參數調整；混合精度的訓練或取樣。
@@ -242,14 +255,17 @@ bash scripts/reproduce.sh --dry-run
 | 主表（各設定 mean ± std，加未銳利化操作點表與參考列） | `results/tables/main_table.md`、`main_table.csv`、`unsharpened.csv` |
 | 每格一列的完整紀錄 | `results/tables/all_cells.csv` |
 | Phase 8：等效 w、消融格位（含 E-lik 摘要）、VAE 似然 | `results/tables/equivalent_w.{md,csv}`、`ablation.{md,csv}`、`vae_likelihood.md` |
+| Phase 9：特徵空間的穩健性（各空間的參考列、五條主張的 τ-b 與判定句） | `results/tables/robustness.{md,csv}` |
 | Phase 8 的原始紀錄：消融格位與變體的訓練摘要、VAE 的似然 | `results/phase8/ablation/cells/`、`results/phase8/ablation/train/`、`results/phase8/vae_likelihood/` |
+| Phase 9 的原始紀錄：每個空間每一格的重打分、各空間的參考列 | `results/robustness/{space}/`、`results/robustness/reference/` |
+| 不屬於任何矩陣、依「不刪只搬」保留的舊紀錄 | `results/phase8/ablation/superseded_lambda/`、`results/phase8/archive/`、`figures/archive/` |
 | 單一格位的所有原始數字 | `results/cells/{cell_id}.json` |
 | 訓練摘要與損失曲線 | `results/train/*.json` |
-| 天花板、judge、metric sanity、損失地板、參數配平、二值化的地板與天花板 | `results/reference/*.json` |
+| 天花板、judge、metric sanity、損失地板、參數配平、二值化的地板與天花板、GAN 探針的 null、模糊參考 | `results/reference/*.json` |
 | 所有的圖與說明 | `figures/index.html` |
 | 設計、協定常數、實驗矩陣、各 phase 的驗收條件（規範文件） | `plan.md` |
 | Phase 8 的提案：查證、成本、作者的決定 | `plan-vae-gan.md` |
-| 程式怎麼寫：每個模組與腳本的走讀（v1.0／Phase 7 的狀態，Phase 8 未維護） | `IMPLEMENTATION.md` |
+| 程式怎麼寫：每個模組與腳本的走讀（v1.0 的走讀，加上 Phase 8–9 的增補章） | `IMPLEMENTATION.md` |
 | 每個數字怎麼來的、當時怎麼解讀 | `CHANGELOG.md` |
 
 表格與圖一律由 `scripts/aggregate.py` 與 `scripts/figures.py` 產生，不手動編輯（`plan.md` §2.3 第 4 條）。

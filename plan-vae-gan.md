@@ -3,6 +3,8 @@
 > 2026-09-13 查證後的修訂：§0 與 §1 Q1／Q5 的四處數字依 `results/` 改正（祖先取樣與 DDIM-50 的生成秒數、「擴散」的 FD 範圍、coverage 的判準），C-link 的模型名由 `ae_s0` 改為 `ae_prior_latent`（checkpoint 仍是 `ae_s0.pt`），IWAE 的成本估計上修。實際的檔案切分、commit 順序、閘門門檻與 protocol constant 以 `plan.md` §5 Phase 8 與 §4.9 為準；本檔是提案紀錄，不是規範。
 >
 > 2026-09-14 閘門 G-E(iii) 之後的修訂：E 的主似然改為 Bernoulli 配動態二值化（模型名 `cvae_bern_pixel`），continuous Bernoulli 降為 E-lik 的消融變體（沿用 `cvae_cb_pixel` 之名，紀錄搬到 `results/phase8/ablation/`）；理由、算式與搬移的檔案見 CHANGELOG `2026-09-14-12`。本文其餘關於 CB 的敘述保留提案原貌。
+>
+> 2026-09-14 Phase 9 的補註：本檔是 Phase 8 的提案紀錄，規範一律以 `plan.md` 為準。成本估計、43 格的消融矩陣（Phase 8 結束時 48 格，Phase 9 後 72 格）、閘門門檻與 E 以 continuous Bernoulli 為主的敘述，都已被 `plan.md` §5 Phase 8、§4.9 與 §6 取代；附錄 B 的「（填入實測）」欄沒有回填，實測數字在 CHANGELOG `2026-09-14-23` 到 `-28`。文中引用的 `next-directions-2026-09-13.md` 與代碼 R7、R11 不在本倉庫；「state 檔」是倉庫外的現況筆記 `project-state-2026-09-13.md`。
 
 本檔是 `plan.md` 的 Phase 8 提案（「歷史基準」），格式比照 `plan.md` 與 `project-state-2026-09-13.md`（下稱 state 檔）：
 每個設定有定義、比較對象、協定常數、stop gate、成本與決定性結果；論文主張全部經 PDF 逐條查證（附錄 A），

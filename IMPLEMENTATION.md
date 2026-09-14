@@ -1,7 +1,7 @@
 # genlab 程式細節與訓練流程
 
 本文件走讀倉庫裡的每一個模組與腳本，說明四個擴散網路是怎麼被程式訓練出來、
-怎麼取樣、怎麼被評估成 108 格的結果。它與其他三份文件的分工：
+怎麼取樣、怎麼被評估成 108 格的結果（v1.0）；Phase 8 的 VAE 與 GAN、Phase 9 的穩健性與收尾整理見第 16 節。它與其他三份文件的分工：
 
 | 文件 | 角色 |
 |---|---|
@@ -28,7 +28,7 @@ src/genlab/
   config.py            所有協定常數的唯一定義點；Profile 與 smoke profile
   data.py              MNIST 載入、[-1, 1] 與 uint8 互換、類別平衡子集、批次迭代
   utils.py             執行環境、derive_seed、metadata 區塊、JSON 讀寫、ClipStats、計時
-  matrix.py            108 格的枚舉、cell id 文法、全部推導種子
+  matrix.py            主矩陣（v1.0 的 108 格，Phase 9 後 153 格）與消融矩陣的枚舉、cell id 文法、全部推導種子
   training.py          四個擴散網路共用的訓練迴圈（AdamW、EMA、checkpoint、續跑、快照鉤子）
   generate.py          一個格位的生成集合：批次取樣、clamp 與 uint8 量化、sidecar JSON
   nn/
@@ -59,10 +59,10 @@ scripts/
   train_ae.py          訓練自編碼器、量 scale_factor、重建閘門
   sample.py            從 checkpoint 取樣成 10×8 網格
   evaluate.py          一個 cell id → 生成（若缺）→ 評估 → cell JSON
-  run_matrix.py        108 格的執行器：--list / --dry-run / --run / --missing
+  run_matrix.py        兩個矩陣的執行器：--list / --dry-run / --run / --missing [--ablation]
   figures.py           V 系列圖（讀 checkpoint 與生成集）
   aggregate.py         表格、F 系列圖、index.html（只讀 results/）
-  reproduce.sh         七個階段的固定順序
+  reproduce.sh         十個階段的固定順序（v1.0 七個，Phase 8 加兩個、Phase 9 加一個）
 tests/                 25 個測試檔，CPU、合成資料
 results/               cells/ train/ reference/ tables/（JSON 與表格入版控）
 figures/               PNG、figures_log.json、index.html（入版控）
@@ -84,7 +84,7 @@ scripts/evaluate.py --cell {cell_id}
    generate.generate_set(sampler)  -> generated/{cell_id}.pt (uint8) + .json (sidecar, git_commit)
    eval.report.evaluate_generated_set -> results/cells/{cell_id}.json   [永不覆寫]
         |
-        |  scripts/run_matrix.py --run   對 108 格逐一以子行程呼叫 evaluate.py，已有 JSON 者跳過
+        |  scripts/run_matrix.py --run   對矩陣的每一格以子行程呼叫 evaluate.py，已有 JSON 者跳過
         v
 scripts/aggregate.py   只讀 results/  -> results/tables/*, figures/F*.png, figures/index.html, README 標記區塊
 scripts/figures.py     讀 checkpoint 與 generated/ -> figures/V*.png, figures/figures_log.json
@@ -646,7 +646,7 @@ posterior_coef_xt = (1.0 - alphas_cumprod_prev) * torch.sqrt(alphas) / (1.0 - al
 
 存的屬性（全部 (T,)）：`betas`、`alphas`、`alphas_cumprod`、`alphas_cumprod_prev`、
 `sqrt_alphas_cumprod`、`sqrt_one_minus_alphas_cumprod`、`posterior_variance`、
-`posterior_log_variance`（`clamp_min(1e-20)` 後取 log）、`posterior_coef_x0`、`posterior_coef_xt`。
+`posterior_coef_x0`、`posterior_coef_xt`（v1.0 另有一個沒有人讀的 `posterior_log_variance`，Phase 9 刪除）。
 索引約定 t ∈ 0..T−1 且 ᾱ_{−1} := 1，於是 β̃_0 = 0（t = 0 不加雜訊），DDIM 最後一步的 ᾱ_prev 也良定義。
 
 方法：
@@ -1383,7 +1383,7 @@ for model, sampler, step_values, w_values in families:
     for steps in step_values: for w in w_values: for train_seed in TRAIN_SEEDS: ...
 ```
 
-合計 108 格。
+合計 108 格；Phase 8 的五族與 Phase 9 的 C-link 種子接在後面，主矩陣共 153 格（第 16.5 節）。
 
 ### 11.2 `scripts/run_matrix.py`
 
@@ -1413,7 +1413,7 @@ for model, sampler, step_values, w_values in families:
 
 `set -euo pipefail`、`cd` 到倉庫根、`export PYTHONUTF8=1`（Windows 上 Python 被導向管線時預設
 用 ANSI 代碼頁）。旗標 `--dry-run`（只列指令與估時）、`--from STAGE`（從某階段接到最後）。
-`run()` 印 `+ 指令`，非 dry-run 才執行；任何一步非零就停在那裡。七個階段：
+`run()` 印 `+ 指令`，非 dry-run 才執行；任何一步非零就停在那裡。v1.0 的七個階段（Phase 8 與 9 另加三個，見第 16.10 節）：
 
 1. `env`：`env_check.py`。
 2. `reference`：`reference.py --judge` → `model_report.py --model ddpm_unet_pixel` →
@@ -1426,7 +1426,7 @@ for model, sampler, step_values, w_values in families:
 7. `aggregate`：`aggregate.py`。
 
 估時只讀 `results/` 與 `figures/` 裡已記錄的秒數，沒有紀錄就說沒有。fresh clone 裡
-`results/cells/` 是版控的，矩陣 108 格會全部被跳過；要從零重現得先在一個說明理由的 commit
+`results/cells/` 是版控的，主矩陣（Phase 9 後 153 格）與消融（72 格）會全部被跳過；要從零重現得先在一個說明理由的 commit
 裡刪掉 `results/cells/` 與 `generated/`。
 
 ---
@@ -1516,7 +1516,7 @@ F 系列各圖讀什麼（`valid_cells()` 先排除 `valid: false`）：
 | `test_seeds.py` | `derive_seed` 決定性、不同鍵不同值、落在 numpy 的範圍內；天花板三個索引的種子互異；`gen_seed` 不依 steps 與 w；`tstr_seed` 逐格不同 |
 | `test_utils.py` | `metadata_block` 有 §4.8 全部的鍵且拒絕未知種子欄位、`write_json` 拒絕覆寫、排程端點隨 T 縮放、smoke profile 小但不退化、分類器只 pool 兩次 |
 | `test_data.py` | 值域與形狀、子集平衡與決定性、uint8 往返（其中四條需要已下載的 MNIST，缺檔時略過） |
-| `test_matrix.py` | 恰好 108 格、id 唯一、每個 id 解析得回去、`format_w` 拒絕 2.25 |
+| `test_matrix.py` | 153 格（前 108 與前 147 個 id 逐字凍結）、id 唯一、每個 id 解析得回去、`format_w` 拒絕 2.25 |
 | `test_unet.py` | 正弦嵌入的形狀、接受 float、能分辨相鄰時間步；類別嵌入有 null token；標籤丟棄逐樣本且命中機率；條件是時間與類別的和；注意力等於樸素逐頭迴圈且初始化為恆等；`Upsample` 能對齊奇數尺寸；(B, 1, 28, 28) 與 (B, 4, 7, 7) 的輸出形狀；初始化輸出為 0；skip 全部消耗；參數量在預期範圍 |
 | `test_dit.py` | `unpatchify(patchify(x)) == x` 且列優先；位置嵌入每 patch 一列、維度須為 4 的倍數、是 buffer 不是參數；每個 block 初始化恆等、整個網路輸出恰為 0、只歸零 gate 不夠；`modulate` 在 0 時恆等；LayerNorm 無 affine；depth 與參數量線性；注意力對照、跨 token 混合、拒絕不可整除的頭數 |
 | `test_autoencoder.py` | 編解碼形狀、KL 在 μ = 0、log σ² = 0 時為 0 且與手算相符 |
@@ -1538,7 +1538,7 @@ F 系列各圖讀什麼（`valid_cells()` 先排除 `valid: false`）：
 | `test_figures.py` | 每張 V／F 圖的檔案存在、`index.html` 的每個 `src`／`href` 可達且無外部資源、`portable.html` 全內嵌、viewport meta、聚合函數對假種子的平均與 std |
 | `test_aggregate_final.py` | `main_table.csv` 欄名、README 的主表區塊與 `main_table.md` 逐字相同、慢 epoch 警告的門檻 |
 | `test_cli.py` | 每支腳本 `--help` 建得起來 |
-| `test_reproduce.py` | `reproduce.sh --dry-run` 列出七個階段、未知階段退出 2 |
+| `test_reproduce.py` | `reproduce.sh --dry-run` 依序列出十個階段、未知階段退出 2 |
 | `test_smoke.py` | 見下 |
 
 ### 13.3 `test_smoke.py` 的五條端到端
@@ -1570,8 +1570,8 @@ F 系列各圖讀什麼（`valid_cells()` 先排除 `valid: false`）：
    smoke 排程是否到雜訊由 `test_smoke.py` 的斷言（`sqrt_alphas_cumprod[-1] < 0.01`）把關。
 2. **`reference.py --all` 的順序**：docstring 寫 judge → ceiling → sanity，程式實際是
    judge → ceiling → floors → sanity。對結果無影響（floors 不依賴 judge），但讀日誌時要知道。
-3. **`generation_batch = 250` 而非 §4.6 的 1000**：理由記在 `EvalConfig` 的 docstring，實際批次
-   寫進每格的 `generation.generation_batch`。§4.6 允許減半並記錄。
+3. **`generation_batch = 250`**：理由記在 `EvalConfig` 的 docstring，實際批次寫進每格的
+   `generation.generation_batch`。plan.md 的 §3.1 與 §4.6 原本寫 1000，Phase 9 改成 250。
 4. **smoke 的訓練子集是 510 張不是 512**：`train_images = 512` 經 `// 10` 後每類 51 張。
    `train_ae.py` 的 smoke 子集是另外寫死的每類 32 / 16 張，不讀 `train_images`。
 5. **`LatentWrapper.latent_shape` 的 7×7 寫死**，對應編碼器固定的兩次 stride-2；換 `image_size`
@@ -1673,3 +1673,93 @@ euler_sample    (model,           shape, labels, *, steps, w, generator, device,
 全部 `@torch.no_grad()`，全部檢查 `x.shape[0] == labels.shape[0]`，全部回傳未 clamp 的張量，
 全部經 `guided_prediction` 取預測。`on_step` 在 DDPM/DDIM 傳擴散時間步，在 Euler 傳已完成步數。
 `x_init` 對 DDPM/DDIM 是 x_T，對 Euler 是 x_0；同一個高斯抽樣位在路徑的相反兩端。
+
+---
+
+## 16. Phase 8 與 Phase 9 的增補
+
+第 1 到 15 節描述 v1.0（Phase 7 定案）的程式。本節補上之後兩個 phase 加進來的模組與腳本，順序與前面相同：
+先登錄表與網路，再訓練、取樣、矩陣、參考值、評估的延伸，最後是表與圖、歸檔與重現。這裡同樣只描述程式行為，
+量測值一律在 `results/` 與 CHANGELOG。
+
+### 16.1 登錄表：`src/genlab/registry.py`
+
+每個模型名對應一個 `ModelSpec`：家族（`diffusion`、`vae`、`gan`、`ae_prior`）、訓練目標、操作空間、允許的取樣器、
+主表用的 (取樣器, 步數)、視覺化取樣器、checkpoint 的檔名與種子規則、取樣器輸出到像素的轉換（`identity`、
+`decode_latent`、`unit_to_signed`）與旋鈕。腳本不再用模型名比對字串，一律問登錄表：`build_network` 建網路、
+`load_trained` 載 EMA 權重與需要的自編碼器、`build_sampler` 組出取樣器（`gauss`／`gmm` 在這裡就地擬合事後密度）、
+`sample_shape` 與 `pixel_transform` 告訴 `generate_set` 取樣器在哪個空間。消融變體也是模型名：`config_for` 把
+`matrix.VARIANTS` 的覆寫套進對應的設定區塊，`gan_config_for` 是 F0 走 `profile.gan2014`、其餘走 `profile.gan` 的唯一出處。
+
+### 16.2 設定 E：`nn/vae.py`、`baselines/vae.py`、`scripts/train_vae.py`
+
+`CVAE` 是 M2 式的類別條件卷積 VAE：編碼器看影像加十個 one-hot 常數通道，輸出 (μ, log σ²)；解碼器看 z 與標籤嵌入，
+輸出 logits ℓ。似然與資料表示法成對地住在 `baselines/vae.py`：Bernoulli 配動態二值化（主設定）、continuous
+Bernoulli 配灰階、去量化或扭曲、單一 σ 的高斯；`prepare_inputs` 決定編碼器看什麼、似然給什麼打分。`decode` 回解碼器
+均值：Bernoulli 與高斯是 σ(ℓ)，continuous Bernoulli 是 μ(λ)，扭曲變體再以 f_γ⁻¹ 映回 [0, 1]。`train_vae.py` 走共用的
+`training.train()`；訓練完算閘門 G-E(ii) 的統計量與保險絲（|ℓ| 的 99 百分位、每像素重建對數似然）寫進摘要。
+`--likelihood` 算測試集的 ELBO 與類別邊際的 IWAE（k 不是協定值時檔名帶 `_k{k}`），`--gate` 對既有 checkpoint
+重算閘門並寫回摘要。
+
+### 16.3 設定 F 與 F0：`nn/gan.py`、`baselines/gan.py`、`training_gan.py`、`scripts/train_gan.py`
+
+F 是 DCGAN 尺度的條件 GAN：生成器用條件 BatchNorm、判別器用投影式條件與 spectral normalization（冪迭代自己寫）。
+F0 是 2014 年的 MLP 條件 GAN（maxout、SGD 動量排程、原版損失）。損失與正則項（hinge、非飽和、minimax、R1、正交）在
+`baselines/gan.py`。`training_gan.train_gan` 是另一個迴圈：每次 G 更新前走 n_dis 次 D 更新、生成器 EMA、每個
+epoch 在 judge 空間量一次固定 z 的 FD 探針、結束前重算 EMA 生成器的 standing statistics；checkpoint 的 `ema` 就是
+取樣用的生成器，所以其他腳本讀 GAN 與讀其他網路的方式相同。閘門 G-F(iii) 的漂移量 B 由 `fd_stability_statistics`
+從 `fd_curve` 算出，`--gate` 對既有摘要重算。
+
+### 16.4 一次前向的取樣器與事後密度：`baselines/samplers.py`、`baselines/density.py`
+
+四個一次前向的取樣器與擴散取樣器共用 `(shape, labels, 旋鈕值, generator, device)` 的呼叫：`prior`（先驗乘上溫度 τ）、
+`direct`（截斷常態的反 CDF，閾值 ψ）、`gauss` 與 `gmm`（在訓練集的後驗均值上逐類擬合全共變異高斯或對角 GMM，
+種子 `fit_seed(model, train_seed)`）。同一個 `gen_seed` 在不同旋鈕值下抽到同一批雜訊，影像逐張配對。
+
+### 16.5 旋鈕文法與兩個矩陣：`matrix.py`
+
+cell id 推廣成 `{model}-{sampler}{steps}-{knob}{value}-s{seed}`，旋鈕由取樣器決定（w、τ、ψ），一次前向的步數寫 1，
+ψ = ∞ 寫 `psiinf`；`Cell.of` 以旋鈕名建格位，舊的 `Cell(model, sampler, steps, w, seed)` 仍可用。`build_matrix()`
+的前 108 格是 v1.0 的七族，接著是 Phase 8 的 E、E 的 gmm、F、F0、C-link，最後是 Phase 9 的 C-link 種子 1、2；
+測試逐字凍結前 147 個 id。`build_ablation_matrix()` 由 `VARIANTS` 與 `E_LIK_VARIANTS` 產生，寫到
+`results/phase8/ablation/`，不進主表、F1–F10 與等效 w 表。
+
+### 16.6 參考值的增補：`scripts/reference.py`
+
+`--binarise`（E 家族的域偏移地板與二值化的 TSTR 天花板）、`--probe-null`（GAN 探針的 null 與探針自己的地板）、
+`--blur`（模糊的真實影像在 judge 空間的 PRDC）。Phase 9 把三段共用的計算抽成函式：`train_judge_network`（judge 的
+配方，種子與架構由呼叫端給）、`blur_rows` 與 `binarise_shift_row`（對任何有 `embed` 的空間算參考列）。
+`--robust-spaces` 用它們訓練 `judge_s1` 與 `judge_f64`、擬合像素 PCA，並把五個空間各自的參考列寫到
+`results/robustness/reference/`；已經存在的 judge 與 PCA 不重訓，協定 judge 的參考列另與 `results/reference/` 比對。
+
+### 16.7 特徵空間的穩健性：`eval/feature_spaces.py`、`scripts/rescore.py`
+
+`feature_spaces.py` 定義五個空間（協定 `judge`、`judge_s1`、`judge_f64`、`ae_s1`、`pixel_pca`）：分類器空間就是
+`Classifier`，`EncoderSpace` 取自編碼器的後驗均值攤平，`PixelPCASpace` 在 float64 下投影到主成分上；三者都有
+`embed`，所以 `nn.classifier.embed` 與 `report.feature_metrics` 原樣適用。`feature_block` 是 `feature_metrics` 的
+同一個算式，只是真實測試集的特徵由呼叫端算好傳進來；`agreement` 比對協定 judge 的重打分與 cell JSON。
+`rescore.py` 只經 `generate.load_generated` 讀集合、絕不補生成、紀錄永不覆寫；無條件的格位在每個空間都用協定
+judge 的預測分組；`--check` 在容差之內才通過。
+
+### 16.8 表、圖與檢視頁：`scripts/aggregate.py`、`scripts/figures.py`
+
+Phase 8 加了主表的 E、F 列與未銳利化操作點表、等效 w 表、消融表（含 E-lik 的三種子摘要與 λ 對均值的成像對照、
+矩陣外的歸檔紀錄）、VAE 似然表、F9 與 F10。Phase 9 加了 `robustness.{md,csv}`：把一個空間的紀錄蓋在 cell JSON 上
+（TSTR 不動，TRTS 只有分類器空間有），用既有的列選擇函式算次序，對協定 judge 算 Kendall τ-b 並寫判定句。
+檢視頁補上主表、格位瀏覽器（連到 V2、V11、V12 的既有檔案）與無效格位清單。兩支腳本的 `--smoke` 改寫到
+`figures/smoke/` 與 `results/tables/smoke/`，不再碰追蹤中的正式輸出。
+
+### 16.9 歸檔：不刪除，只搬移
+
+不屬於任何矩陣的紀錄依作者的規則只搬不刪：同 id 已以解碼器均值重跑的 λ 成像紀錄在
+`results/phase8/ablation/superseded_lambda/`，其餘矩陣外的紀錄（舊主設定的 τ 掃描與 gauss、舊變體
+`cvae_cb_pixel_bern` 的格位、訓練摘要與似然）在 `results/phase8/archive/`，對應的生成集合在
+`generated/superseded_lambda/` 與 `generated/archive/`，沒有任何圖索引的舊圖在 `figures/archive/`。
+`aggregate.py` 列出這些紀錄並標上「歸檔」，不進任何統計。
+
+### 16.10 `scripts/reproduce.sh` 的十個階段
+
+`env → reference → ae → train → baselines → matrix → ablation → robustness → figures → aggregate`。`baselines`
+訓練 E、F、F0 的三個種子並算 E 的似然；`ablation` 的變體與種子清單由 `matrix.py` 列出（Python 對管線寫出的 CRLF
+先去掉，否則每行最後一個種子的存在檢查會落空）；`robustness` 訓練 `ae_s1`（重建閘門只記錄不擋）、跑
+`reference.py --robust-spaces`、兩個矩陣各重打分一次並 `--check`。

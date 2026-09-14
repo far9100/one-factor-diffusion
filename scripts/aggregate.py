@@ -609,7 +609,7 @@ def main_table_body(cells: list[dict], w_main: float, evaluation=None) -> list[s
         f"擴散設定在 {knob_text('w', w_main)} 上；E（VAE）在 {knob_text('tau', tau_main)}、"
         f"F（GAN）在 {knob_text('psi', psi_main)}（不截斷）上，各是自己家族的未銳利化點。",
         "三個旋鈕的值不互相比較，比較的是同一套協定下的指標（plan.md §4.2）；E、F 與擴散模型",
-        "不配平參數與訓練預算，是各自家族的典型規模（§1.2）。",
+        "不配平參數量，是各自家族的典型規模（§1.2）；訓練預算則相同（§4.5）。",
         "",
         "指標的注意事項（plan.md §4.7 第 3 項）：FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的",
         "256 維特徵空間裡，只在本專案內部可比，**不能**與論文的 Inception-FID 或 DINO 數字比較。",
@@ -797,7 +797,10 @@ def measured_time_lines(cells: list[dict]) -> list[str]:
         train_total + (ae_seconds or 0.0) + (judge_seconds or 0.0) + generation
         + (sum(evaluation) if evaluation_recorded else 0.0)
     )
-    lines.append(f"- 以上合計：**{hours(total)}**（不含未計時的 reference 其餘部分與圖表）")
+    lines.append(
+        f"- 以上合計：**{hours(total)}**，只含上面列出的項目；消融矩陣、變體網路、似然、穩健性重打分、"
+        "未計時的 reference 其餘部分與圖表另計，各 phase 的時數在 CHANGELOG 的 `audit` 條目"
+    )
     return lines
 
 
