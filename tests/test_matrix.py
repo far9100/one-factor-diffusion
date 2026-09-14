@@ -89,8 +89,8 @@ def test_family_counts_match_section_6() -> None:
     assert counts[("ddpm_unet_latent", "ancestral")] == 18
     assert counts[("ddpm_dit_pixel", "ancestral")] == 18
     # Phase 8：E 的 τ 掃描 15 + GMM 先驗 3、F 的 ψ 掃描 15、F0 3、C-link 三種先驗各 1
-    assert counts[("cvae_cb_pixel", "prior")] == 15
-    assert counts[("cvae_cb_pixel", "gmm")] == 3
+    assert counts[("cvae_bern_pixel", "prior")] == 15
+    assert counts[("cvae_bern_pixel", "gmm")] == 3
     assert counts[("cgan_sn_pixel", "direct")] == 15
     assert counts[("cgan_mlp2014_pixel", "direct")] == 3
     assert counts[("ae_prior_latent", "prior")] == 1
@@ -111,13 +111,13 @@ def test_axis_assignment() -> None:
     assert axis_of("fm_unet_pixel", "euler") == "B"
     assert axis_of("ddpm_unet_latent", "ancestral") == "C"
     assert axis_of("ddpm_dit_pixel", "ancestral") == "D"
-    assert axis_of("cvae_cb_pixel", "prior") == "E"
-    assert axis_of("cvae_cb_pixel", "gmm") == "E"
+    assert axis_of("cvae_bern_pixel", "prior") == "E"
+    assert axis_of("cvae_bern_pixel", "gmm") == "E"
     assert axis_of("cgan_sn_pixel", "direct") == "F"
     assert axis_of("cgan_mlp2014_pixel", "direct") == "F0"
     assert axis_of("ae_prior_latent", "gauss") == "C-link"
     # 變體繼承基底的 axis
-    assert axis_of("cvae_cb_pixel_dz2", "prior") == "E"
+    assert axis_of("cvae_bern_pixel_dz2", "prior") == "E"
     assert axis_of("cgan_sn_pixel_noema", "direct") == "F"
     with pytest.raises(ValueError):
         axis_of("ddpm_dit_pixel", "ddim")  # 不在矩陣裡的組合
@@ -132,8 +132,8 @@ def test_cell_id_shape() -> None:
 
 def test_new_cell_ids_match_section_4_8() -> None:
     """plan.md §4.8 列出的 Phase 8 示例 id。"""
-    assert Cell.of("cvae_cb_pixel", "prior", 1, "tau", 1.0, 0).cell_id == "cvae_cb_pixel-prior1-tau1.0-s0"
-    assert Cell.of("cvae_cb_pixel", "gmm", 1, "tau", 1.0, 1).cell_id == "cvae_cb_pixel-gmm1-tau1.0-s1"
+    assert Cell.of("cvae_bern_pixel", "prior", 1, "tau", 1.0, 0).cell_id == "cvae_bern_pixel-prior1-tau1.0-s0"
+    assert Cell.of("cvae_bern_pixel", "gmm", 1, "tau", 1.0, 1).cell_id == "cvae_bern_pixel-gmm1-tau1.0-s1"
     assert Cell.of("cgan_sn_pixel", "direct", 1, "psi", math.inf, 1).cell_id == "cgan_sn_pixel-direct1-psiinf-s1"
     assert (
         Cell.of("cgan_mlp2014_pixel", "direct", 1, "psi", math.inf, 2).cell_id
@@ -145,12 +145,12 @@ def test_new_cell_ids_match_section_4_8() -> None:
 
 def test_knob_round_trip_including_infinity() -> None:
     for cell_id, knob, value in [
-        ("cvae_cb_pixel-prior1-tau0.7-s2", "tau", 0.7),
-        ("cvae_cb_pixel-prior1-tau0.85-s1", "tau", 0.85),
+        ("cvae_bern_pixel-prior1-tau0.7-s2", "tau", 0.7),
+        ("cvae_bern_pixel-prior1-tau0.85-s1", "tau", 0.85),
         ("cgan_sn_pixel-direct1-psiinf-s0", "psi", math.inf),
         ("cgan_sn_pixel-direct1-psi2.0-s1", "psi", 2.0),
         ("ddpm_unet_pixel-ddim50-w2.0-s0", "w", 2.0),
-        ("cvae_cb_pixel_dz200-prior1-tau1.0-s0", "tau", 1.0),
+        ("cvae_bern_pixel_dz200-prior1-tau1.0-s0", "tau", 1.0),
     ]:
         cell = parse_cell_id(cell_id)
         assert (cell.knob, cell.value) == (knob, value)
@@ -189,13 +189,13 @@ def test_format_knob_value_uses_the_shortest_exact_representation() -> None:
 def test_tau_grid_is_representable() -> None:
     """§4.9 的 tau_grid 有 0.85：一位小數表示不了它，這正是文法允許第二位小數的原因。"""
     cfg = default_profile().evaluation
-    ids = [Cell.of("cvae_cb_pixel", "prior", 1, "tau", tau, 0).cell_id for tau in cfg.tau_grid]
+    ids = [Cell.of("cvae_bern_pixel", "prior", 1, "tau", tau, 0).cell_id for tau in cfg.tau_grid]
     assert ids == [
-        "cvae_cb_pixel-prior1-tau0.5-s0",
-        "cvae_cb_pixel-prior1-tau0.7-s0",
-        "cvae_cb_pixel-prior1-tau0.85-s0",
-        "cvae_cb_pixel-prior1-tau1.0-s0",
-        "cvae_cb_pixel-prior1-tau1.2-s0",
+        "cvae_bern_pixel-prior1-tau0.5-s0",
+        "cvae_bern_pixel-prior1-tau0.7-s0",
+        "cvae_bern_pixel-prior1-tau0.85-s0",
+        "cvae_bern_pixel-prior1-tau1.0-s0",
+        "cvae_bern_pixel-prior1-tau1.2-s0",
     ]
     assert [parse_cell_id(i).value for i in ids] == list(cfg.tau_grid)
 
@@ -206,9 +206,9 @@ def test_parse_rejects_malformed_ids() -> None:
         "unknown_model-ddim50-w2.0-s0",        # 模型不在清單內
         "ddpm_unet_pixel-sde50-w2.0-s0",       # 取樣器不在清單內
         "ddpm_unet_pixel-ddim50-w2.0",         # 缺訓練種子
-        "cvae_cb_pixel-prior1-w1.0-s0",        # 旋鈕與取樣器不符
-        "cvae_cb_pixel-prior2-tau1.0-s0",      # 一次前向的取樣器 steps 必須是 1
-        "cvae_cb_pixel-prior1-tauinf-s0",      # 無限大只有 psi 可以用
+        "cvae_bern_pixel-prior1-w1.0-s0",        # 旋鈕與取樣器不符
+        "cvae_bern_pixel-prior2-tau1.0-s0",      # 一次前向的取樣器 steps 必須是 1
+        "cvae_bern_pixel-prior1-tauinf-s0",      # 無限大只有 psi 可以用
         "ddpm_unet_pixel-ddim50-psi2.0-s0",    # 擴散取樣器的旋鈕是 w
     ]:
         with pytest.raises(ValueError):
@@ -217,11 +217,11 @@ def test_parse_rejects_malformed_ids() -> None:
 
 def test_cell_constructor_rejects_inconsistent_knob_fields() -> None:
     with pytest.raises(ValueError):
-        Cell("cvae_cb_pixel", "prior", 1, 1.0, 0)  # 非 w 旋鈕卻給了 w
+        Cell("cvae_bern_pixel", "prior", 1, 1.0, 0)  # 非 w 旋鈕卻給了 w
     with pytest.raises(ValueError):
-        Cell("cvae_cb_pixel", "prior", 1, None, 0, knob="tau")  # 少了 knob_value
+        Cell("cvae_bern_pixel", "prior", 1, None, 0, knob="tau")  # 少了 knob_value
     with pytest.raises(ValueError):
-        Cell("cvae_cb_pixel", "prior", 1, 1.0, 0, knob="tau", knob_value=1.0)  # 兩個都給
+        Cell("cvae_bern_pixel", "prior", 1, 1.0, 0, knob="tau", knob_value=1.0)  # 兩個都給
 
 
 def test_nfe_accounts_for_guidance_and_one_shot_samplers() -> None:
@@ -232,7 +232,7 @@ def test_nfe_accounts_for_guidance_and_one_shot_samplers() -> None:
     # 一次前向的取樣器沒有 guidance，NFE 恆為 1（§4.6）
     assert Cell.of("cgan_sn_pixel", "direct", 1, "psi", 2.0, 0).nfe == 1
     assert Cell.of("cgan_sn_pixel", "direct", 1, "psi", math.inf, 0).nfe == 1
-    assert Cell.of("cvae_cb_pixel", "gmm", 1, "tau", 1.0, 0).nfe == 1
+    assert Cell.of("cvae_bern_pixel", "gmm", 1, "tau", 1.0, 0).nfe == 1
     assert all(c.nfe == 1 for c in build_matrix() if c.sampler in ONE_SHOT_SAMPLERS)
 
 

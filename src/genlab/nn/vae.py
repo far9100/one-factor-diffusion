@@ -3,14 +3,17 @@
 p(y) = 1/10、p(z) = N(0, I)、解碼器 p(x | y, z)、編碼器 q(z | x, y)。
 
 網路只負責形狀：編碼器把影像與 10 個 one-hot 常數通道一起卷成 (μ, log σ²)，
-解碼器把 [z ⊕ Embedding(y)] 放大回 28×28 的 **logits** ℓ。似然（continuous Bernoulli、
-Bernoulli、高斯）與 ELBO 全在 `baselines/vae.py`，因為它們是「怎麼給這些 logits 打分」，
-不是網路的一部分——三個消融變體共用同一個網路、只換似然，正是這個分工的用意。
+解碼器把 [z ⊕ Embedding(y)] 放大回 28×28 的 **logits** ℓ。似然（Bernoulli、continuous Bernoulli、
+高斯）與資料表示法（動態二值化、灰階、去量化、扭曲）全在 `baselines/vae.py`，因為它們是
+「怎麼給這些 logits 打分」，不是網路的一部分——主設定與 E-lik 的消融變體共用同一個網路、
+只換似然與資料那一對，正是這個分工的用意。
 
-解碼器參數 λ = σ(ℓ) 是生成影像本身（§4.4：存的是 λ，不從 CB 抽樣）；`decode` 回 λ，
+解碼器參數 λ = σ(ℓ) 是生成影像本身（§4.4：存的是 λ，不抽樣）；`decode` 回 λ，
 `decode_logits` 回 ℓ 給似然用——似然在 logits 上算才不會在 λ 貼近 0／1 時失去精度。
+扭曲變體的 λ 活在 f_γ 的值域裡，`decode` 用 f_γ⁻¹ 映回原始的 [0, 1]。
 
-編碼器吃的是與其他網路相同的 [-1, 1] 影像；只有似然把目標映到 [0, 1]（§4.4）。
+編碼器看的是似然要打分的那個表示法（二值化、去量化、扭曲後的影像映到 [-1, 1]；灰階就是
+儲存的影像本身），由 `baselines.vae.prepare_inputs` 決定。
 """
 
 from __future__ import annotations
@@ -22,8 +25,26 @@ from torch import Tensor, nn
 from genlab.config import VAEConfig
 from genlab.nn.blocks import normalization
 
-LIKELIHOODS = ("cb", "bernoulli", "gaussian")
+LIKELIHOODS = ("bernoulli", "cb", "gaussian")
+DATA_MODES = ("binarise", "grey", "dequantise", "warp")
+# 似然與資料表示法必須成對：Bernoulli 只對二值資料是密度，連續似然不能吃二值化的資料。
+ALLOWED_PAIRS = {
+    "bernoulli": ("binarise",),
+    "cb": ("grey", "dequantise", "warp"),
+    "gaussian": ("grey", "dequantise", "warp"),
+}
 SPATIAL = 7  # 兩次 stride-2 之後的邊長：28 → 14 → 7
+
+
+def validate_vae_config(config: VAEConfig) -> None:
+    if config.likelihood not in LIKELIHOODS:
+        raise ValueError(f"未知似然 {config.likelihood!r}；可用的是 {LIKELIHOODS}")
+    if config.data not in DATA_MODES:
+        raise ValueError(f"未知的資料表示法 {config.data!r}；可用的是 {DATA_MODES}")
+    if config.data not in ALLOWED_PAIRS[config.likelihood]:
+        raise ValueError(f"似然 {config.likelihood!r} 不能配資料表示法 {config.data!r}（允許 {ALLOWED_PAIRS[config.likelihood]}）")
+    if not 0.0 <= config.warp_gamma < 0.5:
+        raise ValueError(f"warp_gamma 必須在 [0, 0.5) 內，收到 {config.warp_gamma}")
 
 
 def one_hot_channels(labels: Tensor, num_classes: int, height: int, width: int, dtype: torch.dtype) -> Tensor:
@@ -113,8 +134,7 @@ class CVAE(nn.Module):
     def __init__(self, config: VAEConfig | None = None) -> None:
         super().__init__()
         cfg = config if config is not None else VAEConfig()
-        if cfg.likelihood not in LIKELIHOODS:
-            raise ValueError(f"未知似然 {cfg.likelihood!r}；可用的是 {LIKELIHOODS}")
+        validate_vae_config(cfg)
         self.config = cfg
         self.encoder = CVAEEncoder(cfg)
         self.decoder = CVAEDecoder(cfg)
@@ -131,8 +151,16 @@ class CVAE(nn.Module):
         return self.decoder(z, labels)
 
     def decode(self, z: Tensor, labels: Tensor) -> Tensor:
-        """解碼器參數 λ = σ(ℓ) ∈ (0, 1)：就是生成影像（§4.4），`to_pixels` 再映到 [-1, 1]。"""
-        return torch.sigmoid(self.decoder(z, labels))
+        """解碼器參數 λ = σ(ℓ) ∈ (0, 1)：就是生成影像（§4.4），`to_pixels` 再映到 [-1, 1]。
+
+        扭曲變體的似然在 f_γ(x) = γ + (1 − 2γ)x 的值域上打分，λ 也活在那裡；
+        這裡用 f_γ⁻¹ 映回原始的 [0, 1]，生成影像才與其他模型在同一個域。
+        """
+        lam = torch.sigmoid(self.decoder(z, labels))
+        if self.config.data == "warp":
+            gamma = self.config.warp_gamma
+            lam = ((lam - gamma) / (1.0 - 2.0 * gamma)).clamp(0.0, 1.0)
+        return lam
 
     @staticmethod
     def reparameterise(mu: Tensor, logvar: Tensor, generator: torch.Generator | None = None) -> Tensor:
@@ -150,4 +178,13 @@ class CVAE(nn.Module):
         return self.decode_logits(z, labels), mu, logvar
 
 
-__all__ = ["CVAE", "CVAEDecoder", "CVAEEncoder", "LIKELIHOODS", "one_hot_channels"]
+__all__ = [
+    "ALLOWED_PAIRS",
+    "CVAE",
+    "CVAEDecoder",
+    "CVAEEncoder",
+    "DATA_MODES",
+    "LIKELIHOODS",
+    "one_hot_channels",
+    "validate_vae_config",
+]

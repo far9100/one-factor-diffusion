@@ -211,7 +211,7 @@ MAIN_CONFIGURATIONS = [
 # （§4.10）。F0 與 C-link 是診斷，不進主表（§1.2）；E／F 的旋鈕與 w 不同、不配平參數，
 # 表裡並列的是同一套協定下的指標，不是旋鈕值。
 MAIN_TABLE_ROWS = MAIN_CONFIGURATIONS + [
-    ("E: VAE", "cvae_cb_pixel", "prior", 1),
+    ("E: VAE", "cvae_bern_pixel", "prior", 1),
     ("F: GAN", "cgan_sn_pixel", "direct", 1),
 ]
 
@@ -489,6 +489,26 @@ def main_table_body(cells: list[dict], w_main: float, evaluation=None) -> list[s
             f"τ_mem {num(s.get('tau'), '.4f')}、null rate {num(s.get('null_rate'), '.4f')}"
         )
 
+    # E 家族的兩個參考數字（§4.7；`reference.py --binarise`）：E 在二值化的資料上訓練，
+    # 這兩行把「資料表示法本身」在 judge 空間與 TSTR 上造成的偏差量出來，E 的數字才有刻度。
+    shift_path = REFERENCE_DIR / "binarise_shift.json"
+    if shift_path.exists():
+        b = read_json(shift_path)
+        lines.append(
+            f"- 動態二值化的真實測試集對灰階真實測試集（E 家族在 judge 空間的域偏移地板）："
+            f"FD **{num(b.get('fd'), '.2f')}**、density {num(dig(b, 'prdc.density'), '.3f')}、"
+            f"coverage {num(dig(b, 'prdc.coverage'), '.3f')}、judge 讀二值化影像 {num(b.get('judge_accuracy'))}"
+        )
+    binarise_ceiling_path = REFERENCE_DIR / "binarise_ceiling.json"
+    if binarise_ceiling_path.exists():
+        c = read_json(binarise_ceiling_path)
+        gap = c.get("gap_pp")
+        lines.append(
+            f"- 二值化真實訓練影像的 TSTR 天花板（每類 1000 張，索引 0/1/2）："
+            f"**{format_pm(c.get('accuracy_mean'), c.get('accuracy_std'))}**"
+            + (f"，與灰階天花板差 {gap:+.2f} pp" if gap is not None else "")
+        )
+
     return lines
 
 
@@ -626,7 +646,7 @@ MODEL_STYLE = {
     "ddpm_unet_latent": ("#9467bd", "D"),
     "ddpm_dit_pixel": ("#ff7f0e", "v"),
     # Phase 8 的家族（F9／F10 用；F1–F8 不畫它們）
-    "cvae_cb_pixel": ("#8c564b", "P"),
+    "cvae_bern_pixel": ("#8c564b", "P"),
     "cgan_sn_pixel": ("#e377c2", "X"),
     "cgan_mlp2014_pixel": ("#7f7f7f", "x"),
     "ae_prior_latent": ("#17becf", "*"),

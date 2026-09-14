@@ -147,8 +147,8 @@ def test_one_shot_sampler_calls_the_network_once_per_batch(tmp_path, monkeypatch
     profile = smoke_profile()
     monkeypatch.setattr(generate_module, "GENERATED_DIR", tmp_path)
     spy = _DecoderSpy()
-    loaded = registry.LoadedModel(registry.spec("cvae_cb_pixel"), profile, spy, None)
-    cell = Cell.of("cvae_cb_pixel", "prior", 1, "tau", 0.7, 0)
+    loaded = registry.LoadedModel(registry.spec("cvae_bern_pixel"), profile, spy, None)
+    cell = Cell.of("cvae_bern_pixel", "prior", 1, "tau", 0.7, 0)
 
     split, generation, fit = evaluate.ensure_generated(cell, loaded, None, profile, "cpu", None)
 

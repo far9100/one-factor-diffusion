@@ -204,9 +204,12 @@ class VAEConfig:
     """設定 E 的類別條件卷積 VAE（plan.md §4.4）。
 
     M2 式的條件：標籤以 10 個 one-hot 常數通道進編碼器、以 10 維嵌入接在 z 後面進解碼器。
-    `likelihood` 是解碼器的似然：`cb`（continuous Bernoulli，主設定）、`bernoulli`
-    （動態二值化的資料，供文獻可比的 NLL）、`gaussian`（一個全域可學的 σ）。
-    後兩者只在消融裡出現；它們各自只換這一個變因。
+    `likelihood` 是解碼器的似然、`data` 是似然看到的資料表示法，兩者成對：
+    主設定是 `bernoulli` 配 `binarise`（每批動態二值化，Burda et al. 2016）；消融 E-lik 是
+    `cb`（continuous Bernoulli）配 `grey`（原始灰階；2026-09-14 之前的主設定，似然在恰為 0 的像素上無上界）、
+    `cb` 配 `dequantise`（整數像素加 U[0, 1) 再除以 256，Theis et al. 2016 §3.1）、
+    `cb` 配 `warp`（f_γ(x) = γ + (1 − 2γ)x，Loaiza-Ganem & Cunningham 2019 §5.2；樣本以 f_γ⁻¹ 映回）、
+    `gaussian` 配 `grey`（一個全域可學的 σ，Rybkin et al. 2021）。每個變體只換這一對。
     """
 
     d_z: int = 20
@@ -214,7 +217,9 @@ class VAEConfig:
     fc_dim: int = 256
     decoder_channels: tuple[int, ...] = (64, 32)
     beta: float = 1.0
-    likelihood: str = "cb"
+    likelihood: str = "bernoulli"  # bernoulli | cb | gaussian
+    data: str = "binarise"  # binarise | grey | dequantise | warp
+    warp_gamma: float = 0.1
     num_classes: int = 10
     num_groups: int = 8
 

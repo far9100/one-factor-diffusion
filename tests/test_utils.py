@@ -113,7 +113,9 @@ def test_phase8_protocol_constants() -> None:
     import math
 
     p = default_profile()
-    assert (p.vae.d_z, p.vae.beta, p.vae.likelihood) == (20, 1.0, "cb")
+    # 2026-09-14 起主似然是 Bernoulli 配動態二值化；CB 降為消融（CHANGELOG 2026-09-14-12）
+    assert (p.vae.d_z, p.vae.beta, p.vae.likelihood, p.vae.data) == (20, 1.0, "bernoulli", "binarise")
+    assert p.vae.warp_gamma == 0.1
     assert p.vae_train.lr == 1e-3 and p.vae_train.grad_clip is None and p.vae_train.ema_decay == 0.0
     assert p.vae_train.epochs == 40 and p.vae_train.batch_size == 128
     assert (p.gan.n_dis, p.gan.budget_updates, p.gan.epochs, p.gan.ema_decay) == (2, 18720, 40, 0.999)

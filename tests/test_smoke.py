@@ -590,7 +590,7 @@ def test_vae_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) -> None:
 
     summary = train(
         model_factory=lambda: CVAE(profile.vae),
-        model_name="smoke_cvae_cb_pixel",
+        model_name="smoke_cvae_bern_pixel",
         train_seed=0,
         split=split,
         loss_fn=negative_elbo_loss_fn(profile.vae),
@@ -601,7 +601,7 @@ def test_vae_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) -> None:
     assert summary["final_loss"] is not None and summary["final_loss"] == summary["final_loss"]
 
     network = load_ema_model(CVAE(profile.vae), summary["checkpoint"], device)
-    loaded = registry.LoadedModel(registry.spec("cvae_cb_pixel"), profile, network, None)
+    loaded = registry.LoadedModel(registry.spec("cvae_bern_pixel"), profile, network, None)
     assert registry.sample_shape(loaded) == (profile.vae.d_z,)
     assert registry.pixel_transform(loaded) is unit_to_signed
     assert registry.sampling_params(loaded) == parameter_count(network.decoder)
@@ -613,7 +613,7 @@ def test_vae_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) -> None:
     )
 
     for sampler_name in ("prior", "gmm"):
-        cell = Cell.of("cvae_cb_pixel", sampler_name, 1, "tau", profile.evaluation.tau_main, 0)
+        cell = Cell.of("cvae_bern_pixel", sampler_name, 1, "tau", profile.evaluation.tau_main, 0)
         assert cell.axis == "E" and cell.nfe == 1
         build = registry.build_sampler(cell, loaded, None, device=device, fit_split=split)
         images, labels, generation = generate_set(

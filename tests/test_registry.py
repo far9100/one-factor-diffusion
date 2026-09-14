@@ -87,7 +87,7 @@ def test_protocol_cells_keep_the_phase6_entries() -> None:
     assert cells["fm_unet_pixel"] == ("euler", 50)
     assert cells["ddpm_unet_latent"] == ("ancestral", 1000)
     assert cells["ddpm_dit_pixel"] == ("ancestral", 1000)
-    assert cells["cvae_cb_pixel"] == ("prior", 1)
+    assert cells["cvae_bern_pixel"] == ("prior", 1)
     assert cells["cgan_sn_pixel"] == ("direct", 1)
     assert cells["cgan_mlp2014_pixel"] == ("direct", 1)
     assert cells["ae_prior_latent"] == ("gmm", 1)
@@ -152,16 +152,16 @@ def test_checkpoint_paths() -> None:
     assert registry.checkpoint_path("ae_prior_latent", 2, True).name == "smoke_ae_s0.pt"
     assert registry.autoencoder_path(False).name == "ae_s0.pt"
     # 有訓練的變體有自己的檔名；不訓練的變體（gmm30）借用基底的 checkpoint
-    assert registry.checkpoint_path("cvae_cb_pixel_dz2", 0, False).name == "cvae_cb_pixel_dz2_s0.pt"
-    assert registry.checkpoint_path("cvae_cb_pixel_gmm30", 1, False).name == "cvae_cb_pixel_s1.pt"
+    assert registry.checkpoint_path("cvae_bern_pixel_dz2", 0, False).name == "cvae_bern_pixel_dz2_s0.pt"
+    assert registry.checkpoint_path("cvae_bern_pixel_gmm30", 1, False).name == "cvae_bern_pixel_s1.pt"
     assert registry.checkpoint_path("cgan_sn_pixel_noema", 2, False).name == "cgan_sn_pixel_noema_s2.pt"
 
 
 def test_train_summary_paths() -> None:
     assert registry.train_summary_path("ddpm_dit_pixel", 1) == TRAIN_RESULTS_DIR / "ddpm_dit_pixel_s1.json"
-    assert registry.train_summary_path("cvae_cb_pixel", 0) == TRAIN_RESULTS_DIR / "cvae_cb_pixel_s0.json"
-    assert registry.train_summary_path("cvae_cb_pixel_dz2", 0) == ABLATION_TRAIN_DIR / "cvae_cb_pixel_dz2_s0.json"
-    assert registry.train_summary_path("cvae_cb_pixel_gmm30", 0) == TRAIN_RESULTS_DIR / "cvae_cb_pixel_s0.json"
+    assert registry.train_summary_path("cvae_bern_pixel", 0) == TRAIN_RESULTS_DIR / "cvae_bern_pixel_s0.json"
+    assert registry.train_summary_path("cvae_bern_pixel_dz2", 0) == ABLATION_TRAIN_DIR / "cvae_bern_pixel_dz2_s0.json"
+    assert registry.train_summary_path("cvae_bern_pixel_gmm30", 0) == TRAIN_RESULTS_DIR / "cvae_bern_pixel_s0.json"
     assert registry.train_summary_path("ae_prior_latent", 0) is None
 
 

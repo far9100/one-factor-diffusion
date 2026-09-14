@@ -36,6 +36,7 @@ from genlab.utils import (
     REFERENCE_DIR,
     derive_seed,
     metadata_block,
+    read_json,
     setup_runtime,
     timed,
     utc_timestamp,
@@ -455,6 +456,94 @@ def build_floors(profile, device: torch.device) -> int:
     return 0
 
 
+def build_binarise(profile, device: torch.device) -> int:
+    """E 家族的兩個參考數字（§4.7；CHANGELOG 2026-09-14-12）。
+
+    設定 E 在動態二值化的資料上訓練，生成影像卻與灰階的真實資料比。這裡把「資料表示法本身」
+    造成的偏差量出來：(a) 把真實測試集動態二值化一次，算它對灰階真實測試集的 FD／PRDC 與 judge 的
+    準確率——那是 E 在 judge 空間裡的域偏移地板；(b) 用動態二值化的真實訓練影像（每類 1000 張，
+    與真實天花板同一批子集與種子）跑同一套 TSTR 配方——那是 E 的 TSTR 天花板。
+    兩者都只差「二值化」這一個變因。
+    """
+    from genlab.baselines.vae import dynamic_binarise, to_unit
+    from genlab.data import Split
+    from genlab.nn.classifier import accuracy, predict
+
+    start = utc_timestamp()
+    cfg = profile.evaluation
+    train_split = load_split("train", device=device)
+    test_split = load_split("test", device=device)
+    judge = load_judge(profile.classifier, CHECKPOINT_DIR / "judge.pt", device)
+
+    # (a) 域偏移地板：二值化的測試集對灰階的測試集
+    shift_key = "reference|binarize|test"
+    generator = torch.Generator(device=device).manual_seed(derive_seed(shift_key))
+    binarised_test = dynamic_binarise(to_unit(test_split.images), generator) * 2.0 - 1.0
+    with torch.no_grad():
+        grey_features = embed(judge, test_split.images)
+        binarised_features = embed(judge, binarised_test)
+    mu_grey, sigma_grey = feature_stats(grey_features, ridge=cfg.fd_ridge)
+    mu_bin, sigma_bin = feature_stats(binarised_features, ridge=cfg.fd_ridge)
+    shift = {
+        "kind": "binarise_shift",
+        "n": int(len(test_split)),
+        "seed_key": shift_key,
+        "seed": derive_seed(shift_key),
+        "fd": frechet_distance(mu_grey, sigma_grey, mu_bin, sigma_bin),
+        "prdc": prdc_per_class(
+            binarised_features, test_split.labels, grey_features, test_split.labels, k=cfg.prdc_k
+        ),
+        "judge_accuracy": accuracy(predict(judge, binarised_test), test_split.labels),
+        "metadata": metadata_block(start_timestamp=start, config=profile),
+    }
+    print(f"二值化測試集對灰階測試集：FD {shift['fd']:.4f}，density {shift['prdc']['density']:.4f}，"
+          f"coverage {shift['prdc']['coverage']:.4f}，judge 讀二值化影像 {shift['judge_accuracy']:.4f}")
+
+    # (b) 二值化的 TSTR 天花板：與真實天花板同一批子集、同一個 TSTR 種子，只多一次二值化
+    per_class = cfg.images_per_class
+    runs = []
+    for index in (0, 1, 2):
+        subset = per_class_subset(train_split, per_class, seed=real_ceiling_subset_seed(index))
+        key = f"reference|binarize|train|i{index}"
+        binarised = dynamic_binarise(to_unit(subset.images), torch.Generator(device=device).manual_seed(derive_seed(key)))
+        with timed() as clock:
+            out = tstr(
+                Split(images=binarised * 2.0 - 1.0, labels=subset.labels), test_split,
+                epochs=cfg.tstr_epochs, lr=cfg.tstr_lr, batch_size=cfg.tstr_batch_size,
+                seed=real_ceiling_tstr_seed(index), device=device,
+                cosine_decay=cfg.tstr_cosine_decay, config=profile.classifier,
+            )
+        out["index"] = index
+        out["seconds"] = clock["seconds"]
+        out["binarize_seed_key"] = key
+        runs.append(out)
+        print(f"  索引 {index}: 二值化訓練影像的 TSTR {out['accuracy']:.4f}（{clock['seconds']:.1f} 秒）")
+    accuracies = [r["accuracy"] for r in runs]
+    mean = sum(accuracies) / len(accuracies)
+    std = (sum((a - mean) ** 2 for a in accuracies) / (len(accuracies) - 1)) ** 0.5
+    ceiling_path = REFERENCE_DIR / "real_ceiling.json"
+    grey_mean = read_json(ceiling_path).get("accuracy_mean") if ceiling_path.exists() else None
+    ceiling = {
+        "kind": "binarise_ceiling",
+        "accuracy_mean": mean,
+        "accuracy_std": std,
+        "runs": runs,
+        "grey_ceiling_mean": grey_mean,
+        "gap_pp": (mean - grey_mean) * 100.0 if grey_mean is not None else None,
+        "metadata": metadata_block(start_timestamp=start, config=profile),
+    }
+    print(f"二值化的 TSTR 天花板：{mean:.4f} ± {std:.4f}"
+          + (f"（灰階天花板 {grey_mean:.4f}，差 {ceiling['gap_pp']:+.2f} pp）" if grey_mean is not None else ""))
+
+    if profile.smoke:
+        print("\nsmoke 模式：不寫入 JSON")
+        return 0
+    write_json(REFERENCE_DIR / "binarise_shift.json", shift, overwrite=True)
+    write_json(REFERENCE_DIR / "binarise_ceiling.json", ceiling, overwrite=True)
+    print(f"已寫入 {REFERENCE_DIR / 'binarise_shift.json'} 與 {REFERENCE_DIR / 'binarise_ceiling.json'}")
+    return 0
+
+
 def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="產生參考數值")
@@ -462,12 +551,13 @@ def main() -> int:
     parser.add_argument("--ceiling", action="store_true")
     parser.add_argument("--sanity", action="store_true")
     parser.add_argument("--floors", action="store_true")
+    parser.add_argument("--binarise", action="store_true", help="E 家族的兩個參考數字（二值化的域偏移地板與 TSTR 天花板）")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
 
-    if not (args.judge or args.ceiling or args.sanity or args.floors or args.all):
-        parser.error("至少要指定 --judge、--ceiling、--sanity、--floors 或 --all 其中之一")
+    if not (args.judge or args.ceiling or args.sanity or args.floors or args.binarise or args.all):
+        parser.error("至少要指定 --judge、--ceiling、--sanity、--floors、--binarise 或 --all 其中之一")
 
     profile = get_profile(args.smoke)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -489,6 +579,8 @@ def main() -> int:
         steps.append(("floors", build_floors))
     if args.sanity or args.all:
         steps.append(("sanity", build_sanity))
+    if args.binarise or args.all:
+        steps.append(("binarise", build_binarise))
 
     for name, build in steps:
         print(f"\n=== {name} ===")

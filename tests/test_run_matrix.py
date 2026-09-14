@@ -206,8 +206,8 @@ def test_families_group_by_model_and_sampler() -> None:
         ("ddpm_unet_latent", "ancestral"),
         ("ddpm_dit_pixel", "ancestral"),
         # Phase 8
-        ("cvae_cb_pixel", "prior"),
-        ("cvae_cb_pixel", "gmm"),
+        ("cvae_bern_pixel", "prior"),
+        ("cvae_bern_pixel", "gmm"),
         ("cgan_sn_pixel", "direct"),
         ("cgan_mlp2014_pixel", "direct"),
         ("ae_prior_latent", "prior"),

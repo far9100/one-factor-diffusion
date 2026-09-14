@@ -15,8 +15,13 @@ import pytest
 import torch
 
 from genlab.baselines.vae import (
+    FUSE_LOGIT_P99,
+    FUSE_PER_PIXEL_NATS,
     LOG_C_SERIES_BOUND,
     active_units,
+    aggregate_posterior_kl,
+    degenerate_likelihood_flag,
+    dequantise,
     bernoulli_log_prob,
     class_marginal,
     continuous_bernoulli_log_prob,
@@ -31,12 +36,15 @@ from genlab.baselines.vae import (
     likelihood_report,
     log_c_from_lambda,
     log_c_from_logits,
+    logit_percentile,
     negative_elbo_loss_fn,
     per_class_bounds,
     posterior_mean_variances,
     prepare_inputs,
     standard_normal_log_density,
     to_unit,
+    unwarp,
+    warp,
 )
 from genlab.config import VAEConfig, smoke_profile
 from genlab.nn.vae import CVAE
@@ -82,7 +90,7 @@ def test_smoke_profile_builds_the_smoke_vae() -> None:
     assert model.decode(model.encode(images, labels)[0], labels).shape == (4, 1, 28, 28)
     # 主設定的網路也建得起來，且 log σ 只在高斯變體出現
     assert CVAE(VAEConfig()).log_sigma is None
-    assert CVAE(VAEConfig(likelihood="gaussian")).log_sigma is not None
+    assert CVAE(VAEConfig(likelihood="gaussian", data="grey")).log_sigma is not None
     with pytest.raises(ValueError, match="未知似然"):
         CVAE(VAEConfig(likelihood="poisson"))
 
@@ -217,7 +225,7 @@ class _ConstantHalfDecoder:
     """λ ≡ 1/2 的假模型：logits 全為 0；後驗由外面指定。"""
 
     def __init__(self, likelihood: str, mu: torch.Tensor, logvar: torch.Tensor) -> None:
-        self.config = VAEConfig(likelihood=likelihood)
+        self.config = VAEConfig(likelihood=likelihood, data="binarise" if likelihood == "bernoulli" else "grey")
         self.log_sigma = None
         self._mu, self._logvar = mu, logvar
 
@@ -252,7 +260,7 @@ def test_elbo_of_a_constant_half_decoder() -> None:
 @pytest.mark.parametrize("likelihood", ["cb", "bernoulli", "gaussian"])
 def test_negative_elbo_loss_is_finite_and_differentiable(likelihood: str) -> None:
     torch.manual_seed(0)
-    config = _small_config(likelihood=likelihood, beta=0.5)
+    config = _small_config(likelihood=likelihood, data="binarise" if likelihood == "bernoulli" else "grey", beta=0.5)
     model = CVAE(config)
     images, labels = _images(8)
     loss = negative_elbo_loss_fn(config)(model, images, labels, torch.Generator().manual_seed(0))
@@ -267,9 +275,9 @@ def test_negative_elbo_loss_is_finite_and_differentiable(likelihood: str) -> Non
 def test_prepare_inputs_binarises_only_the_bernoulli_variant() -> None:
     images, _ = _images(4)
     g = torch.Generator().manual_seed(0)
-    encoder_input, target = prepare_inputs(images, "cb", g)
+    encoder_input, target = prepare_inputs(images, _small_config(likelihood="cb", data="grey"), g)
     assert torch.equal(encoder_input, images) and torch.equal(target, to_unit(images))
-    encoder_input, target = prepare_inputs(images, "bernoulli", g)
+    encoder_input, target = prepare_inputs(images, _small_config(), g)
     assert set(target.unique().tolist()) <= {0.0, 1.0}
     assert set(encoder_input.unique().tolist()) <= {-1.0, 1.0}
     assert torch.equal(encoder_input, target * 2.0 - 1.0)
@@ -322,7 +330,7 @@ def test_iwae_bounds_tighten_with_k_on_the_linear_gaussian_model() -> None:
 def test_importance_weights_on_the_network_are_consistent() -> None:
     """網路上的 IWAE：形狀、Jensen（IWAE ≥ 權重平均）、分塊不改變結果、k = 1 的權重是 log p + log prior − log q。"""
     torch.manual_seed(0)
-    model = CVAE(_small_config()).eval()
+    model = CVAE(_small_config(likelihood="cb", data="grey")).eval()
     images, labels = _images(5)
     target = to_unit(images)
     log_w, log_px, kl = importance_log_weights(
@@ -351,13 +359,14 @@ def test_importance_weights_on_the_network_are_consistent() -> None:
 
 def test_class_marginal_and_likelihood_report() -> None:
     torch.manual_seed(0)
-    model = CVAE(_small_config()).eval()
+    model = CVAE(_small_config(likelihood="cb", data="grey")).eval()
     images, labels = _images(12)
     bounds = per_class_bounds(
         model, images, to_unit(images), k=8, generator=torch.Generator().manual_seed(0),
         chunk_images=5, chunk_samples=4,
     )
-    assert set(bounds) == {"iwae", "elbo", "elbo_mc"} and bounds["iwae"].shape == (12, 10)
+    assert set(bounds) == {"iwae", "elbo", "elbo_mc", "reconstruction", "kl"} and bounds["iwae"].shape == (12, 10)
+    assert torch.allclose(bounds["elbo"], bounds["reconstruction"] - bounds["kl"])
     marginal = class_marginal(bounds["iwae"])
     best = bounds["iwae"].max(dim=1).values
     assert bool((marginal <= best + 1e-9).all()) and bool((marginal >= best - math.log(10) - 1e-9).all())
@@ -365,7 +374,8 @@ def test_class_marginal_and_likelihood_report() -> None:
     report = likelihood_report(
         model, images, labels, k=8, generator=torch.Generator().manual_seed(0), chunk_images=5, chunk_samples=4,
     )
-    assert report["n_images"] == 12 and report["k"] == 8 and report["binarised"] is False
+    assert report["n_images"] == 12 and report["k"] == 8 and report["binarised"] is False and report["data"] == "grey"
+    assert report["elbo_true_label"] == pytest.approx(report["reconstruction_true_label"] - report["kl_true_label"])
     assert report["iwae_true_label"] >= report["elbo_mc_true_label"]
     assert report["nll_class_marginal"] == pytest.approx(-report["iwae_class_marginal"])
     assert all(math.isfinite(v) for v in report.values() if isinstance(v, float))
@@ -375,7 +385,7 @@ def test_class_marginal_and_likelihood_report() -> None:
         bern, images, labels, k=4, generator=torch.Generator().manual_seed(0), chunk_images=6, chunk_samples=4,
         binarise_generator=torch.Generator().manual_seed(5),
     )
-    assert report_b["binarised"] is True and report_b["likelihood"] == "bernoulli"
+    assert report_b["binarised"] is True and report_b["likelihood"] == "bernoulli" and report_b["data"] == "binarise"
 
 
 def test_active_units_counts_latents_whose_posterior_mean_varies() -> None:
@@ -409,7 +419,7 @@ def test_vae_training_resumes_on_the_same_trajectory(tmp_path, monkeypatch) -> N
         monkeypatch.setattr(training_module, "CHECKPOINT_DIR", directory)
         return train(
             model_factory=lambda: CVAE(config),
-            model_name="cvae_cb_pixel",
+            model_name="cvae_bern_pixel",
             train_seed=0,
             split=split,
             loss_fn=negative_elbo_loss_fn(config),
@@ -426,3 +436,115 @@ def test_vae_training_resumes_on_the_same_trajectory(tmp_path, monkeypatch) -> N
     assert math.isfinite(straight["final_loss"])  # CB 是密度，−ELBO 可以是負的，只要求有限
     payload = torch.load(straight["checkpoint"], map_location="cpu", weights_only=False)
     assert all(torch.equal(payload["ema"][k], payload["model"][k]) for k in payload["ema"])
+
+
+# --------------------------------------------------------------------------------------
+# 2026-09-14 之後：資料表示法、似然配對的驗證、CB 的發散、保險絲、聚合後驗
+# --------------------------------------------------------------------------------------
+
+
+def test_cb_density_diverges_on_atoms_while_bernoulli_stays_bounded() -> None:
+    """CB 在 x = 0、λ → 0 時 log p → ∞（≈ log|ℓ|）；Bernoulli 的 log p ≤ 0 且 → 0。這就是 2026-09-14 的閘門失敗。"""
+    x0 = torch.zeros(1, 1, 1, 1, dtype=torch.float64)
+    values = []
+    for magnitude in (10.0, 100.0, 1e3, 1e4):
+        logits = torch.full((1, 1, 1, 1), -magnitude, dtype=torch.float64)
+        cb = float(continuous_bernoulli_log_prob(x0, logits))
+        bern = float(bernoulli_log_prob(x0, logits))
+        assert bern <= 0.0 and bern > -1e-3
+        assert cb == pytest.approx(math.log(magnitude), abs=0.02)
+        values.append(cb)
+    assert values == sorted(values) and values[-1] > 9.0  # 沒有上界：logits 一萬時約 9.2 nats／像素
+    # 對稱：x = 1、λ → 1
+    x1 = torch.ones(1, 1, 1, 1, dtype=torch.float64)
+    big = torch.full((1, 1, 1, 1), 1e4, dtype=torch.float64)
+    assert float(continuous_bernoulli_log_prob(x1, big)) == pytest.approx(math.log(1e4), abs=0.02)
+
+
+def test_dequantise_warp_and_unwarp() -> None:
+    g = torch.Generator().manual_seed(0)
+    x = torch.tensor([0.0, 17.0 / 255.0, 128.0 / 255.0, 1.0]).view(1, 4, 1, 1).expand(2000, 4, 1, 1)
+    deq = dequantise(x, g)
+    integers = torch.tensor([0.0, 17.0, 128.0, 255.0]).view(1, 4, 1, 1)
+    assert bool((deq >= integers / 256.0).all()) and bool((deq < (integers + 1.0) / 256.0).all())
+    assert torch.allclose(deq.mean(dim=0).flatten(), ((integers + 0.5) / 256.0).flatten(), atol=0.005)
+    gamma = 0.1
+    warped = warp(torch.tensor([0.0, 0.5, 1.0]), gamma)
+    assert torch.allclose(warped, torch.tensor([0.1, 0.5, 0.9]))
+    grid = torch.linspace(0.0, 1.0, 11)
+    assert torch.allclose(unwarp(warp(grid, gamma), gamma), grid, atol=1e-6)
+    assert torch.equal(unwarp(torch.tensor([0.0, 1.0]), gamma), torch.tensor([0.0, 1.0]))  # 夾回 [0, 1]
+
+
+def test_prepare_inputs_for_every_data_mode() -> None:
+    images, _ = _images(6)
+    g = torch.Generator().manual_seed(0)
+    grey_in, grey_target = prepare_inputs(images, _small_config(likelihood="cb", data="grey"), g)
+    assert torch.equal(grey_in, images) and torch.equal(grey_target, to_unit(images))
+    deq_in, deq_target = prepare_inputs(images, _small_config(likelihood="cb", data="dequantise"), g)
+    assert bool((deq_target >= 0).all()) and bool((deq_target < 1).all()) and torch.equal(deq_in, deq_target * 2 - 1)
+    warp_in, warp_target = prepare_inputs(images, _small_config(likelihood="cb", data="warp", warp_gamma=0.2), g)
+    assert bool((warp_target >= 0.2 - 1e-6).all()) and bool((warp_target <= 0.8 + 1e-6).all())
+    assert torch.equal(warp_in, warp_target * 2 - 1)
+
+
+def test_vae_config_pairs_are_validated() -> None:
+    for likelihood, data in (("bernoulli", "grey"), ("cb", "binarise"), ("gaussian", "binarise")):
+        with pytest.raises(ValueError, match="不能配"):
+            CVAE(_small_config(likelihood=likelihood, data=data))
+    with pytest.raises(ValueError, match="warp_gamma"):
+        CVAE(_small_config(likelihood="cb", data="warp", warp_gamma=0.5))
+    with pytest.raises(ValueError, match="未知的資料表示法"):
+        CVAE(_small_config(likelihood="cb", data="jpeg"))
+    for likelihood, data in (("bernoulli", "binarise"), ("cb", "grey"), ("cb", "dequantise"), ("cb", "warp"), ("gaussian", "grey")):
+        CVAE(_small_config(likelihood=likelihood, data=data))
+    assert VAEConfig().likelihood == "bernoulli" and VAEConfig().data == "binarise"
+
+
+def test_decode_unwarps_for_the_warp_variant() -> None:
+    torch.manual_seed(0)
+    model = CVAE(_small_config(likelihood="cb", data="warp", warp_gamma=0.1)).eval()
+    z, labels = torch.randn(5, 4), torch.arange(5)
+    lam = model.decode(z, labels)
+    expected = unwarp(torch.sigmoid(model.decode_logits(z, labels)), 0.1)
+    assert torch.allclose(lam, expected) and bool((lam >= 0).all()) and bool((lam <= 1).all())
+    plain = CVAE(_small_config(likelihood="cb", data="grey")).eval()
+    assert torch.allclose(plain.decode(z, labels), torch.sigmoid(plain.decode_logits(z, labels)))
+
+
+class _FixedPosterior:
+    """假模型：每個類別的後驗都是同一個 N(m_c, v_c)，聚合後驗因此就是那個高斯。"""
+
+    def __init__(self, means: torch.Tensor, variances: torch.Tensor) -> None:
+        self.config = VAEConfig(d_z=means.shape[1], likelihood="cb", data="grey")
+        self.means, self.variances = means, variances
+
+    def encode(self, x, labels):  # noqa: ANN001, ANN202
+        return self.means[labels], self.variances[labels].log()
+
+
+def test_aggregate_posterior_kl_matches_the_closed_form() -> None:
+    means = torch.zeros(10, 3, dtype=torch.float64)
+    variances = torch.ones(10, 3, dtype=torch.float64)
+    images, labels = _images(40)
+    zero = aggregate_posterior_kl(_FixedPosterior(means, variances), images, labels, generator=None)
+    assert zero["mean"] == pytest.approx(0.0, abs=1e-9) and zero["pooled"] == pytest.approx(0.0, abs=1e-9)
+    means = torch.arange(30, dtype=torch.float64).view(10, 3) * 0.1
+    variances = torch.full((10, 3), 0.5, dtype=torch.float64)
+    out = aggregate_posterior_kl(_FixedPosterior(means, variances), images, labels, generator=None)
+    expected = [float(0.5 * (means[c].pow(2) + 0.5 - 1.0 - math.log(0.5)).sum()) for c in range(10)]
+    assert out["per_class"] == pytest.approx(expected, rel=1e-9)
+    assert out["mean"] == pytest.approx(sum(expected) / 10) and out["n"] == 40 and out["d_z"] == 3
+    assert out["pooled"] >= 0.0
+
+
+def test_fuse_flags_only_continuous_likelihoods_and_percentile_is_exact() -> None:
+    logits = torch.arange(1.0, 1001.0).view(1, 1, 1000, 1)
+    assert logit_percentile(logits, 0.99) == 990.0
+    assert logit_percentile(-logits, 0.5) == 500.0
+    assert degenerate_likelihood_flag("cb", per_pixel_log_prob=7.8, logits_p99=23000.0) is True
+    assert degenerate_likelihood_flag("cb", per_pixel_log_prob=1.0, logits_p99=250.0) is True
+    assert degenerate_likelihood_flag("gaussian", per_pixel_log_prob=6.0, logits_p99=10.0) is True
+    assert degenerate_likelihood_flag("cb", per_pixel_log_prob=1.0, logits_p99=30.0) is False
+    assert degenerate_likelihood_flag("bernoulli", per_pixel_log_prob=100.0, logits_p99=1e6) is False
+    assert (FUSE_PER_PIXEL_NATS, FUSE_LOGIT_P99) == (5.0, 200.0)

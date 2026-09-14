@@ -13,7 +13,7 @@ MNIST 上的生成模型實作：一個 DDPM 基準，加四個單一變因軸�
 | 軸向 B：Flow Matching | 只換訓練目標。同一個 U-Net 回歸線性路徑的速度，Euler 取樣 | 相同步數的 DDIM（目標、路徑與積分器一起換，差距不能只歸給目標） |
 | 軸向 C：潛空間 | 只換操作空間。小型 KL 自編碼器壓成 4×7×7 的潛碼，DDPM 在潛碼上跑 | 基準（同一個 U-Net 設定、同一個取樣器） |
 | 軸向 D：DiT | 只換骨幹。patchify 的 Transformer 加 adaLN-Zero，像素空間；配的是參數量不是 FLOPs | 基準（同目標、同取樣器） |
-| 設定 E：VAE（Phase 8） | 換一個家族，不是單一變因。類別條件的卷積 VAE，continuous-Bernoulli 解碼器，d_z = 20，一次解碼器前向；銳利化旋鈕是先驗溫度 τ，另有一個在後驗均值上擬合的逐類 GMM 取樣器。各家族的典型尺度，不配平參數 | 同一套協定下的每個設定，在各自的未銳利化點與旋鈕曲線上 |
+| 設定 E：VAE（Phase 8） | 換一個家族，不是單一變因。類別條件的卷積 VAE，Bernoulli 解碼器配動態二值化的資料，d_z = 20，一次解碼器前向（continuous-Bernoulli 似然是 E-lik 的消融：它在恰為 0 的像素上沒有上界）；銳利化旋鈕是先驗溫度 τ，另有一個在後驗均值上擬合的逐類 GMM 取樣器。各家族的典型尺度，不配平參數 | 同一套協定下的每個設定，在各自的未銳利化點與旋鈕曲線上 |
 | 設定 F：GAN（Phase 8） | 換一個家族。DCGAN 尺度的條件 GAN：spectral normalization、hinge、投影式判別器、生成器的 conditional BatchNorm 與 EMA，一次生成器前向；旋鈕是截斷閾值 ψ | 同 E |
 
 Phase 8 另有兩個不進主表的診斷設定：F0（Goodfellow 與 Mirza 的 2014 年 MLP 條件 GAN，原版損失與 SGD，只在 ψ = ∞、三種子、無閘門）與 C-link（軸向 C 的同一個自編碼器換上 N(0, I)、逐類高斯、逐類 GMM 三種先驗，把「先驗」隔離成軸向 C 與兩階段 VAE 之間唯一的變因）。
@@ -69,7 +69,7 @@ uv run python scripts/model_report.py --model ddpm_dit_pixel --match-unet     # 
 uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --all
 uv run python scripts/train.py --model ddpm_unet_pixel --train-seed 0 [--resume]
 uv run python scripts/train_ae.py --train-seed 0
-uv run python scripts/train_vae.py --model cvae_cb_pixel --train-seed 0 [--resume] [--likelihood]     # Phase 8
+uv run python scripts/train_vae.py --model cvae_bern_pixel --train-seed 0 [--resume] [--likelihood]     # Phase 8
 uv run python scripts/train_gan.py --model cgan_sn_pixel --train-seed 0 [--resume]                     # Phase 8，也接 cgan_mlp2014_pixel 與消融變體
 uv run python scripts/sample.py --checkpoint checkpoints/ddpm_unet_pixel_s0.pt --sampler ddim --steps 50 --w 2.0 [--out PATH]
 uv run python scripts/evaluate.py --cell ddpm_unet_pixel-ddim50-w2.0-s0 [--ablation]
@@ -103,7 +103,7 @@ uv run pytest [-m "not smoke"]
 | B: euler50 (n=3) | w = 2 | 0.9701 ± 0.0014 | 1.0000 ± 0.0000 | 36.82 ± 0.48 | 1.056 ± 0.007 | 0.858 ± 0.005 | 0.0064 ± 0.0005 | 12,517,761 | 282.4 | 100 | 1738 | 252 |
 | C: latent (n=3) | w = 2 | 0.9715 ± 0.0036 | 0.9995 ± 0.0002 | 11.99 ± 0.20 | 1.217 ± 0.009 | 0.921 ± 0.002 | 0.0084 ± 0.0005 | 12,521,220 | 417.8 | 2000 | 530 | 394 |
 | D: DiT (n=3) | w = 2 | 0.9708 ± 0.0015 | 1.0000 ± 0.0001 | 64.26 ± 3.95 | 1.048 ± 0.005 | 0.808 ± 0.005 | 0.0075 ± 0.0008 | 12,103,172 | 6970.8 | 2000 | 2402 | 6477 |
-| E: VAE (n=3) | τ = 1 | 0.9093 ± 0.0142 | 0.4847 ± 0.0456 | 363.30 ± 40.34 | 0.193 ± 0.020 | 0.248 ± 0.020 | 0.0000 ± 0.0000 | 1,784,357 | 0.0294 | 1 | 84 | 0.18 |
+| E: VAE | τ = 1 | — | — | — | — | — | — | — | — | — | — | — |
 | F: GAN | ψ = ∞ | — | — | — | — | — | — | — | — | — | — | — |
 
 ## 參考列
@@ -151,12 +151,12 @@ bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 實測時間（由 `aggregate.py` 從 `results/` 加總，標記之間不手動編輯）：
 
 <!-- aggregate:measured-time -->
-- 訓練 15 個生成網路：5.31 GPU-小時（`results/train/*.json` 的 `total_seconds` 加總，不含訓練途中的快照取樣）
+- 訓練 12 個生成網路：5.24 GPU-小時（`results/train/*.json` 的 `total_seconds` 加總，不含訓練途中的快照取樣）
 - 自編碼器 `ae_s0`：0.05 GPU-小時（`results/train/ae_s0.json`）
 - judge：30 秒（`results/reference/judge.json`）
-- 矩陣 129 格的生成：56.98 GPU-小時（各格 `generation.generation_seconds` 加總）
+- 矩陣 111 格的生成：56.98 GPU-小時（各格 `generation.generation_seconds` 加總）
 - 矩陣的評估時間：這批 JSON 的 `end_timestamp` 蓋在評估之前（CHANGELOG `-74` 修正前寫出），不在此計算；執行日誌的量測見 CHANGELOG `-72`
-- 以上合計：**62.36 GPU-小時**（不含未計時的 reference 其餘部分與圖表）
+- 以上合計：**62.28 GPU-小時**（不含未計時的 reference 其餘部分與圖表）
 <!-- /aggregate:measured-time -->
 
 在一台新機器上：

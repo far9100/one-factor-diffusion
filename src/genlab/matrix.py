@@ -26,7 +26,7 @@ from genlab.utils import derive_seed
 # 它是軸向 C 的自編碼器 `ae_s0.pt` 配上三種先驗（§1.2 的 C-link）。它不叫 `ae_s0`，
 # 因為 checkpoint 的命名會在模型名後面再接 `_s{seed}`，模型名本身不能帶那個後綴。
 DIFFUSION_MODELS = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent", "ddpm_dit_pixel")
-PHASE8_MODELS = ("cvae_cb_pixel", "cgan_sn_pixel", "cgan_mlp2014_pixel", "ae_prior_latent")
+PHASE8_MODELS = ("cvae_bern_pixel", "cgan_sn_pixel", "cgan_mlp2014_pixel", "ae_prior_latent")
 MODELS = DIFFUSION_MODELS + PHASE8_MODELS
 
 DIFFUSION_SAMPLERS = ("ancestral", "ddim", "euler")
@@ -56,9 +56,9 @@ AXIS_BY_MODEL_SAMPLER = {
     ("fm_unet_pixel", "euler"): "B",
     ("ddpm_unet_latent", "ancestral"): "C",
     ("ddpm_dit_pixel", "ancestral"): "D",
-    ("cvae_cb_pixel", "prior"): "E",
-    ("cvae_cb_pixel", "gmm"): "E",
-    ("cvae_cb_pixel", "gauss"): "E",
+    ("cvae_bern_pixel", "prior"): "E",
+    ("cvae_bern_pixel", "gmm"): "E",
+    ("cvae_bern_pixel", "gauss"): "E",
     ("cgan_sn_pixel", "direct"): "F",
     ("cgan_mlp2014_pixel", "direct"): "F0",
     ("ae_prior_latent", "prior"): "C-link",
@@ -79,7 +79,7 @@ class Variant:
     變體有自己的 checkpoint 與訓練摘要（檔名就是變體名），評估時 `registry.config_for`
     把 `overrides` 套在 `profile` 的對應區塊上，所以一份 cell JSON 的 `metadata.config`
     就完整描述了它跑的是什麼。`trained = False` 的變體沿用基底的 checkpoint，
-    只在取樣端改設定（`cvae_cb_pixel_gmm30` 只換 GMM 的分量數）。
+    只在取樣端改設定（`cvae_bern_pixel_gmm30` 只換 GMM 的分量數）。
     """
 
     base: str
@@ -94,20 +94,24 @@ def _v(base: str, field_name: str, *pairs: tuple[str, object], trained: bool = T
 
 VARIANTS: dict[str, Variant] = {
     # E-dz：潛碼維度（Kingma & Welling 2014 Fig. 2）
-    "cvae_cb_pixel_dz2": _v("cvae_cb_pixel", "vae", ("d_z", 2)),
-    "cvae_cb_pixel_dz10": _v("cvae_cb_pixel", "vae", ("d_z", 10)),
-    "cvae_cb_pixel_dz50": _v("cvae_cb_pixel", "vae", ("d_z", 50)),
-    "cvae_cb_pixel_dz200": _v("cvae_cb_pixel", "vae", ("d_z", 200)),
+    "cvae_bern_pixel_dz2": _v("cvae_bern_pixel", "vae", ("d_z", 2)),
+    "cvae_bern_pixel_dz10": _v("cvae_bern_pixel", "vae", ("d_z", 10)),
+    "cvae_bern_pixel_dz50": _v("cvae_bern_pixel", "vae", ("d_z", 50)),
+    "cvae_bern_pixel_dz200": _v("cvae_bern_pixel", "vae", ("d_z", 200)),
     # E-beta：KL 權重（Higgins et al. 2017）
-    "cvae_cb_pixel_beta025": _v("cvae_cb_pixel", "vae", ("beta", 0.25)),
-    "cvae_cb_pixel_beta05": _v("cvae_cb_pixel", "vae", ("beta", 0.5)),
-    "cvae_cb_pixel_beta2": _v("cvae_cb_pixel", "vae", ("beta", 2.0)),
-    "cvae_cb_pixel_beta4": _v("cvae_cb_pixel", "vae", ("beta", 4.0)),
-    # E-lik：似然（Loaiza-Ganem & Cunningham 2019；Rybkin et al. 2021）
-    "cvae_cb_pixel_bern": _v("cvae_cb_pixel", "vae", ("likelihood", "bernoulli")),
-    "cvae_cb_pixel_sigma": _v("cvae_cb_pixel", "vae", ("likelihood", "gaussian")),
+    "cvae_bern_pixel_beta025": _v("cvae_bern_pixel", "vae", ("beta", 0.25)),
+    "cvae_bern_pixel_beta05": _v("cvae_bern_pixel", "vae", ("beta", 0.5)),
+    "cvae_bern_pixel_beta2": _v("cvae_bern_pixel", "vae", ("beta", 2.0)),
+    "cvae_bern_pixel_beta4": _v("cvae_bern_pixel", "vae", ("beta", 4.0)),
+    # E-lik：似然與資料表示法成對地換（Loaiza-Ganem & Cunningham 2019；Theis et al. 2016；Rybkin et al. 2021）。
+    # `cvae_cb_pixel` 是 2026-09-14 之前的主設定（continuous Bernoulli 配灰階），閘門 G-E(iii) 未過之後降為消融；
+    # 名字不加基底前綴，它三個種子的 checkpoint、訓練摘要與格位紀錄原封不動地搬到消融目錄（CHANGELOG 2026-09-14-12）。
+    "cvae_cb_pixel": _v("cvae_bern_pixel", "vae", ("likelihood", "cb"), ("data", "grey")),
+    "cvae_bern_pixel_cbdeq": _v("cvae_bern_pixel", "vae", ("likelihood", "cb"), ("data", "dequantise")),
+    "cvae_bern_pixel_cbwarp": _v("cvae_bern_pixel", "vae", ("likelihood", "cb"), ("data", "warp")),
+    "cvae_bern_pixel_sigma": _v("cvae_bern_pixel", "vae", ("likelihood", "gaussian"), ("data", "grey")),
     # E-gate：事後密度的分量數（Ghosh et al. 2020）；K = 1 的全共變異高斯就是 `gauss` 取樣器
-    "cvae_cb_pixel_gmm30": _v("cvae_cb_pixel", "gmm", ("components", 30), trained=False),
+    "cvae_bern_pixel_gmm30": _v("cvae_bern_pixel", "gmm", ("components", 30), trained=False),
     # F-ema：沒有 G-EMA 就沒有「平均後的權重配 live 統計量」的錯配，standing statistics 一併關掉
     "cgan_sn_pixel_noema": _v("cgan_sn_pixel", "gan", ("ema_decay", 0.0), ("standing_stats_batches", 0)),
     # F-sn：拿掉 spectral norm（保留 hinge）；拿掉 spectral norm 且換非飽和損失
@@ -130,6 +134,10 @@ VARIANTS: dict[str, Variant] = {
 }
 
 
+# E-lik 的四列（§6）：每列報 τ = 1 的 prior 與 gmm 取樣器，同一個解碼器換先驗，不掃銳利化點。
+E_LIK_VARIANTS = ("cvae_cb_pixel", "cvae_bern_pixel_cbdeq", "cvae_bern_pixel_cbwarp", "cvae_bern_pixel_sigma")
+
+
 def known_models() -> tuple[str, ...]:
     """§4.8 的模型名加上全部的變體名。"""
     return MODELS + tuple(VARIANTS)
@@ -148,7 +156,7 @@ def base_model(model: str) -> str:
 # cell id 文法（§4.8）
 # --------------------------------------------------------------------------------------
 
-# 模型名允許數字（`cgan_mlp2014_pixel`、`cvae_cb_pixel_dz2`）：連字號是唯一的欄位分隔符，
+# 模型名允許數字（`cgan_mlp2014_pixel`、`cvae_bern_pixel_dz2`）：連字號是唯一的欄位分隔符，
 # 模型名不含連字號、取樣器名只有字母，所以仍可無歧義切開。value 是最多兩位的小數或 `inf`。
 _CELL_RE = re.compile(
     r"^(?P<model>[a-z][a-z0-9_]*)-(?P<sampler>[a-z]+)(?P<steps>\d+)"
@@ -425,9 +433,9 @@ def build_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
     # Phase 8（§6）：E 的 τ 掃描、E 的 GMM 先驗、F 的 ψ 掃描、F0、C-link。
     for tau in cfg.tau_grid:
         for train_seed in TRAIN_SEEDS:
-            cells.append(Cell.of("cvae_cb_pixel", "prior", 1, "tau", tau, train_seed))
+            cells.append(Cell.of("cvae_bern_pixel", "prior", 1, "tau", tau, train_seed))
     for train_seed in TRAIN_SEEDS:
-        cells.append(Cell.of("cvae_cb_pixel", "gmm", 1, "tau", cfg.tau_main, train_seed))
+        cells.append(Cell.of("cvae_bern_pixel", "gmm", 1, "tau", cfg.tau_main, train_seed))
     for psi in cfg.psi_grid:
         for train_seed in TRAIN_SEEDS:
             cells.append(Cell.of("cgan_sn_pixel", "direct", 1, "psi", psi, train_seed))
@@ -439,7 +447,7 @@ def build_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
 
 
 def build_ablation_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
-    """§6 的 43 個消融格位：每個變體在旋鈕主值與一個銳利化點各一格，F0 系只在主值。
+    """§6 的 47 個消融格位：每個變體在旋鈕主值與一個銳利化點各一格；E-lik 的四列改為 τ = 1 的 prior 與 gmm 各一格，F0 系只在主值。
 
     它們寫到 `results/phase8/ablation/`，不進主表、F1 到 F10 與等效 w 表。
     """
@@ -448,13 +456,18 @@ def build_ablation_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
     psis = (cfg.psi_main, cfg.ablation_psi)
 
     cells: list[Cell] = []
-    e_variants = [name for name, v in VARIANTS.items() if v.base == "cvae_cb_pixel" and v.trained]
+    e_variants = [name for name, v in VARIANTS.items() if v.base == "cvae_bern_pixel" and v.trained]
     for name in e_variants:
+        if name in E_LIK_VARIANTS:
+            # E-lik：同一個解碼器換先驗——τ = 1 的 prior 與 gmm 各一格（§6）
+            cells.append(Cell.of(name, "prior", 1, "tau", cfg.tau_main, 0))
+            cells.append(Cell.of(name, "gmm", 1, "tau", cfg.tau_main, 0))
+            continue
         for tau in taus:
             cells.append(Cell.of(name, "prior", 1, "tau", tau, 0))
     # E-gate：K = 1 的全共變異高斯（`gauss`）與 K = 30 的 GMM，都在基底的 checkpoint 上
-    cells.append(Cell.of("cvae_cb_pixel", "gauss", 1, "tau", cfg.tau_main, 0))
-    cells.append(Cell.of("cvae_cb_pixel_gmm30", "gmm", 1, "tau", cfg.tau_main, 0))
+    cells.append(Cell.of("cvae_bern_pixel", "gauss", 1, "tau", cfg.tau_main, 0))
+    cells.append(Cell.of("cvae_bern_pixel_gmm30", "gmm", 1, "tau", cfg.tau_main, 0))
     # F-ema 三種子：主張是離散
     for train_seed in TRAIN_SEEDS:
         for psi in psis:
@@ -476,6 +489,7 @@ __all__ = [
     "AXIS_BY_MODEL_SAMPLER",
     "DIFFUSION_MODELS",
     "DIFFUSION_SAMPLERS",
+    "E_LIK_VARIANTS",
     "KNOBS",
     "KNOB_BY_SAMPLER",
     "MODELS",

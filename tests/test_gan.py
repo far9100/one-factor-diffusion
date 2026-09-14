@@ -230,7 +230,7 @@ def test_hinge_loss_values_and_gradients() -> None:
     d_fake = torch.full((4,), -5.0, requires_grad=True)
     loss = hinge_d_loss(d_real, d_fake)
     loss.backward()
-    assert float(loss) == 0.0
+    assert float(loss.detach()) == 0.0
     assert bool((d_real.grad == 0).all()) and bool((d_fake.grad == 0).all())
     assert float(hinge_d_loss(torch.zeros(4), torch.zeros(4))) == 2.0
     assert float(hinge_g_loss(torch.full((4,), 3.0))) == -3.0

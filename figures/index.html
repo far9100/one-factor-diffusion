@@ -28,15 +28,12 @@ th:first-child, td:first-child { text-align: left; }
 th { background: #f4f4f2; }
 </style></head><body>
 <h1>genlab：MNIST 上的生成模型實作</h1>
-<p class="meta">commit <code>6010b023b20bf5978bc5812dd17b3c4382b3dcd3</code>．產生於 2026-09-13T17:48:19+00:00．本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>
+<p class="meta">commit <code>7be16048449480ec1297e2e4e6d632cfdf516381</code>．產生於 2026-09-14T00:16:34+00:00．本頁由 <code>scripts/aggregate.py</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>
 <p>這是本地檢視頁（plan.md §4.10 的檢視頁）：只用相對路徑、不連任何外部資源。圖上的中文說明都在這裡，PNG 內只有 ASCII 標籤——matplotlib 的預設字型沒有中文字符，燒進圖裡會讓它在別台機器上變成空框。</p>
-<p><strong>目前進度：</strong>已訓練 <code>cvae_cb_pixel_s0</code>、<code>cvae_cb_pixel_s1</code>、<code>cvae_cb_pixel_s2</code>、<code>ddpm_dit_pixel_s0</code>、<code>ddpm_dit_pixel_s1</code>、<code>ddpm_dit_pixel_s2</code>、<code>ddpm_unet_latent_s0</code>、<code>ddpm_unet_latent_s1</code>、<code>ddpm_unet_latent_s2</code>、<code>ddpm_unet_pixel_s0</code>、<code>ddpm_unet_pixel_s1</code>、<code>ddpm_unet_pixel_s2</code>、<code>fm_unet_pixel_s0</code>、<code>fm_unet_pixel_s1</code>、<code>fm_unet_pixel_s2</code>（外加自編碼器 <code>ae_s0</code>）。已評估 <strong>129/147</strong> 個格位（有效 129）。尚未開始：設定 F：GAN、診斷 F0：2014 年的 MLP GAN。</p>
+<p><strong>目前進度：</strong>已訓練 <code>ddpm_dit_pixel_s0</code>、<code>ddpm_dit_pixel_s1</code>、<code>ddpm_dit_pixel_s2</code>、<code>ddpm_unet_latent_s0</code>、<code>ddpm_unet_latent_s1</code>、<code>ddpm_unet_latent_s2</code>、<code>ddpm_unet_pixel_s0</code>、<code>ddpm_unet_pixel_s1</code>、<code>ddpm_unet_pixel_s2</code>、<code>fm_unet_pixel_s0</code>、<code>fm_unet_pixel_s1</code>、<code>fm_unet_pixel_s2</code>（外加自編碼器 <code>ae_s0</code>）。已評估 <strong>111/147</strong> 個格位（有效 111）。尚未開始：設定 E：VAE、設定 F：GAN、診斷 F0：2014 年的 MLP GAN。</p>
 <h2>訓練</h2>
 <table><tr><th>模型</th><th>種子</th><th>步數</th><th>最終損失</th><th>最後一個 epoch 均值</th><th>秒數</th><th>峰值顯存 (GiB)</th><th>損失曲線點數</th><th>快照 epoch</th></tr>
 <tr><td>None</td><td>0</td><td>None</td><td>0.57551</td><td>—</td><td>—</td><td>—</td><td>0</td><td>—</td></tr>
-<tr><td>cvae_cb_pixel</td><td>0</td><td>18720</td><td>-6276.05957</td><td>-6261.17138</td><td>84</td><td>0.36</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
-<tr><td>cvae_cb_pixel</td><td>1</td><td>18720</td><td>-6361.91650</td><td>-6323.16693</td><td>83</td><td>0.36</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
-<tr><td>cvae_cb_pixel</td><td>2</td><td>18720</td><td>-6297.58008</td><td>-6334.39516</td><td>84</td><td>0.36</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
 <tr><td>ddpm_dit_pixel</td><td>0</td><td>18720</td><td>0.02051</td><td>0.02116</td><td>2402</td><td>6.08</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
 <tr><td>ddpm_dit_pixel</td><td>1</td><td>18720</td><td>0.02085</td><td>0.02090</td><td>2345</td><td>6.08</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
 <tr><td>ddpm_dit_pixel</td><td>2</td><td>18720</td><td>0.02257</td><td>0.02095</td><td>2393</td><td>6.08</td><td>188</td><td>[1, 2, 5, 10, 20, 40]</td></tr>
@@ -247,7 +244,7 @@ th { background: #f4f4f2; }
 <figure><img src="steps_visual.png" alt="V5"><figcaption><strong>V5</strong>　V5 步數視覺掃描（種子 0，w = 2）。上半五列是基準 DDPM 權重上的 DDIM，每一列共用同一個 x_T，欄位是不同的取樣步數——η = 0 的 DDIM 是確定性的，所以這四欄是同一條軌跡的四種離散化，而不是四次獨立取樣。這是 F2 的視覺版：F2 說 TSTR 在 20 步就飽和，這裡看得出影像本身是否也停止變化。下半五列是 Flow Matching 權重上的 Euler，類別與上半相同。<strong>共用的那個張量對 DDIM 是 x_T、對 Euler 是 x_0</strong>：同一個高斯抽樣，位在路徑的相反兩端，所以兩個區塊的起點在數值上完全一樣。並排比較時要記得 §1.2 對軸向 B 的提醒——目標函數、它導出的機率路徑與一階積分器是<strong>一起</strong>換掉的，兩個區塊的差距不能只歸給其中任何一項。<br><small>取樣器 ddim10/20/50/100 + euler10/20/50/100．種子鍵 <code>figure|V5</code>．2.1 秒</small></figcaption></figure>
 <figure><img src="same_noise_models.png" alt="V7"><figcaption><strong>V7</strong>　V7 四個模型、同一批噪音（種子 0，w = 2）。欄位由左到右是<strong>基準 DDPM、Flow Matching、DiT、潛空間</strong>；每兩列一個類別，由上而下是 0 到 9。前三個模型都在像素空間，<strong>共用同一個 x_T</strong>（Flow Matching 那一欄是同一個張量，只是它位在路徑的另一端），視覺化取樣器依 §4.10 規則 3 分別是 DDIM-50 與 Euler-50。潛空間的噪音形狀是 (4, 7, 7)，與像素的 (1, 28, 28) 不同，所以它用的是<strong>同一個種子抽出的另一個張量</strong>，那一欄與其他三欄不是同一個起點。這張圖是整個單一變因設計的一句話總結：同一份資料、同一套訓練配方、同一組參數預算，只換一個東西，看它把同一個起點帶到哪裡。<br><small>取樣器 ddim50 + euler50．種子鍵 <code>figure|V7</code>．2.2 秒</small></figcaption></figure>
 <h2>格位</h2>
-<p>共 129 格，其中有效 129 格。</p>
+<p>共 111 格，其中有效 111 格。</p>
 <h2>參考數值</h2>
 <p>judge 測試準確率 <strong>0.9948</strong>（門檻 0.99）。TSTR 的每一格都用同一份配方另訓一個分類器，所以這個數字是所有分類指標的上界參考。</p>
 <p>基準 U-Net 12,517,761 參數、每次前向 2.824 GFLOPs。</p>

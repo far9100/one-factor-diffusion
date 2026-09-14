@@ -1,20 +1,22 @@
 # 訓練設定 E 的類別條件 VAE，並算它的閘門統計量與測試集似然（plan.md §4.4、§4.5、§5 Phase 8 任務 2）。
-"""設定 E 與它的消融變體共用這一支腳本。
+"""設定 E（`cvae_bern_pixel`：Bernoulli 配動態二值化）與它的消融變體共用這一支腳本。
 
 訓練走 `training.train()`（§4.5）：同一個預算（batch 128、40 個 epoch、18,720 步）、同一套種子規則，
 只換三件事——損失是每張影像的 −ELBO、學習率 1e-3、不裁梯度也不用 EMA（`Profile.vae_train`）。
 `ema_decay = 0` 讓 checkpoint 的 `ema` 就是最終權重，所以 `evaluate.py`、`figures.py` 讀 VAE 的方式
-與讀擴散網路完全相同。變體（`cvae_cb_pixel_dz2` 等）由登錄表把覆寫套進 profile，
+與讀擴散網路完全相同。變體（`cvae_bern_pixel_dz2`、`cvae_cb_pixel` 等）由登錄表把覆寫套進 profile，
 checkpoint 與訓練摘要各用自己的名字；摘要寫到 `results/phase8/ablation/train/`。
 
 訓練完立刻算閘門 G-E(ii) 的兩個統計量（§5 Phase 8）：judge 讀後驗均值重建的測試影像的準確率，
-與 active units（Var_x[μ_j] > 0.01 的潛碼維度數，Burda et al. 2016 §5.2）。兩者都寫進摘要；
-只有主模型 `cvae_cb_pixel` 以它們決定回傳碼，變體只記錄（d_z = 2 的變體不可能有 8 個 active units，
-那不是失敗，是它的設計）。
+與 active units（Var_x[μ_j] > 0.01 的潛碼維度數，Burda et al. 2016 §5.2），外加保險絲（§4.5）：
+|logits| 的 99 百分位與每像素重建對數似然，連續似然（CB、高斯）超過門檻就在摘要標 `degenerate_likelihood`，
+只標不擋——消融要看得到它飛掉。只有主模型以閘門決定回傳碼，變體只記錄（d_z = 2 的變體不可能有
+8 個 active units，那不是失敗，是它的設計）。
 
-`--likelihood` 對已訓練的 checkpoint 算測試集的 ELBO 與 IWAE-k（§4.8 的 `vae_likelihood`），
-寫到 `results/phase8/vae_likelihood/{model}_s{seed}.json`（不覆寫）。IWAE-1000 含十個類別的邊際化
-是 10⁸ 次解碼器前向，主設定每個模型約十分鐘；開發時用 `--iwae-k 100`。
+`--likelihood` 對已訓練的 checkpoint 算測試集的 ELBO（含重建／KL 分項）、IWAE-k 與訓練集上聚合後驗對
+N(0, I) 的 KL（§4.8 的 `vae_likelihood`），寫到 `results/phase8/vae_likelihood/{model}_s{seed}.json`
+（不覆寫；k 不是協定的 1000 時檔名帶 `_k{k}`）。IWAE-1000 含十個類別的邊際化是 10⁸ 次解碼器前向，
+主設定每個模型約十分鐘；消融列與開發用 `--iwae-k 100`。
 """
 
 from __future__ import annotations
@@ -31,11 +33,17 @@ import torch
 from genlab import registry
 from genlab.baselines.samplers import unit_to_signed
 from genlab.baselines.vae import (
+    FUSE_LOGIT_P99,
+    FUSE_PER_PIXEL_NATS,
     active_units,
+    aggregate_posterior_kl,
+    degenerate_likelihood_flag,
     likelihood_report,
+    logit_percentile,
     negative_elbo_loss_fn,
     posterior_mean_variances,
     prepare_inputs,
+    reconstruction_log_prob,
 )
 from genlab.config import get_profile
 from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
@@ -54,9 +62,10 @@ from genlab.utils import (
     write_json,
 )
 
-# 這支能訓練的名字：主模型加上它有訓練的變體（`gmm30` 不訓練，借用主模型的 checkpoint）。
-VAE_MODELS = ("cvae_cb_pixel",) + tuple(
-    name for name, variant in VARIANTS.items() if variant.base == "cvae_cb_pixel" and variant.trained
+# 這支能訓練的名字：主模型加上它有訓練的變體（`gmm30` 不訓練，借用主模型的 checkpoint；
+# `cvae_cb_pixel` 是降為消融的舊主設定，三個種子已訓練）。
+VAE_MODELS = ("cvae_bern_pixel",) + tuple(
+    name for name, variant in VARIANTS.items() if variant.base == "cvae_bern_pixel" and variant.trained
 )
 
 # 閘門 G-E(ii) 的門檻（§5 Phase 8；protocol constant，只有作者能改）。
@@ -88,7 +97,7 @@ def gate_statistics(model, profile, device, *, model_name: str) -> dict:  # noqa
     if profile.smoke:
         test = per_class_subset(test, 16, seed=0)
     generator = torch.Generator(device=device).manual_seed(derive_seed("gate|binarize"))
-    encoder_input, _ = prepare_inputs(test.images, model.config.likelihood, generator)
+    encoder_input, target = prepare_inputs(test.images, model.config, generator)
 
     judge = load_judge(profile.classifier, CHECKPOINT_DIR / "judge.pt", device)
     rebuilt = reconstruct_from_posterior_means(model, encoder_input, test.labels)
@@ -96,6 +105,19 @@ def gate_statistics(model, profile, device, *, model_name: str) -> dict:  # noqa
     variances = posterior_mean_variances(model, encoder_input, test.labels)
     n_active = active_units(variances, ACTIVE_UNIT_THRESHOLD)
     enforced = base_model(model_name) == model_name
+
+    # 保險絲（§4.5）：後驗均值重建的 logits 量級與每像素對數似然，連續似然飛掉時只標不擋
+    logits_chunks = []
+    for start in range(0, encoder_input.shape[0], 512):
+        chunk_labels = test.labels[start : start + 512]
+        mu, _ = model.encode(encoder_input[start : start + 512], chunk_labels)
+        logits_chunks.append(model.decode_logits(mu, chunk_labels))
+    logits = torch.cat(logits_chunks)
+    per_pixel = float(
+        reconstruction_log_prob(target, logits, model.config.likelihood, model.log_sigma).mean()
+    ) / (28 * 28)
+    p99 = logit_percentile(logits)
+    degenerate = degenerate_likelihood_flag(model.config.likelihood, per_pixel, p99)
     return {
         "reconstruction_judge_accuracy": judge_accuracy,
         "active_units": n_active,
@@ -106,6 +128,12 @@ def gate_statistics(model, profile, device, *, model_name: str) -> dict:  # noqa
         "passed": bool(judge_accuracy >= GATE_JUDGE_ACCURACY and n_active >= GATE_ACTIVE_UNITS),
         "enforced": enforced,
         "n_images": len(test),
+        "likelihood": model.config.likelihood,
+        "data": model.config.data,
+        "logits_p99": p99,
+        "reconstruction_log_prob_per_pixel": per_pixel,
+        "degenerate_likelihood": degenerate,
+        "fuse_thresholds": {"per_pixel_nats": FUSE_PER_PIXEL_NATS, "logits_p99": FUSE_LOGIT_P99},
     }
 
 
@@ -117,6 +145,12 @@ def print_gate(stats: dict) -> None:
     print(
         f"active units          : {stats['active_units']}/{stats['d_z']}"
         f"（Var_x[μ_j] > {stats['active_unit_threshold']}；門檻 {stats['thresholds']['active_units']}）"
+    )
+    print(
+        f"保險絲                : |logits| 的 99 百分位 {stats['logits_p99']:.1f}（門檻 {stats['fuse_thresholds']['logits_p99']}），"
+        f"每像素重建對數似然 {stats['reconstruction_log_prob_per_pixel']:.3f} nats（門檻 {stats['fuse_thresholds']['per_pixel_nats']}），"
+        f"似然 {stats['likelihood']}／資料 {stats['data']}"
+        + ("：**degenerate_likelihood**，連續似然飛掉了" if stats["degenerate_likelihood"] else "")
     )
     verdict = "通過" if stats["passed"] else "未通過"
     scope = "" if stats["enforced"] else "（變體：只記錄，不擋）"
@@ -142,25 +176,42 @@ def run_likelihood(model, args, profile, device, start: str) -> int:  # noqa: AN
         binarise_generator=binarise_generator,
     )
     seconds = time.perf_counter() - clock
-    print(f"資料          : {'動態二值化' if report['binarised'] else '[0, 1] 灰階'}（似然 {report['likelihood']}）")
+    print(f"資料          : {report['data']}（似然 {report['likelihood']}）")
     print(f"ELBO  真實標籤: {report['elbo_true_label']:.2f} nats    類別邊際: {report['elbo_class_marginal']:.2f} nats")
+    print(f"  重建／KL    : {report['reconstruction_true_label']:.2f} / {report['kl_true_label']:.2f} nats（真實標籤）")
     print(f"IWAE  真實標籤: {report['iwae_true_label']:.2f} nats    類別邊際: {report['iwae_class_marginal']:.2f} nats")
-    print(f"NLL   類別邊際: {report['nll_class_marginal']:.2f} nats（閘門 G-E(i) 看的是 Bernoulli 變體的這一個數）")
+    print(f"NLL   類別邊際: {report['nll_class_marginal']:.2f} nats（閘門 G-E(i) 看的是主模型的這一個數）")
     print(f"秒數          : {seconds:.0f}")
+
+    # 聚合後驗對 N(0, I) 的 KL（§4.8）：在訓練集上算，資料表示法用固定種子
+    train = load_split("train", device=device)
+    if profile.smoke:
+        train = per_class_subset(train, 32, seed=0)
+    data_key = "iwae|data|train"
+    aggregate = aggregate_posterior_kl(
+        model, train.images, train.labels,
+        generator=torch.Generator(device=device).manual_seed(derive_seed(data_key)),
+    )
+    print(f"聚合後驗 KL   : 每類平均 {aggregate['mean']:.2f} nats，十類合併 {aggregate['pooled']:.2f} nats（{aggregate['n']} 張訓練影像）")
 
     if args.smoke:
         print("\nsmoke 模式：不寫入似然 JSON")
         return 0
-    out = VAE_LIKELIHOOD_DIR / f"{args.model}_s{args.train_seed}.json"
+    # k 不是協定值（1000）時檔名帶 `_k{k}`：消融列用 k = 100，不會撞到主模型的 IWAE-1000 檔
+    suffix = "" if k == cfg.iwae_k else f"_k{k}"
+    out = VAE_LIKELIHOOD_DIR / f"{args.model}_s{args.train_seed}{suffix}.json"
     payload = {
         "model": args.model,
         "train_seed": args.train_seed,
         **report,
+        "aggregate_posterior_kl": aggregate,
         "seconds": seconds,
         "iwae_seed": derive_seed(iwae_key),
         "iwae_seed_key": iwae_key,
-        "binarize_seed": derive_seed(binarize_key) if report["binarised"] else None,
-        "binarize_seed_key": binarize_key if report["binarised"] else None,
+        "binarize_seed": derive_seed(binarize_key) if report["data"] != "grey" else None,
+        "binarize_seed_key": binarize_key if report["data"] != "grey" else None,
+        "train_data_seed": derive_seed(data_key),
+        "train_data_seed_key": data_key,
         "metadata": metadata_block(
             start_timestamp=start, config=profile, seeds={"train": args.train_seed},
             checkpoint=str(registry.checkpoint_path(args.model, args.train_seed, args.smoke)),
@@ -174,7 +225,7 @@ def run_likelihood(model, args, profile, device, start: str) -> int:  # noqa: AN
 def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="訓練設定 E 的類別條件 VAE（或算它的似然／閘門）")
-    parser.add_argument("--model", default="cvae_cb_pixel", choices=list(VAE_MODELS))
+    parser.add_argument("--model", default="cvae_bern_pixel", choices=list(VAE_MODELS))
     parser.add_argument("--train-seed", type=int, required=True, choices=[0, 1, 2])
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--likelihood", action="store_true", help="對已訓練的 checkpoint 算測試集 ELBO 與 IWAE，不訓練")
@@ -198,7 +249,7 @@ def main() -> int:
     print(f"train_seed : {args.train_seed}")
     print(f"profile    : {profile.name}")
     print(f"device     : {device}")
-    print(f"vae        : d_z {cfg.d_z}, enc {cfg.encoder_channels}, fc {cfg.fc_dim}, dec {cfg.decoder_channels}, likelihood {cfg.likelihood}, beta {cfg.beta}")
+    print(f"vae        : d_z {cfg.d_z}, enc {cfg.encoder_channels}, fc {cfg.fc_dim}, dec {cfg.decoder_channels}, likelihood {cfg.likelihood}, data {cfg.data}" + (f" (gamma {cfg.warp_gamma})" if cfg.data == "warp" else "") + f", beta {cfg.beta}")
     print(f"budget     : {train_cfg.epochs} epochs, batch {train_cfg.batch_size}, lr {train_cfg.lr}, grad_clip {train_cfg.grad_clip}, ema {train_cfg.ema_decay}")
 
     if args.likelihood or args.gate:
@@ -279,8 +330,12 @@ def main() -> int:
         "params_encoder": parameter_count(loaded.network.encoder),
         "params_decoder": parameter_count(loaded.network.decoder),
         "likelihood": cfg.likelihood,
+        "data": cfg.data,
         "beta": cfg.beta,
         "d_z": cfg.d_z,
+        "logits_p99": stats["logits_p99"],
+        "reconstruction_log_prob_per_pixel": stats["reconstruction_log_prob_per_pixel"],
+        "degenerate_likelihood": stats["degenerate_likelihood"],
         "gate": stats,
         "metadata": metadata_block(
             start_timestamp=start,

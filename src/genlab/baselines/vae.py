@@ -1,13 +1,19 @@
-# 設定 E 的似然與估計量（plan.md §4.4、§4.7、§4.8）：continuous Bernoulli、ELBO、IWAE、動態二值化。
+# 設定 E 的似然與估計量（plan.md §4.4、§4.7、§4.8）：Bernoulli／continuous Bernoulli／高斯、資料表示法、ELBO、IWAE、保險絲。
 """VAE 的「怎麼打分」都在這裡；網路在 `nn/vae.py`。
 
-**Continuous Bernoulli**（Loaiza-Ganem & Cunningham 2019）。對 [0, 1] 的灰階像素，
-Bernoulli 似然 x log λ + (1 − x) log(1 − λ) 不是一個歸一的密度——它漏了正規化常數
-C(λ) = 2 atanh(1 − 2λ) / (1 − 2λ)（λ = 1/2 時為 2）。以 logits 參數化，λ = σ(ℓ)，
-1 − 2λ = −tanh(ℓ/2)，atanh(1 − 2λ) = −ℓ/2，所以 C(σ(ℓ)) = ℓ / tanh(ℓ/2)：
-在 |ℓ| < 0.1 這個 0/0 附近用級數 2·(1 + u²/3 − u⁴/45 + 2u⁶/945)，u = ℓ/2，
-截斷誤差在 u⁸ 的量級（< 1e-16）。兩個分支都用 `torch.where` 的「雙重 where」寫法，
-未被選中的分支在任何 ℓ 上都有限，梯度才不會帶進 NaN。
+**主設定：Bernoulli 配動態二值化**（Kingma et al. 2014 M2；Burda et al. 2016）。每批用 Bernoulli(x) 重抽一次
+二值影像，編碼器看到的也是二值影像（映回 [-1, 1]），與文獻的 MNIST VAE 一致；log p ≤ 0，ELBO 有界。
+解碼器均值的最佳解 λ = E[x_b | z] 就是灰階強度本身，所以生成影像仍在灰階域。
+
+**Continuous Bernoulli**（Loaiza-Ganem & Cunningham 2019；E-lik 的消融）。對 [0, 1] 的灰階像素，
+Bernoulli 的 x log λ + (1 − x) log(1 − λ) 漏了正規化常數 C(λ) = 2 atanh(1 − 2λ) / (1 − 2λ)（λ = 1/2 時為 2）。
+以 logits 參數化，λ = σ(ℓ)，1 − 2λ = −tanh(ℓ/2)，atanh(1 − 2λ) = −ℓ/2，所以 C(σ(ℓ)) = ℓ / tanh(ℓ/2)：
+在 |ℓ| < 0.1 這個 0/0 附近用級數 2·(1 + u²/3 − u⁴/45 + 2u⁶/945)，u = ℓ/2，截斷誤差在 u⁸ 的量級（< 1e-16）。
+兩個分支都用 `torch.where` 的「雙重 where」寫法，未被選中的分支在任何 ℓ 上都有限，梯度才不會帶進 NaN。
+**它在有原子的資料上沒有上界**：x = 0 且 λ → 0 時 log p(0 | λ) = log C(λ) + log(1 − λ) ≈ log|ℓ| → ∞
+（Loaiza-Ganem & Cunningham 2019 Prop. 3 之後的討論；Theis et al. 2016 §3.1）。MNIST 有八成像素恰為 0，
+2026-09-14 的主設定因此把 logits 推到約 2 × 10⁴、ELBO 到正六千 nats，聚合後驗偏離先驗（CHANGELOG 2026-09-14-10、-12）。
+消融裡的兩個對策：去量化 (x_int + u) / 256（Theis et al. 2016 §3.1）與 CB 論文 §5.2 的扭曲 f_γ(x) = γ + (1 − 2γ)x。
 
 **ELBO 與 IWAE**（Kingma & Welling 2014；Burda et al. 2016）。ELBO 用解析 KL；
 IWAE-k 是 log (1/k) Σ_k p(x | z_k, y) p(z_k) / q(z_k | x, y)，z_k ~ q。
@@ -15,8 +21,8 @@ IWAE-k 是 log (1/k) Σ_k p(x | z_k, y) p(z_k) / q(z_k | x, y)，z_k ~ q。
 （§4.8 的 `vae_likelihood`）。Jensen 不等式保證同一批權重上的 IWAE 不小於它們的平均
 （單樣本 ELBO 的蒙地卡羅估計），`likelihood_report` 拿這個當執行期的一致性斷言。
 
-**動態二值化**（Burda et al. 2016）：Bernoulli 變體每批用 Bernoulli(x) 重抽一次二值影像，
-編碼器看到的也是二值影像（映回 [-1, 1]），與文獻的設定一致；CB 與高斯不二值化。
+**保險絲**（§4.5）：對連續似然（CB、高斯），測試集後驗均值重建的每像素對數似然 > 5 nats 或 |logits| 的
+99 百分位 > 200 就標 `degenerate_likelihood`，只標不擋——消融要看得到它飛掉。
 """
 
 from __future__ import annotations
@@ -52,20 +58,44 @@ def dynamic_binarise(x_unit: Tensor, generator: torch.Generator | None) -> Tenso
     return (u < x_unit).to(x_unit.dtype)
 
 
-def prepare_inputs(
-    images: Tensor, likelihood: str, generator: torch.Generator | None
-) -> tuple[Tensor, Tensor]:
-    """回 (編碼器輸入, 似然的目標)。
+def dequantise(x_unit: Tensor, generator: torch.Generator | None) -> Tensor:
+    """Theis et al. 2016 §3.1：整數像素 x_int ∈ {0, …, 255} 加 U[0, 1) 再除以 256，落在 [0, 1)，原子消失。"""
+    integers = (x_unit * 255.0).round()
+    u = torch.rand(x_unit.shape, generator=generator, device=x_unit.device, dtype=x_unit.dtype)
+    return (integers + u) / 256.0
 
-    CB 與高斯：編碼器看原始的 [-1, 1] 影像，目標是它映到 [0, 1] 的版本。
-    Bernoulli：先動態二值化，目標是二值影像 b，編碼器看 2b − 1——模型從頭到尾只看二值資料，
-    測試集的似然才能與文獻的「動態二值化 MNIST」對照。
+
+def warp(x_unit: Tensor, gamma: float) -> Tensor:
+    """Loaiza-Ganem & Cunningham 2019 §5.2 的 f_γ(x) = γ + (1 − 2γ)x，γ ∈ [0, 0.5)：把 [0, 1] 壓進 [γ, 1 − γ]。"""
+    return gamma + (1.0 - 2.0 * gamma) * x_unit
+
+
+def unwarp(value: Tensor, gamma: float) -> Tensor:
+    """f_γ⁻¹，夾回 [0, 1]（生成影像映回原始的域）。"""
+    return ((value - gamma) / (1.0 - 2.0 * gamma)).clamp(0.0, 1.0)
+
+
+def prepare_inputs(
+    images: Tensor, config: VAEConfig, generator: torch.Generator | None
+) -> tuple[Tensor, Tensor]:
+    """回 (編碼器輸入, 似然的目標)，依 `config.data`。
+
+    `grey`：編碼器看原始的 [-1, 1] 影像，目標是它映到 [0, 1] 的版本。
+    `binarise`／`dequantise`／`warp`：先把 [0, 1] 的影像變換成目標，編碼器看 2·目標 − 1——
+    模型從頭到尾只看同一種表示法，測試集的似然才與訓練的一致（二值化的才能與文獻對照）。
     """
     x = to_unit(images)
-    if likelihood == "bernoulli":
-        b = dynamic_binarise(x, generator)
-        return b * 2.0 - 1.0, b
-    return images, x
+    if config.data == "binarise":
+        target = dynamic_binarise(x, generator)
+    elif config.data == "dequantise":
+        target = dequantise(x, generator)
+    elif config.data == "warp":
+        target = warp(x, config.warp_gamma)
+    elif config.data == "grey":
+        return images, x
+    else:
+        raise ValueError(f"未知的資料表示法 {config.data!r}")
+    return target * 2.0 - 1.0, target
 
 
 # --------------------------------------------------------------------------------------
@@ -168,7 +198,7 @@ def negative_elbo_loss_fn(config: VAEConfig) -> Callable[[nn.Module, Tensor, Ten
     """
 
     def loss_fn(net: nn.Module, images: Tensor, labels: Tensor, generator: torch.Generator) -> Tensor:
-        encoder_input, target = prepare_inputs(images, config.likelihood, generator)
+        encoder_input, target = prepare_inputs(images, config, generator)
         log_px, kl = elbo_terms(net, encoder_input, target, labels, generator)
         return (-log_px + config.beta * kl).mean()
 
@@ -260,7 +290,8 @@ def per_class_bounds(
     """
     n = encoder_input.shape[0]
     device = encoder_input.device
-    out = {key: torch.empty(n, num_classes, dtype=torch.float64, device=device) for key in ("iwae", "elbo", "elbo_mc")}
+    keys = ("iwae", "elbo", "elbo_mc", "reconstruction", "kl")
+    out = {key: torch.empty(n, num_classes, dtype=torch.float64, device=device) for key in keys}
     for c in range(num_classes):
         for start in range(0, n, chunk_images):
             stop = min(start + chunk_images, n)
@@ -269,8 +300,11 @@ def per_class_bounds(
                 model, encoder_input[start:stop], target[start:stop], labels, k,
                 generator=generator, chunk_samples=chunk_samples,
             )
+            recon = log_px.mean(dim=1).double()
             out["iwae"][start:stop, c] = iwae_from_log_weights(log_w).double()
-            out["elbo"][start:stop, c] = (log_px.mean(dim=1) - kl).double()
+            out["reconstruction"][start:stop, c] = recon
+            out["kl"][start:stop, c] = kl.double()
+            out["elbo"][start:stop, c] = recon - kl.double()
             out["elbo_mc"][start:stop, c] = log_w.mean(dim=1).double()
     return out
 
@@ -289,17 +323,14 @@ def likelihood_report(
 ) -> dict:
     """測試集的似然摘要（§4.8 的 `vae_likelihood`），全部是每張影像的平均 nats。
 
-    給的是 [-1, 1] 的影像與真實標籤；Bernoulli 變體先用 `binarise_generator` 把整個集合
-    二值化**一次**（不是每個類別各抽一次，否則十個類別看到的不是同一張影像）。
-    `*_true_label` 以真實標籤為條件；`*_class_marginal` 對十個類別邊際化。
+    給的是 [-1, 1] 的影像與真實標籤；資料表示法（二值化、去量化）用 `binarise_generator` 對整個集合
+    變換**一次**（不是每個類別各抽一次，否則十個類別看到的不是同一張影像）。
+    `*_true_label` 以真實標籤為條件；`*_class_marginal` 對十個類別邊際化；
+    `reconstruction_true_label` 與 `kl_true_label` 是 ELBO 的兩個分項（§4.8）。
     執行期斷言：每個 (影像, 類別) 上 IWAE ≥ 同一批權重的平均——這是 Jensen 不等式，
     不成立只可能是估計量寫錯。
     """
-    if model.config.likelihood == "bernoulli":
-        b = dynamic_binarise(to_unit(images), binarise_generator)
-        encoder_input, target, binarised = b * 2.0 - 1.0, b, True
-    else:
-        encoder_input, target, binarised = images, to_unit(images), False
+    encoder_input, target = prepare_inputs(images, model.config, binarise_generator)
 
     bounds = per_class_bounds(
         model, encoder_input, target, k=k, generator=generator,
@@ -310,14 +341,17 @@ def likelihood_report(
 
     index = labels.view(-1, 1)
     true_label = {key: value.gather(1, index).squeeze(1) for key, value in bounds.items()}
-    marginal = {key: class_marginal(value) for key, value in bounds.items()}
+    marginal = {key: class_marginal(bounds[key]) for key in ("iwae", "elbo", "elbo_mc")}
     report = {
         "n_images": int(images.shape[0]),
         "k": int(k),
         "elbo_samples": int(k),
-        "binarised": binarised,
+        "binarised": model.config.data == "binarise",
+        "data": model.config.data,
         "likelihood": model.config.likelihood,
         "elbo_true_label": float(true_label["elbo"].mean()),
+        "reconstruction_true_label": float(true_label["reconstruction"].mean()),
+        "kl_true_label": float(true_label["kl"].mean()),
         "elbo_mc_true_label": float(true_label["elbo_mc"].mean()),
         "iwae_true_label": float(true_label["iwae"].mean()),
         "elbo_class_marginal": float(marginal["elbo"].mean()),
@@ -327,6 +361,80 @@ def likelihood_report(
     report["nll_class_marginal"] = -report["iwae_class_marginal"]
     report["nll_true_label"] = -report["iwae_true_label"]
     return report
+
+
+@torch.no_grad()
+def aggregate_posterior_kl(
+    model: nn.Module,
+    images: Tensor,
+    labels: Tensor,
+    *,
+    generator: torch.Generator | None,
+    batch_size: int = 512,
+    num_classes: int = 10,
+) -> dict:
+    """聚合後驗對 N(0, I) 的 KL（§4.8）：每類以一個對角高斯近似 q_agg(z | y) = (1/N_y) Σ_x q(z | x, y)。
+
+    對角高斯的均值是 μ_x 的平均，變異數是 E[σ_x²] + Var[μ_x]（全變異公式），
+    KL(N(m, diag v) ‖ N(0, I)) = ½ Σ_j (m_j² + v_j − 1 − log v_j)。它回答的是「先驗取樣為什麼壞、
+    事後密度取樣為什麼好」：這個數字大，N(0, I) 抽到的 z 就落在編碼器不會產生的地方。
+    另給把十類合併的 `pooled`。
+    """
+    cfg = model.config
+    d = cfg.d_z
+    device = images.device
+    sum_mu = torch.zeros(num_classes, d, dtype=torch.float64, device=device)
+    sum_mu2 = torch.zeros_like(sum_mu)
+    sum_var = torch.zeros_like(sum_mu)
+    counts = torch.zeros(num_classes, dtype=torch.float64, device=device)
+    for start in range(0, images.shape[0], batch_size):
+        chunk_labels = labels[start : start + batch_size]
+        encoder_input, _ = prepare_inputs(images[start : start + batch_size], cfg, generator)
+        mu, logvar = model.encode(encoder_input, chunk_labels)
+        mu, var = mu.double(), logvar.double().exp()
+        sum_mu.index_add_(0, chunk_labels, mu)
+        sum_mu2.index_add_(0, chunk_labels, mu.pow(2))
+        sum_var.index_add_(0, chunk_labels, var)
+        counts.index_add_(0, chunk_labels, torch.ones_like(chunk_labels, dtype=torch.float64))
+
+    def kl_of(s_mu: Tensor, s_mu2: Tensor, s_var: Tensor, n: Tensor) -> float:
+        m = s_mu / n
+        v = (s_var / n + s_mu2 / n - m.pow(2)).clamp_min(1e-12)
+        return float(0.5 * (m.pow(2) + v - 1.0 - v.log()).sum())
+
+    per_class = [kl_of(sum_mu[c], sum_mu2[c], sum_var[c], counts[c]) for c in range(num_classes)]
+    pooled = kl_of(sum_mu.sum(0), sum_mu2.sum(0), sum_var.sum(0), counts.sum())
+    return {
+        "per_class": per_class,
+        "mean": sum(per_class) / num_classes,
+        "pooled": pooled,
+        "n": int(counts.sum()),
+        "d_z": int(d),
+        "approximation": "diagonal Gaussian per class, mean of mu and E[sigma^2] + Var[mu]",
+    }
+
+
+# --------------------------------------------------------------------------------------
+# 保險絲（§4.5）：連續似然飛掉的偵測，只標不擋
+# --------------------------------------------------------------------------------------
+
+FUSE_PER_PIXEL_NATS = 5.0
+FUSE_LOGIT_P99 = 200.0
+CONTINUOUS_LIKELIHOODS = ("cb", "gaussian")
+
+
+def logit_percentile(logits: Tensor, q: float = 0.99) -> float:
+    """|logits| 的第 q 分位（預設 99 百分位），用 kthvalue 算，不受 `torch.quantile` 的大小限制。"""
+    flat = logits.detach().abs().flatten().float()
+    k = min(flat.numel(), max(1, int(math.ceil(q * flat.numel()))))
+    return float(flat.kthvalue(k).values)
+
+
+def degenerate_likelihood_flag(likelihood: str, per_pixel_log_prob: float, logits_p99: float) -> bool:
+    """連續似然（CB、高斯）在有原子的資料上沒有上界；每像素重建對數似然 > 5 nats 或 |ℓ|₉₉ > 200 就是飛了。"""
+    if likelihood not in CONTINUOUS_LIKELIHOODS:
+        return False
+    return bool(per_pixel_log_prob > FUSE_PER_PIXEL_NATS or logits_p99 > FUSE_LOGIT_P99)
 
 
 # --------------------------------------------------------------------------------------
@@ -349,11 +457,17 @@ def active_units(variances: Tensor, threshold: float = 0.01) -> int:
 
 
 __all__ = [
+    "CONTINUOUS_LIKELIHOODS",
+    "FUSE_LOGIT_P99",
+    "FUSE_PER_PIXEL_NATS",
     "LOG_C_SERIES_BOUND",
     "active_units",
+    "aggregate_posterior_kl",
     "bernoulli_log_prob",
     "class_marginal",
     "continuous_bernoulli_log_prob",
+    "degenerate_likelihood_flag",
+    "dequantise",
     "dynamic_binarise",
     "elbo_terms",
     "gaussian_kl",
@@ -365,6 +479,7 @@ __all__ = [
     "likelihood_report",
     "log_c_from_lambda",
     "log_c_from_logits",
+    "logit_percentile",
     "negative_elbo_loss_fn",
     "per_class_bounds",
     "posterior_mean_variances",
@@ -372,4 +487,6 @@ __all__ = [
     "reconstruction_log_prob",
     "standard_normal_log_density",
     "to_unit",
+    "unwarp",
+    "warp",
 ]

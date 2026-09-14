@@ -158,7 +158,7 @@ def test_knob_of_reads_the_cell_id_and_falls_back_to_w() -> None:
     """108 份舊 JSON 沒有 `knob` 鍵、ψ = ∞ 的 `knob_value` 是 null：旋鈕一律由 `cell_id` 還原。"""
     assert aggregate.knob_of({"w": 2.0}) == ("w", 2.0)
     assert aggregate.knob_of({"cell_id": "ddpm_unet_pixel-ddim50-w2.0-s0", "w": 2.0}) == ("w", 2.0)
-    assert aggregate.knob_of({"cell_id": "cvae_cb_pixel-prior1-tau0.85-s1", "w": None}) == ("tau", 0.85)
+    assert aggregate.knob_of({"cell_id": "cvae_bern_pixel-prior1-tau0.85-s1", "w": None}) == ("tau", 0.85)
     psi = aggregate.knob_of({"cell_id": "cgan_sn_pixel-direct1-psiinf-s2", "w": None, "knob_value": None})
     assert psi == ("psi", math.inf)
     assert aggregate.knob_text("w", 2.0) == "w = 2"
@@ -196,8 +196,8 @@ def _phase8_cell(model: str, sampler: str, value: float, seed: int, tstr: float)
 def test_main_table_selects_e_and_f_at_their_main_knob_values(tmp_path, monkeypatch) -> None:
     """主表多了 E 與 F 兩列：各在自己旋鈕的主值上（τ = 1、ψ = ∞），銳利化的格位不進表。"""
     cells = _step_family()
-    cells += [_phase8_cell("cvae_cb_pixel", "prior", 1.0, s, 0.90 + 0.01 * s) for s in range(3)]
-    cells += [_phase8_cell("cvae_cb_pixel", "prior", 0.7, s, 0.5) for s in range(3)]
+    cells += [_phase8_cell("cvae_bern_pixel", "prior", 1.0, s, 0.90 + 0.01 * s) for s in range(3)]
+    cells += [_phase8_cell("cvae_bern_pixel", "prior", 0.7, s, 0.5) for s in range(3)]
     cells += [_phase8_cell("cgan_sn_pixel", "direct", math.inf, 0, 0.8)]
     cells += [_phase8_cell("cgan_sn_pixel", "direct", 1.0, 0, 0.1)]
 
@@ -227,8 +227,8 @@ def test_f6_ignores_training_summaries_of_non_diffusion_models(tmp_path, monkeyp
     """F6 只畫四個擴散網路（§4.10）：一份 VAE 的訓練摘要不能讓它多一格或查地板時崩掉。"""
     train_dir = tmp_path / "train"
     train_dir.mkdir()
-    write_json(train_dir / "cvae_cb_pixel_s0.json", {
-        "model": "cvae_cb_pixel", "train_seed": 0, "loss_curve": [100.0, 90.0],
+    write_json(train_dir / "cvae_bern_pixel_s0.json", {
+        "model": "cvae_bern_pixel", "train_seed": 0, "loss_curve": [100.0, 90.0],
         "loss_curve_stride": 100, "last_epoch_mean_loss": 90.0,
     })
     monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", train_dir)
@@ -242,7 +242,7 @@ def test_f6_ignores_training_summaries_of_non_diffusion_models(tmp_path, monkeyp
 def test_main_table_formats_one_shot_scale_numbers_with_significant_digits() -> None:
     """一次前向的模型每張 0.03 GFLOPs、整個集合 0.2 秒：擴散尺度的 `{:.1f}`／`{:.0f}` 會印成 0.0 與 0，
     這兩欄改成低於 10 就用有效位數；擴散的列（數百以上）一個字都不變。"""
-    cell = _phase8_cell("cvae_cb_pixel", "prior", 1.0, 0, 0.9)
+    cell = _phase8_cell("cvae_bern_pixel", "prior", 1.0, 0, 0.9)
     cell["efficiency"] = {"gflops_forward": 0.0294, "nfe": 1, "params": 1784357, "train_seconds": 84.0, "gen_seconds": 0.16}
     body = "\n".join(aggregate.main_table_body([cell], 2.0))
     e_row = next(line for line in body.splitlines() if line.startswith("| E: VAE"))

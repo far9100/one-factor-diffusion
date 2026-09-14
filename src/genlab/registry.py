@@ -25,6 +25,7 @@ from torch import Tensor, nn
 
 from genlab.baselines.density import fit_class_gaussian, fit_class_gmm, posterior_means
 from genlab.baselines.samplers import density_sampler, direct_sampler, prior_sampler, unit_to_signed
+from genlab.baselines.vae import prepare_inputs
 from genlab.config import Profile, replace
 from genlab.data import Split
 from genlab.diffusion.ddim import ddim_sample
@@ -46,7 +47,7 @@ from genlab.matrix import (
 from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
 from genlab.training import CHECKPOINT_DIR, load_ema_model
-from genlab.utils import ABLATION_TRAIN_DIR, TRAIN_RESULTS_DIR
+from genlab.utils import ABLATION_TRAIN_DIR, TRAIN_RESULTS_DIR, derive_seed
 
 
 @dataclass(frozen=True)
@@ -100,9 +101,9 @@ _BASE_SPECS: dict[str, ModelSpec] = {
         "ddpm_dit_pixel", "diffusion", "eps", "pixel", ("ancestral",), ("ancestral", 1000),
         "ddim", "ddpm_dit_pixel", None, "identity", "w", "DiT",
     ),
-    "cvae_cb_pixel": ModelSpec(
-        "cvae_cb_pixel", "vae", None, "pixel", ("prior", "gmm", "gauss"), ("prior", 1),
-        "prior", "cvae_cb_pixel", None, "unit_to_signed", "tau", "VAE",
+    "cvae_bern_pixel": ModelSpec(
+        "cvae_bern_pixel", "vae", None, "pixel", ("prior", "gmm", "gauss"), ("prior", 1),
+        "prior", "cvae_bern_pixel", None, "unit_to_signed", "tau", "VAE",
     ),
     "cgan_sn_pixel": ModelSpec(
         "cgan_sn_pixel", "gan", None, "pixel", ("direct",), ("direct", 1),
@@ -313,10 +314,22 @@ class SamplerBuild:
     fit: dict | None = None
 
 
-def _encode_mean(loaded: LoadedModel) -> Callable[[Tensor, Tensor], Tensor]:
-    """後驗均值的編碼函式：VAE 看標籤，自編碼器不看。"""
+def _encode_mean(
+    loaded: LoadedModel, data_generator: torch.Generator | None = None
+) -> Callable[[Tensor, Tensor], Tensor]:
+    """後驗均值的編碼函式：VAE 看標籤，自編碼器不看。
+
+    VAE 的編碼器看的是它訓練時的資料表示法（主設定是動態二值化的影像，§4.4），
+    所以擬合事後密度前先過 `prepare_inputs`；直接餵灰階影像會讓編碼器看到它沒見過的分布。
+    """
     if loaded.spec.family == "vae":
-        return lambda images, labels: loaded.network.encode(images, labels)[0]
+        cfg = loaded.profile.vae
+
+        def encode(images: Tensor, labels: Tensor) -> Tensor:
+            encoder_input, _ = prepare_inputs(images, cfg, data_generator)
+            return loaded.network.encode(encoder_input, labels)[0]
+
+        return encode
     return lambda images, labels: loaded.wrapper.autoencoder.encode(images)[0]
 
 
@@ -355,10 +368,14 @@ def build_sampler(
         raise ValueError(f"{cell.sampler} 取樣器要在訓練集的後驗均值上擬合，請傳 fit_split")
     seed = fit_seed(cell.model, cell.train_seed)
     generator = torch.Generator(device=device).manual_seed(seed)
-    means = posterior_means(_encode_mean(loaded), fit_split.to(device))
+    # 編碼器輸入的資料表示法（二值化等）用自己的種子，與 GMM 的初始化分開
+    data_seed_key = f"fit|data|{cell.model}|s{cell.train_seed}"
+    data_generator = torch.Generator(device=device).manual_seed(derive_seed(data_seed_key))
+    means = posterior_means(_encode_mean(loaded, data_generator), fit_split.to(device))
     if cell.sampler == "gauss":
         density = fit_class_gaussian(means, fit_split.labels.to(device), ridge=loaded.profile.gmm.ridge)
         fit = {"kind": "gauss", "seed": seed, "seed_key": f"fit|{cell.model}|s{cell.train_seed}",
+               "data_seed": derive_seed(data_seed_key), "data_seed_key": data_seed_key,
                "points": int(means.shape[0]), "ridge": loaded.profile.gmm.ridge}
     else:
         gmm_cfg = loaded.profile.gmm
@@ -369,6 +386,7 @@ def build_sampler(
         )
         fit = {
             "kind": "gmm", "seed": seed, "seed_key": f"fit|{cell.model}|s{cell.train_seed}",
+            "data_seed": derive_seed(data_seed_key), "data_seed_key": data_seed_key,
             "points": int(means.shape[0]), "components": gmm_cfg.components, "em_steps": gmm_cfg.em_steps,
             "variance_floor": gmm_cfg.variance_floor,
             "final_log_likelihood_per_class": [h[-1] for h in density.log_likelihoods],

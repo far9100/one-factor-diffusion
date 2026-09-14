@@ -55,9 +55,9 @@ def test_report_carries_the_cell_identity() -> None:
 
 def test_report_carries_the_knob_of_a_phase8_cell() -> None:
     """Phase 8 的格位：`w` 是 null，旋鈕名與值在 `knob`／`knob_value`（§4.8）。"""
-    cell = Cell.of("cvae_cb_pixel", "prior", 1, "tau", 1.0, 0)
+    cell = Cell.of("cvae_bern_pixel", "prior", 1, "tau", 1.0, 0)
     report = build_cell_report(cell, **_blocks())
-    assert report["cell_id"] == "cvae_cb_pixel-prior1-tau1.0-s0"
+    assert report["cell_id"] == "cvae_bern_pixel-prior1-tau1.0-s0"
     assert report["axis"] == "E"
     assert report["w"] is None
     assert (report["knob"], report["knob_value"]) == ("tau", 1.0)
