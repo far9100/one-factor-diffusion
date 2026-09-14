@@ -1,25 +1,30 @@
 #!/usr/bin/env bash
 # 從乾淨的 clone 重現整個專案（plan.md §3.4、§5 Phase 7 任務 2）。
 #
-# 階段（依序）：env → reference → ae → train → matrix → figures → aggregate
+# 階段（依序）：env → reference → ae → train → baselines → matrix → ablation → figures → aggregate
 #   bash scripts/reproduce.sh               # 從頭跑到尾
 #   bash scripts/reproduce.sh --dry-run     # 只列出各階段的指令與估時，不執行
 #   bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 #
 # 本檔不含任何計算，只是 §3.4 那些指令的固定順序。續跑的語意沿用各腳本自己的：
-# run_matrix.py 跳過已有 JSON 的格位（§2.4 第 3 條，永不覆寫）；train.py 在最終
-# checkpoint 與訓練摘要都在時由本檔跳過、只有 _last.pt 時以 --resume 續訓；reference、
-# 自編碼器與 model_report 每次都重跑並覆寫自己的 JSON（它們是參考值，不是格位結果）。
+# run_matrix.py 跳過已有 JSON 的格位（§2.4 第 3 條，永不覆寫）；train.py、train_vae.py 與
+# train_gan.py 在最終 checkpoint 與訓練摘要都在時由本檔跳過、只有 _last.pt 時以 --resume 續訓；
+# 似然 JSON 已存在就跳過（它們也永不覆寫）；reference、自編碼器與 model_report 每次都重跑並
+# 覆寫自己的 JSON（它們是參考值，不是格位結果）。
 # 要從零重現矩陣，得先在一個說明理由的 commit 裡刪掉 results/cells/ 與 generated/。
+# Phase 8（§5）加了兩個階段：baselines 在 train 之後訓練 E、F、F0 的三種子並算 E 的似然；
+# ablation 在 matrix 之後訓練 §6 的變體網路、算 E-lik 的似然（k = 100）並跑消融矩陣。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Windows 上 Python 被導向管線時預設用 ANSI 代碼頁寫 stdout，中文會變成另一種編碼；
 # 統一成 UTF-8，本檔的估時輸出與各腳本的中文才會在同一條管線裡可讀。
 export PYTHONUTF8=1
 
-STAGES=(env reference ae train matrix figures aggregate)
+STAGES=(env reference ae train baselines matrix ablation figures aggregate)
 MODELS=(ddpm_unet_pixel fm_unet_pixel ddpm_unet_latent ddpm_dit_pixel)
 SEEDS=(0 1 2)
+# Phase 8 的主模型：訓練腳本與是否要算似然。
+BASELINE_MODELS=(cvae_bern_pixel cgan_sn_pixel cgan_mlp2014_pixel)
 DRY_RUN=0
 FROM=env
 ARGV="$0 $*"
@@ -63,6 +68,8 @@ import json
 import sys
 from pathlib import Path
 
+sys.path.insert(0, "src")
+
 stage = sys.argv[1]
 
 
@@ -97,22 +104,51 @@ elif stage == "ae":
     seconds = (load("results/train/ae_s0.json") or {}).get("ae_train_seconds")
     print(f"  估時：{fmt(seconds)}（實測），再加一次 floors 約 1 分" if seconds else "  估時：無紀錄（計畫的量級是幾分鐘）")
 elif stage == "train":
+    from genlab.matrix import DIFFUSION_MODELS
+
     total, count = 0.0, 0
     for path in sorted(glob.glob("results/train/*_s[012].json")):
-        if Path(path).name.startswith("ae_"):
+        data = load(path) or {}
+        if data.get("model") not in DIFFUSION_MODELS:
             continue
-        seconds = (load(path) or {}).get("total_seconds")
+        seconds = data.get("total_seconds")
         if seconds:
             total += seconds
             count += 1
-    tail = "" if count == 12 else "（其餘依計畫每個 10–40 分）"
-    print(f"  估時：{count}/12 個網路有紀錄，合計 {fmt(total)}{tail}")
+    expected = 3 * len(DIFFUSION_MODELS)
+    tail = "" if count == expected else "（其餘依計畫每個 10–40 分）"
+    print(f"  估時：{count}/{expected} 個擴散網路有紀錄，合計 {fmt(total)}{tail}")
+elif stage == "baselines":
+    from genlab.matrix import PHASE8_MODELS
+
+    total, count = 0.0, 0
+    for path in sorted(glob.glob("results/train/*_s[012].json")):
+        data = load(path) or {}
+        if data.get("model") in PHASE8_MODELS and data.get("total_seconds"):
+            total += data["total_seconds"]
+            count += 1
+    likelihood = sum((load(p) or {}).get("seconds", 0) for p in glob.glob("results/phase8/vae_likelihood/cvae_bern_pixel_s[012].json"))
+    tail = "" if count == 9 else "（其餘依計畫：VAE 約 1.5 分、GAN 約 8 分、MLP GAN 約 3 分）"
+    print(f"  估時：{count}/9 個網路有紀錄，訓練合計 {fmt(total)}{tail}；E 的似然（IWAE-1000）合計 {fmt(likelihood)}" + ("" if likelihood else "（無紀錄，每個約 10 分）"))
 elif stage == "matrix":
+    from genlab.matrix import build_matrix
+
     cells = [c for c in (load(p) for p in glob.glob("results/cells/*.json")) if c]
     generation = sum(c["generation"]["generation_seconds"] for c in cells)
     print(
-        f"  估時：{len(cells)}/108 格有紀錄，生成合計 {fmt(generation)}，每格評估另約 40 秒"
+        f"  估時：{len(cells)}/{len(build_matrix())} 格有紀錄，生成合計 {fmt(generation)}，每格評估另約 40 秒"
         f"（{fmt(40 * len(cells))}）；已有 JSON 的格位會被跳過，缺的格位用 run_matrix.py --dry-run 實測"
+    )
+elif stage == "ablation":
+    from genlab.matrix import build_ablation_matrix
+
+    train_total = sum((load(p) or {}).get("total_seconds", 0) for p in glob.glob("results/phase8/ablation/train/*_s[012].json"))
+    cells = [c for c in (load(p) for p in glob.glob("results/phase8/ablation/cells/*.json")) if c]
+    ids = {c.cell_id for c in build_ablation_matrix()}
+    done = sum(1 for c in cells if c.get("cell_id") in ids)
+    print(
+        f"  估時：變體網路的訓練已記錄 {fmt(train_total)}（24 個網路，依計畫合計約 2 小時）；"
+        f"消融矩陣 {done}/{len(ids)} 格有紀錄，每格約 40 秒（{fmt(40 * (len(ids) - done))} 待跑）"
     )
 elif stage == "figures":
     log = load("figures/figures_log.json") or {}
@@ -134,6 +170,45 @@ stage_reference() {
   run uv run python scripts/reference.py --ceiling
   run uv run python scripts/reference.py --sanity
   run uv run python scripts/reference.py --floors
+  # Phase 8：E 家族的兩個參考數字（二值化的域偏移地板與 TSTR 天花板）
+  run uv run python scripts/reference.py --binarise
+}
+
+# 依模型名挑訓練腳本：VAE 走 train_vae.py，GAN 走 train_gan.py（登錄表的家族）。
+train_script_for() {
+  case "$1" in
+    cvae_*) echo scripts/train_vae.py ;;
+    cgan_*) echo scripts/train_gan.py ;;
+    *) echo scripts/train.py ;;
+  esac
+}
+
+# 訓練一個網路（主模型或變體），沿用 train 階段的跳過／續訓語意；摘要目錄由 --summary-dir 給。
+train_one() {
+  local model="$1" seed="$2" summary_dir="$3"
+  local script
+  script="$(train_script_for "$model")"
+  if [ -f "checkpoints/${model}_s${seed}.pt" ] && [ -f "${summary_dir}/${model}_s${seed}.json" ]; then
+    echo "  跳過 ${model} s${seed}：checkpoint 與訓練摘要都在"
+  elif [ -f "checkpoints/${model}_s${seed}_last.pt" ]; then
+    run uv run python "$script" --model "$model" --train-seed "$seed" --resume
+  else
+    run uv run python "$script" --model "$model" --train-seed "$seed"
+  fi
+}
+
+# E 的似然 JSON 永不覆寫：存在就跳過。k 不是協定值時檔名帶 _k{k}。
+likelihood_one() {
+  local model="$1" seed="$2" k="${3:-}"
+  local suffix=""
+  if [ -n "$k" ]; then suffix="_k${k}"; fi
+  if [ -f "results/phase8/vae_likelihood/${model}_s${seed}${suffix}.json" ]; then
+    echo "  跳過 ${model} s${seed} 的似然：JSON 已在"
+  elif [ -n "$k" ]; then
+    run uv run python scripts/train_vae.py --model "$model" --train-seed "$seed" --likelihood --iwae-k "$k"
+  else
+    run uv run python scripts/train_vae.py --model "$model" --train-seed "$seed" --likelihood
+  fi
 }
 
 stage_ae() {
@@ -156,8 +231,43 @@ stage_train() {
   done
 }
 
+stage_baselines() {
+  for model in "${BASELINE_MODELS[@]}"; do
+    for seed in "${SEEDS[@]}"; do
+      train_one "$model" "$seed" results/train
+    done
+  done
+  for seed in "${SEEDS[@]}"; do
+    likelihood_one cvae_bern_pixel "$seed"
+  done
+}
+
 stage_matrix() {
   run uv run python scripts/run_matrix.py --run
+}
+
+stage_ablation() {
+  # 變體清單來自登錄表（§6）：名字、要跑的種子、是不是 E-lik（要算 k = 100 的似然）。
+  local lines
+  lines="$(uv run python - <<'PY'
+import sys
+sys.path.insert(0, "src")
+from genlab.matrix import E_LIK_VARIANTS, VARIANTS
+for name, variant in VARIANTS.items():
+    if not variant.trained:
+        continue
+    seeds = "0 1 2" if name == "cgan_sn_pixel_noema" else "0"
+    print(name, "1" if name in E_LIK_VARIANTS else "0", seeds)
+PY
+)"
+  while read -r name is_lik seeds; do
+    [ -z "$name" ] && continue
+    for seed in $seeds; do
+      train_one "$name" "$seed" results/phase8/ablation/train
+    done
+    if [ "$is_lik" = "1" ]; then likelihood_one "$name" 0 100; fi
+  done <<< "$lines"
+  run uv run python scripts/run_matrix.py --ablation --run
 }
 
 stage_figures() {

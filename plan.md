@@ -166,7 +166,7 @@ Checkpoints: `checkpoints/{model}_s{train_seed}_last.pt` (overwritten every epoc
 uv run python scripts/env_check.py
 uv run python scripts/model_report.py --model ddpm_unet_pixel                 # → results/reference/unet_params.json
 uv run python scripts/model_report.py --model ddpm_dit_pixel --match-unet     # → results/reference/dit_matching.json
-uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --all   # judge, real ceiling, metric sanity, loss floors
+uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --binarise | --all   # judge, real ceiling, metric sanity, loss floors, binarisation references (Phase 8)
 uv run python scripts/train.py --model ddpm_unet_pixel --train-seed 0 [--resume]
 uv run python scripts/train_ae.py --train-seed 0
 uv run python scripts/train_vae.py --model cvae_bern_pixel --train-seed 0 [--resume] [--likelihood [--iwae-k K]]   # Phase 8; variants of §6 by name

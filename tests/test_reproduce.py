@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-STAGES = ["env", "reference", "ae", "train", "matrix", "figures", "aggregate"]
+STAGES = ["env", "reference", "ae", "train", "baselines", "matrix", "ablation", "figures", "aggregate"]
 
 
 def _find_bash() -> str | None:
@@ -55,6 +55,11 @@ def test_dry_run_lists_every_stage_in_order_with_an_eta() -> None:
     # dry-run 只列出，不執行：矩陣與彙整的指令要出現，「完成」不能出現。
     assert "run_matrix.py --run" in result.stdout and "scripts/aggregate.py" in result.stdout
     assert "=== 完成 ===" not in result.stdout
+    # Phase 8 的兩個階段：baselines 訓練三個家族並算 E 的似然，ablation 走登錄表的變體清單再跑消融矩陣。
+    assert "train_gan.py --model cgan_sn_pixel" in result.stdout or "跳過 cgan_sn_pixel" in result.stdout
+    assert "reference.py --binarise" in result.stdout
+    assert "run_matrix.py --ablation --run" in result.stdout
+    assert "cvae_bern_pixel_dz2" in result.stdout and "cgan_mlp2014_pixel_minimax" in result.stdout
 
 
 def test_from_starts_at_the_named_stage_and_runs_to_the_end() -> None:

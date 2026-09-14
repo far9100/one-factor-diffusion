@@ -1,10 +1,13 @@
 # genlab
 
 MNIST 上的生成模型實作：一個 DDPM 基準，加四個單一變因軸向（DDIM 取樣器、Flow Matching
-目標、潛空間擴散、DiT 骨幹），用同一套評估流程量測每項技術各自的貢獻。完整設計、實驗協定
-與階段規劃是 `plan.md`（它是規範文件）；每個數字怎麼來、當時怎麼解讀，全部在 `CHANGELOG.md`。
+目標、潛空間擴散、DiT 骨幹），用同一套評估流程量測每項技術各自的貢獻；Phase 8 再把提案裡原本
+只列為閱讀的兩個歷史基準——類別條件 VAE 與條件 GAN——用同一套流程評估，讓 VAE → GAN → 擴散
+這條譜系的數字落在同一張表上（它們是不同的家族、不是單一變因，表格會這樣標）。完整設計、實驗協定
+與階段規劃是 `plan.md`（它是規範文件）；Phase 8 的提案、查證與作者的決定是 `plan-vae-gan.md`；
+每個數字怎麼來、當時怎麼解讀，全部在 `CHANGELOG.md`。
 
-## 設計：一個基準、四個軸向、一次只換一個變因
+## 設計：一個基準、四個軸向、一次只換一個變因；Phase 8 另加兩個家族
 
 | 設定 | 相對於基準換掉的東西 | 比較對象 |
 |---|---|---|
@@ -21,14 +24,17 @@ Phase 8 另有兩個不進主表的診斷設定：F0（Goodfellow 與 Mirza 的 
 四個擴散模型共用：MNIST 載入、類別條件與 classifier-free guidance（訓練時隨機丟標籤、取樣時
 `out_u + w · (out_c − out_u)`，`w = 1` 即不加 guidance）、訓練迴圈、評估介面；E 與 F 共用資料載入
 與評估介面（E 也用同一個訓練迴圈），沒有時間步也沒有 guidance。從零寫起：
-網路、取樣器、損失、指標都在本倉庫裡，只用 PyTorch 的基本層；沒有任何預訓練權重
+網路、取樣器、損失、指標都在本倉庫裡，只用 PyTorch 的基本層；Phase 8 的 spectral normalization、
+條件 BatchNorm、continuous-Bernoulli 對數密度、ELBO 與 IWAE、截斷常態的反 CDF、逐類高斯與 GMM 的 EM
+也一樣自己寫（不用 `torch.distributions`）；沒有任何預訓練權重
 （指標用的特徵抽取器是本專案在真實 MNIST 上訓練的分類器）。
 
 ## 評估怎麼讀
 
 - **TSTR**（主指標）：用生成集合訓練一個分類器，在真實測試集上算準確率；同一套配方跑在真實
   訓練子集上得到「真實天花板」。MNIST 上 TSTR 接近飽和，**任何 TSTR 差距只能對三個訓練種子的
-  std 讀**，單一種子的差距是暫定觀察、不是發現（`plan.md` §4.7 第 1 項）。
+  std 讀**，單一種子的差距是暫定觀察、不是發現（`plan.md` §4.7 第 1 項）。E 訓練在動態二值化的
+  資料上，參考列另給二值化訓練影像的 TSTR 天花板，與二值化測試集在 judge 空間的域偏移地板。
 - **TRTS**：judge（看過完整真實訓練集的分類器）讀生成影像的準確率，問的是「像不像要求的那個數字」。
 - **FD 與 PRDC**（density = fidelity、coverage = diversity）：量在 judge 的 256 維特徵空間裡，
   **只在本專案內部可比**，不能與論文的 Inception-FID 或 DINO 數字比較；FD 的有限樣本地板見參考列。
@@ -36,13 +42,21 @@ Phase 8 另有兩個不進主表的診斷設定：F0（Goodfellow 與 Mirza 的 
   第一百分位（半分校準）。它是 train-set proximity rate，會被 guidance 混淆：w 越大樣本越往類別的
   典型樣貌靠，而典型樣貌本來就坐在訓練集最密的地方，所以它的變化與抄襲無關。
 - **效率**：參數量、單次前向的 FLOPs、NFE、訓練秒數、生成秒數。軸向 C 的自編碼器另列；
-  軸向 D 配的是參數量，FLOPs 與實測時間都在表裡。
+  軸向 D 配的是參數量，FLOPs 與實測時間都在表裡；E 與 F 是各自家族的典型規模，不配平到
+  U-Net，參數量與 FLOPs 照記。
+- **VAE 的似然**（只在 E 家族內報，`results/tables/vae_likelihood.md`）：測試集的 ELBO 與
+  IWAE（k = 1000）。數字只在同一種資料表示法內可比：Bernoulli 配動態二值化的 NLL 可與文獻對照，
+  continuous Bernoulli 在灰階資料上的值沒有上界；不用 Parzen window。
+- **等效 w**（`results/tables/equivalent_w.md`）：三個旋鈕 w、τ、ψ 的值不互相比較。對 E 的每個 τ
+  與 F 的每個 ψ，在基準 DDPM 沿 w 的種子平均 coverage 曲線上分段線性反插出取到同一個 coverage 的 w；
+  這是旋鈕之間唯一的換算。
 
 協定常數：三個訓練種子（0、1、2），數字一律報 mean ± std；guidance 的主權重 `w_main = 2` 是
 事先固定的，另外掃 `w ∈ {1, 1.5, 2, 3, 5, 8}`；Phase 8 的旋鈕同樣事先固定：VAE 的
 τ ∈ {0.5, 0.7, 0.85, 1.0, 1.2}（主值 1.0）、GAN 的 ψ ∈ {0.5, 1.0, 1.5, 2.0, ∞}（主值 ∞）；
 每格 10,000 張生成影像（每類 1,000）；主矩陣共 147 格（Phase 8 前 108 格，`plan.md` §6），
-另有 43 格消融放在 `results/phase8/ablation/`。結果的解讀住在 `CHANGELOG.md` 的 phase 條目裡，本檔不下判斷。
+另有 47 格消融放在 `results/phase8/ablation/`（每個變體只改基底的一個設定，取樣點是主值與
+`ablation_tau = 0.7`、`ablation_psi = 1.0`）。結果的解讀住在 `CHANGELOG.md` 的 phase 條目裡，本檔不下判斷。
 
 ## 環境
 
@@ -66,12 +80,12 @@ Python 3.12.13、torch 2.11.0+cu128、torchvision 0.26.0+cu128。
 uv run python scripts/env_check.py
 uv run python scripts/model_report.py --model ddpm_unet_pixel                 # → results/reference/unet_params.json
 uv run python scripts/model_report.py --model ddpm_dit_pixel --match-unet     # → results/reference/dit_matching.json
-uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --all
+uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --binarise | --all
 uv run python scripts/train.py --model ddpm_unet_pixel --train-seed 0 [--resume]
 uv run python scripts/train_ae.py --train-seed 0
-uv run python scripts/train_vae.py --model cvae_bern_pixel --train-seed 0 [--resume] [--likelihood]     # Phase 8
+uv run python scripts/train_vae.py --model cvae_bern_pixel --train-seed 0 [--resume] [--likelihood [--iwae-k K]]   # Phase 8，也接 §6 的變體
 uv run python scripts/train_gan.py --model cgan_sn_pixel --train-seed 0 [--resume]                     # Phase 8，也接 cgan_mlp2014_pixel 與消融變體
-uv run python scripts/sample.py --checkpoint checkpoints/ddpm_unet_pixel_s0.pt --sampler ddim --steps 50 --w 2.0 [--out PATH]
+uv run python scripts/sample.py --checkpoint checkpoints/ddpm_unet_pixel_s0.pt --sampler ddim --steps 50 --w 2.0 [--out PATH] [--model NAME]
 uv run python scripts/evaluate.py --cell ddpm_unet_pixel-ddim50-w2.0-s0 [--ablation]
 uv run python scripts/run_matrix.py --list | --dry-run | --run [--filter GLOB] | --missing [--ablation]
 uv run python scripts/figures.py [--only ID]                                  # V 系列圖，figures/figures_log.json
@@ -126,7 +140,17 @@ F2：步數掃描（w = 2；DDIM 在基準權重上、Euler 在 Flow Matching �
 
 ![F2 步數掃描](figures/steps.png)
 
-全部的圖、它們的中文說明、格位瀏覽器、參考數值與逐類的 PRDC 表都在一個本機頁面上：
+F9：跨家族的 coverage–TSTR 平面（五個擴散設定沿 w、E 的 prior 沿 τ、E 的 gmm、F 沿 ψ、F0、
+C-link 的 gauss 與 gmm；點是三個種子的平均、誤差棒是 std、點旁標旋鈕值；問的是三根旋鈕是否走在同一條曲線上）。
+
+![F9 跨家族的 coverage 對 TSTR](figures/coverage_tstr_all_families.png)
+
+F10：同一組序列，縱軸換成 density（`plan.md` §4.7 的 fidelity／diversity 平面），標出 real-vs-real 的操作點。
+
+![F10 跨家族的 coverage 對 density](figures/density_coverage_all_families.png)
+
+全部的圖、它們的中文說明、格位瀏覽器、Phase 8 的三張表（等效 w、消融格位、VAE 似然）、
+參考數值與逐類的 PRDC 表都在一個本機頁面上：
 用瀏覽器開 `figures/index.html`（只用相對路徑、不連任何外部資源、不需要 JavaScript）。
 `aggregate.py` 另外寫一份 `figures/portable.html`，把所有圖內嵌成單一檔案，可以帶到別的裝置離線看
 （不進版控）。PNG 內只有數字與 ASCII 標籤，中文說明都在頁面上：matplotlib 的預設字型沒有中文字符，
@@ -142,23 +166,27 @@ bash scripts/reproduce.sh               # env → reference → ae → train →
 bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 ```
 
+`baselines` 在 `train` 之後訓練 E、F、F0 的三個種子並算 E 的似然；`ablation` 在 `matrix` 之後
+訓練 `plan.md` §6 的變體網路、算 E-lik 變體的似然（k = 100）並跑消融矩陣。
+
 續跑的語意沿用各腳本自己的：`run_matrix.py` 跳過已有 JSON 的格位（`plan.md` §2.4 第 3 條，
-結果 JSON 永不覆寫），`train.py` 在最終 checkpoint 與訓練摘要都在時跳過、只有 `_last.pt` 時
-以 `--resume` 續訓；reference、自編碼器與 model_report 每次重跑並覆寫自己的 JSON（它們是參考值，
-不是格位結果）。因此，**要從零重現矩陣，得先在一個說明理由的 commit 裡刪掉 `results/cells/`
-與 `generated/`**——fresh clone 裡 `results/cells/` 是版控的，不刪的話 108 格全部會被跳過。
+結果 JSON 永不覆寫），`train.py`、`train_vae.py` 與 `train_gan.py` 在最終 checkpoint 與訓練摘要
+都在時跳過、只有 `_last.pt` 時以 `--resume` 續訓，E 的似然 JSON 已存在就跳過；reference、自編碼器
+與 model_report 每次重跑並覆寫自己的 JSON（它們是參考值，不是格位結果）。因此，**要從零重現矩陣，
+得先在一個說明理由的 commit 裡刪掉 `results/cells/`（消融則是 `results/phase8/ablation/cells/`）
+與 `generated/`**——fresh clone 裡這些 JSON 是版控的，不刪的話主矩陣 147 格與消融 47 格全部會被跳過。
 單次超過 2 GPU-小時的執行（整個矩陣就是）依 `plan.md` §2.4 第 2 條要先跑 `run_matrix.py --dry-run`
 再取得成本許可。
 
 實測時間（由 `aggregate.py` 從 `results/` 加總，標記之間不手動編輯）：
 
 <!-- aggregate:measured-time -->
-- 訓練 12 個生成網路：5.24 GPU-小時（`results/train/*.json` 的 `total_seconds` 加總，不含訓練途中的快照取樣）
+- 訓練 15 個生成網路：5.31 GPU-小時（`results/train/*.json` 的 `total_seconds` 加總，不含訓練途中的快照取樣）
 - 自編碼器 `ae_s0`：0.05 GPU-小時（`results/train/ae_s0.json`）
 - judge：30 秒（`results/reference/judge.json`）
 - 矩陣 111 格的生成：56.98 GPU-小時（各格 `generation.generation_seconds` 加總）
 - 矩陣的評估時間：這批 JSON 的 `end_timestamp` 蓋在評估之前（CHANGELOG `-74` 修正前寫出），不在此計算；執行日誌的量測見 CHANGELOG `-72`
-- 以上合計：**62.28 GPU-小時**（不含未計時的 reference 其餘部分與圖表）
+- 以上合計：**62.35 GPU-小時**（不含未計時的 reference 其餘部分與圖表）
 <!-- /aggregate:measured-time -->
 
 在一台新機器上：
@@ -187,10 +215,15 @@ bash scripts/reproduce.sh --dry-run
 |---|---|
 | 主表（各設定 mean ± std，加參考列） | `results/tables/main_table.md`、`main_table.csv` |
 | 每格一列的完整紀錄 | `results/tables/all_cells.csv` |
+| Phase 8：等效 w、消融格位（含 E-lik 摘要）、VAE 似然 | `results/tables/equivalent_w.{md,csv}`、`ablation.{md,csv}`、`vae_likelihood.md` |
+| Phase 8 的原始紀錄：消融格位與變體的訓練摘要、VAE 的似然 | `results/phase8/ablation/cells/`、`results/phase8/ablation/train/`、`results/phase8/vae_likelihood/` |
 | 單一格位的所有原始數字 | `results/cells/{cell_id}.json` |
 | 訓練摘要與損失曲線 | `results/train/*.json` |
-| 天花板、judge、metric sanity、損失地板、參數配平 | `results/reference/*.json` |
+| 天花板、judge、metric sanity、損失地板、參數配平、二值化的地板與天花板 | `results/reference/*.json` |
 | 所有的圖與說明 | `figures/index.html` |
+| 設計、協定常數、實驗矩陣、各 phase 的驗收條件（規範文件） | `plan.md` |
+| Phase 8 的提案：查證、成本、作者的決定 | `plan-vae-gan.md` |
+| 程式怎麼寫：每個模組與腳本的走讀（v1.0／Phase 7 的狀態，Phase 8 未維護） | `IMPLEMENTATION.md` |
 | 每個數字怎麼來的、當時怎麼解讀 | `CHANGELOG.md` |
 
 表格與圖一律由 `scripts/aggregate.py` 與 `scripts/figures.py` 產生，不手動編輯（`plan.md` §2.3 第 4 條）。
