@@ -252,3 +252,169 @@ def test_main_table_formats_one_shot_scale_numbers_with_significant_digits() -> 
     body = "\n".join(aggregate.main_table_body([diffusion], 2.0))
     base_row = next(line for line in body.splitlines() if line.startswith("| baseline"))
     assert "| 12,517,761 | 5647.2 | 2000 | 1683 | 4884 |" in base_row
+
+
+# --------------------------------------------------------------------------------------
+# Phase 8：等效 w、消融表、似然表、F9／F10（plan.md §4.10）
+# --------------------------------------------------------------------------------------
+
+
+def _coverage_cell(model: str, sampler: str, steps: int, knob: str, value: float, seed: int, coverage: float,
+                   tstr: float | None = 0.9, density: float = 1.0) -> dict:
+    cell = {
+        "cell_id": make_cell_id(model, sampler, steps, value, seed),
+        "model": model, "sampler": sampler, "steps": steps, "w": value if knob == "w" else None,
+        "train_seed": seed, "valid": True,
+        "features": {"fd": 10.0, "prdc": {"coverage": coverage, "density": density}},
+        "efficiency": {"gflops_forward": 1.0, "nfe": 1},
+    }
+    if tstr is not None:
+        cell["tstr"] = {"accuracy": tstr}
+    return cell
+
+
+def test_inverse_piecewise_linear_interpolates_and_reports_out_of_range() -> None:
+    curve = [(1.0, 0.92), (1.5, 0.90), (2.0, 0.88), (3.0, 0.80)]
+    assert aggregate.inverse_piecewise_linear(curve, 0.89) == pytest.approx(1.75)
+    assert aggregate.inverse_piecewise_linear(curve, 0.84) == pytest.approx(2.5)
+    assert aggregate.inverse_piecewise_linear(curve, 0.92) == pytest.approx(1.0)
+    assert aggregate.inverse_piecewise_linear(curve, 0.95) is None
+    assert aggregate.inverse_piecewise_linear(curve, 0.70) is None
+    # 平的線段：回線段起點
+    assert aggregate.inverse_piecewise_linear([(1.0, 0.9), (2.0, 0.9)], 0.9) == 1.0
+
+
+def test_equivalent_w_rows_use_seed_mean_coverage_against_the_baseline_curve() -> None:
+    cells = []
+    for w, cov in ((1.0, 0.92), (2.0, 0.88), (3.0, 0.80)):
+        for seed in range(3):
+            cells.append(_coverage_cell("ddpm_unet_pixel", "ancestral", 1000, "w", w, seed, cov))
+    for tau, cov in ((0.7, 0.86), (1.0, 0.90), (1.2, 0.95)):
+        for seed in range(3):
+            cells.append(_coverage_cell("cvae_bern_pixel", "prior", 1, "tau", tau, seed, cov + 0.01 * (seed - 1)))
+    cells.append(_coverage_cell("cgan_sn_pixel", "direct", 1, "psi", math.inf, 0, 0.84))
+    rows = {(r["family"], r["value"]): r for r in aggregate.equivalent_w_rows(cells)}
+    assert set(rows) == {("E", 0.7), ("E", 1.0), ("E", 1.2), ("F", math.inf)}
+    assert rows[("E", 0.7)]["coverage_mean"] == pytest.approx(0.86) and rows[("E", 0.7)]["n_seeds"] == 3
+    assert rows[("E", 0.7)]["equivalent_w"] == pytest.approx(2.25)
+    assert rows[("E", 1.0)]["equivalent_w"] == pytest.approx(1.5)
+    assert rows[("E", 1.2)]["equivalent_w"] is None  # 高於基準的最高 coverage
+    assert rows[("F", math.inf)]["equivalent_w"] == pytest.approx(2.5) and rows[("F", math.inf)]["n_seeds"] == 1
+
+
+def test_ablation_group_covers_every_variant() -> None:
+    from genlab.matrix import VARIANTS, build_ablation_matrix
+
+    for name in VARIANTS:
+        assert aggregate.ablation_group(name) in aggregate.ABLATION_GROUP_ORDER, name
+    assert aggregate.ablation_group("cvae_cb_pixel") == "E-lik"
+    assert aggregate.ablation_group("cvae_bern_pixel") == "E-gate"
+    assert aggregate.ablation_group("cgan_sn_pixel_noema") == "F-ema"
+    assert aggregate.ablation_group("cgan_mlp2014_pixel_adam") == "F-r1"
+    assert {aggregate.ablation_group(c.model) for c in build_ablation_matrix()} == set(aggregate.ABLATION_GROUP_ORDER)
+
+
+def test_ablation_records_separate_matrix_cells_from_kept_records(tmp_path, monkeypatch) -> None:
+    """搬過來的舊主設定格位與舊變體名的格位都留著，但只有矩陣內的進表。"""
+    monkeypatch.setattr(aggregate, "ABLATION_CELLS_DIR", tmp_path)
+    in_matrix_id = "cvae_cb_pixel-prior1-tau1.0-s0"
+    outside_id = "cvae_cb_pixel-prior1-tau0.5-s2"
+    legacy_id = "cvae_cb_pixel_bern-prior1-tau1.0-s0"
+    for cid in (in_matrix_id, outside_id, legacy_id):
+        write_json(tmp_path / f"{cid}.json", {"cell_id": cid, "valid": True, "tstr": {"accuracy": 0.5}, "features": {"fd": 1.0, "prdc": {}}})
+    records, extra = aggregate.ablation_records()
+    assert set(records) == {in_matrix_id}
+    assert {e["cell_id"]: e["reason"] for e in extra} == {outside_id: "不在消融矩陣內", legacy_id: "舊模型名"}
+
+
+def test_ablation_tables_list_every_matrix_cell_with_base_reference_rows(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(aggregate, "ABLATION_CELLS_DIR", tmp_path / "ablation")
+    monkeypatch.setattr(aggregate, "ABLATION_TRAIN_DIR", tmp_path / "ablation_train")
+    monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", tmp_path / "train")
+    monkeypatch.setattr(aggregate, "VAE_LIKELIHOOD_DIR", tmp_path / "likelihood")
+    monkeypatch.setattr(aggregate, "TABLES_DIR", tmp_path / "tables")
+    (tmp_path / "ablation").mkdir()
+    done = _coverage_cell("cvae_bern_pixel_dz2", "prior", 1, "tau", 1.0, 0, 0.5)
+    write_json(tmp_path / "ablation" / f"{done['cell_id']}.json", done)
+    main_cells = [_coverage_cell("cvae_bern_pixel", "prior", 1, "tau", 1.0, 0, 0.9)]
+    md_path, csv_path = aggregate.write_ablation_tables(main_cells)
+    text = md_path.read_text(encoding="utf-8")
+    assert "矩陣 47 格，已評估 1 格" in text
+    assert "| E-dz | `cvae_bern_pixel_dz2` | `cvae_bern_pixel` | d_z=2 | prior | tau | 1.0 | 0 | True | 0.9000 |" in text
+    assert "| E-dz（基底） | `cvae_bern_pixel` |" in text  # 基底同 (prior, 1.0, 0) 的主矩陣格位
+    assert "E-lik：似然與資料表示法" in text
+    with csv_path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert sum(r["is_reference"] == "0" for r in rows) == 47
+    assert any(r["is_reference"] == "1" and r["model"] == "cvae_bern_pixel" for r in rows)
+    assert {r["group"] for r in rows} == set(aggregate.ABLATION_GROUP_ORDER)
+
+
+def test_vae_likelihood_table_handles_old_and_new_records(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(aggregate, "VAE_LIKELIHOOD_DIR", tmp_path / "likelihood")
+    monkeypatch.setattr(aggregate, "TABLES_DIR", tmp_path / "tables")
+    (tmp_path / "likelihood").mkdir()
+    write_json(tmp_path / "likelihood" / "cvae_cb_pixel_s0.json", {
+        "model": "cvae_cb_pixel", "train_seed": 0, "k": 1000, "binarised": False, "likelihood": "cb",
+        "elbo_true_label": 6146.6, "iwae_true_label": 6233.2, "iwae_class_marginal": 6259.1, "nll_class_marginal": -6259.1, "seconds": 596,
+    })
+    write_json(tmp_path / "likelihood" / "cvae_bern_pixel_s0.json", {
+        "model": "cvae_bern_pixel", "train_seed": 0, "k": 1000, "data": "binarise", "likelihood": "bernoulli",
+        "elbo_true_label": -84.5, "reconstruction_true_label": -60.0, "kl_true_label": 24.5, "iwae_true_label": -80.0,
+        "iwae_class_marginal": -82.2, "nll_class_marginal": 82.2, "aggregate_posterior_kl": {"mean": 3.1, "pooled": 2.0}, "seconds": 580,
+    })
+    rows = aggregate.likelihood_rows()
+    assert [(r["model"], r["data"]) for r in rows] == [("cvae_bern_pixel", "binarise"), ("cvae_cb_pixel", "grey")]
+    text = aggregate.write_vae_likelihood_table(rows).read_text(encoding="utf-8")
+    assert "| `cvae_bern_pixel` | 0 | binarise | bernoulli | 1000 | -84.50 | -60.00 | 24.50 | -80.00 | -82.20 | 82.20 | 3.10 / 2.00 | 580 |" in text
+    assert "| `cvae_cb_pixel` | 0 | grey | cb | 1000 | 6146.60 | — | — | 6233.20 | 6259.10 | -6259.10 | — / — | 596 |" in text
+
+
+def test_md_to_html_fragment_renders_tables_code_and_bold() -> None:
+    html_lines = aggregate.md_to_html_fragment("# 標題\n\n一段 **粗** 與 `code` <b>。\n\n| a | b |\n|---|---|\n| `x` | **y** |\n")
+    joined = "\n".join(html_lines)
+    assert "<h3>標題</h3>" in joined
+    assert "<p>一段 <strong>粗</strong> 與 <code>code</code> &lt;b&gt;。</p>" in joined
+    assert "<table><tr><th>a</th><th>b</th></tr><tr><td><code>x</code></td><td><strong>y</strong></td></tr></table>" in joined
+
+
+def test_f9_and_f10_draw_every_family_and_skip_unconditional_cells(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(aggregate, "FIGURES_DIR", tmp_path / "figures")
+    monkeypatch.setattr(aggregate, "REFERENCE_DIR", tmp_path / "reference")
+    cells = []
+    for w, cov in ((1.0, 0.92), (2.0, 0.88)):
+        for seed in range(3):
+            cells.append(_coverage_cell("ddpm_unet_pixel", "ancestral", 1000, "w", w, seed, cov, tstr=0.97))
+    cells += [_coverage_cell("cvae_bern_pixel", "prior", 1, "tau", tau, 0, cov, tstr=0.95) for tau, cov in ((0.7, 0.8), (1.0, 0.9))]
+    cells.append(_coverage_cell("ae_prior_latent", "prior", 1, "tau", 1.0, 0, 0.02, tstr=None))  # 無條件：沒有 TSTR
+    cells.append(_coverage_cell("ae_prior_latent", "gauss", 1, "tau", 1.0, 0, 0.59, tstr=0.9566))
+    f9 = aggregate.make_f9(cells)
+    f10 = aggregate.make_f10(cells)
+    assert f9 is not None and f10 is not None
+    assert (tmp_path / "figures" / f9["file"]).exists() and (tmp_path / "figures" / f10["file"]).exists()
+    assert f9["series"] == ["baseline", "E: VAE prior", "C-link gauss"]
+    assert f10["series"] == f9["series"]  # 兩張圖同一組序列（無條件的 prior 一律略）
+    assert f9["figure_id"] == "F9" and f10["figure_id"] == "F10" and "F9" in f9["caption"]
+
+
+def test_per_class_prdc_table_uses_seed_means_at_the_main_knob_value() -> None:
+    """§4.10 的檢視頁要有逐類 PRDC 表：主表各列在主旋鈕值上，每類一欄，種子平均；沒有格位的列全是 `—`。"""
+    def cell(model, sampler, steps, knob, value, seed, cov0):  # noqa: ANN001, ANN202
+        c = _coverage_cell(model, sampler, steps, knob, value, seed, 0.9)
+        c["features"]["prdc"]["per_class"] = {
+            "coverage": [cov0 + 0.01 * k for k in range(10)],
+            "density": [1.0 + 0.1 * seed] * 10,
+        }
+        return c
+
+    cells = [cell("ddpm_unet_pixel", "ancestral", 1000, "w", 2.0, seed, 0.80 + 0.02 * seed) for seed in range(3)]
+    cells.append(cell("ddpm_unet_pixel", "ancestral", 1000, "w", 1.0, 0, 0.5))  # 不是主值，不進表
+    cells.append(cell("cvae_bern_pixel", "prior", 1, "tau", 1.0, 0, 0.6))
+    rows = {r[0]: r[1:] for r in aggregate.per_class_prdc_rows(cells, "coverage", 2.0)}
+    assert rows["baseline (n=3)"][0] == "0.820" and rows["baseline (n=3)"][9] == "0.910"
+    assert rows["E: VAE (n=1)"][0] == "0.600"
+    assert rows["F: GAN"] == ["—"] * 10 and rows["A: ddim50"] == ["—"] * 10
+    density = {r[0]: r[1:] for r in aggregate.per_class_prdc_rows(cells, "density", 2.0)}
+    assert density["baseline (n=3)"] == ["1.100"] * 10
+    html = "\n".join(aggregate.per_class_prdc_section(cells, 2.0))
+    assert "<h2>逐類的 PRDC" in html and html.count("<table>") == 2 and "<td>0.820</td>" in html

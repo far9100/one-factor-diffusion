@@ -36,19 +36,28 @@ import torch
 from genlab.config import get_profile
 from genlab.matrix import (
     DIFFUSION_MODELS,
+    E_LIK_VARIANTS,
     KNOB_BY_SAMPLER,
+    VARIANTS,
+    base_model,
+    build_ablation_matrix,
     build_matrix,
     cell_knob,
     format_knob_value,
     main_knob_value,
+    make_cell_id,
+    parse_cell_id,
 )
 from genlab.utils import (
+    ABLATION_CELLS_DIR,
+    ABLATION_TRAIN_DIR,
     CELLS_DIR,
     FIGURES_DIR,
     REFERENCE_DIR,
     RESULTS_DIR,
     TABLES_DIR,
     TRAIN_RESULTS_DIR,
+    VAE_LIKELIHOOD_DIR,
     git_commit,
     read_json,
     setup_runtime,
@@ -84,8 +93,8 @@ AXIS_GROUPS = [
     ("shared", "跨軸向共用"),
 ]
 
-# F 系列不分軸向：每一張都是跨設定的比較。
-F_SERIES_IDS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"]
+# F 系列不分軸向：每一張都是跨設定的比較。F9／F10 是 Phase 8 的跨家族平面（§4.10）。
+F_SERIES_IDS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"]
 
 # 擴散設定的主 guidance 權重（§4.9 的 protocol constant）。F1–F8 只畫五個擴散設定，
 # 都在這個值上；Phase 8 的 E／F 各有自己的旋鈕主值，由 `main_knob_value` 給。
@@ -1203,7 +1212,560 @@ def make_f8(cells: list[dict]) -> dict | None:
     }
 
 
-F_SERIES = [make_f1, make_f2, make_f3, make_f4, make_f5, make_f6, make_f7, make_f8]
+# --------------------------------------------------------------------------------------
+# Phase 8：跨家族的平面 F9／F10（plan.md §4.10）
+# --------------------------------------------------------------------------------------
+
+# 一次前向家族的樣式：同一個模型的兩個取樣器共用顏色、換標記。
+FAMILY_SERIES = [
+    ("E: VAE prior", "cvae_bern_pixel", "prior", "#8c564b", "P"),
+    ("E: VAE gmm", "cvae_bern_pixel", "gmm", "#8c564b", "p"),
+    ("F: GAN", "cgan_sn_pixel", "direct", "#e377c2", "X"),
+    ("F0: MLP GAN 2014", "cgan_mlp2014_pixel", "direct", "#7f7f7f", "x"),
+    ("C-link gauss", "ae_prior_latent", "gauss", "#17becf", "*"),
+    ("C-link gmm", "ae_prior_latent", "gmm", "#17becf", "h"),
+]
+
+
+def _series_point(group: list[dict], y_path: str) -> dict | None:
+    """一組同設定、不同種子的格位 → (coverage 的平均與 std, y 的平均與 std)；y 缺的（無條件格位）回 None。"""
+    ys = [dig(c, y_path) for c in group]
+    if any(y is None for y in ys):
+        return None
+    x_mean, x_std = seed_mean(group, "features.prdc.coverage")
+    y_mean, y_std = mean_std(ys)
+    return {"x": x_mean, "xerr": x_std or 0.0, "y": y_mean, "yerr": y_std or 0.0, "n": len(group)}
+
+
+def family_series(cells: list[dict], y_path: str) -> list[dict]:
+    """F9／F10 的序列：五個擴散設定沿 w_grid，E 沿 tau_grid，E 的 gmm，F 沿 psi_grid，F0，C-link 的 gauss／gmm。
+
+    每個點是同一個旋鈕值的三個種子的平均（單種子的沒有誤差棒）；點旁標旋鈕值。
+    無條件的 C-link `prior` 沒有 TSTR，`_series_point` 回 None 就略過（§4.10：兩張圖用同一組序列）。
+    """
+    good = valid_cells(cells)
+    series: list[dict] = []
+    for label, model, sampler, steps in MAIN_CONFIGURATIONS:
+        by_value: dict[float, list[dict]] = {}
+        for c in good:
+            if (c["model"], c["sampler"], c["steps"]) == (model, sampler, steps):
+                by_value.setdefault(c["w"], []).append(c)
+        points = [(w, _series_point(by_value[w], y_path)) for w in sorted(by_value)]
+        points = [(w, p) for w, p in points if p is not None]
+        if points:
+            colour, marker = SERIES_STYLE[label]
+            series.append({"label": label, "knob": "w", "colour": colour, "marker": marker, "points": points})
+    for label, model, sampler, colour, marker in FAMILY_SERIES:
+        by_value = {}
+        for c in good:
+            if c["model"] == model and c["sampler"] == sampler:
+                by_value.setdefault(cell_knob(c)[1], []).append(c)
+        points = [(v, _series_point(by_value[v], y_path)) for v in sorted(by_value)]
+        points = [(v, p) for v, p in points if p is not None]
+        if points:
+            series.append({"label": label, "knob": KNOB_BY_SAMPLER[sampler], "colour": colour, "marker": marker, "points": points})
+    return series
+
+
+def _binarise_shift() -> dict | None:
+    path = REFERENCE_DIR / "binarise_shift.json"
+    return read_json(path) if path.exists() else None
+
+
+def _plot_family_plane(cells: list[dict], *, y_path: str, y_label: str, file_name: str, figure_id: str,
+                       mark_real_point: bool) -> dict | None:
+    series = family_series(cells, y_path)
+    if not series:
+        return None
+    refs = reference_lines()
+    ceiling_path = REFERENCE_DIR / "real_ceiling.json"
+    rvr = (read_json(ceiling_path).get("real_vs_real") or {}) if ceiling_path.exists() else {}
+    shift = _binarise_shift()
+
+    figure, axis = plt.subplots(figsize=(7.5, 5.2))
+    for s in series:
+        xs = [p["x"] for _, p in s["points"]]
+        ys = [p["y"] for _, p in s["points"]]
+        axis.errorbar(xs, ys, xerr=[p["xerr"] for _, p in s["points"]], yerr=[p["yerr"] for _, p in s["points"]],
+                      color=s["colour"], marker=s["marker"], linestyle="-" if len(xs) > 1 else "none",
+                      linewidth=1.0, markersize=6, capsize=2, alpha=0.9, label=s["label"])
+        if len(xs) > 1:
+            for value, p in s["points"]:
+                axis.annotate(format_knob_value(value), (p["x"], p["y"]), fontsize=6, xytext=(3, 3), textcoords="offset points")
+    if y_path == "tstr.accuracy" and refs.get("ceiling"):
+        axis.axhline(refs["ceiling"], color="#555", linestyle="--", linewidth=1, label="real ceiling (TSTR)")
+    if dig(rvr, "prdc.coverage") is not None:
+        if mark_real_point and dig(rvr, "prdc.density") is not None:
+            axis.scatter([rvr["prdc"]["coverage"]], [rvr["prdc"]["density"]], marker="*", s=180, color="#d62728",
+                         zorder=6, label="real vs real (n=10,000)")
+        else:
+            axis.axvline(rvr["prdc"]["coverage"], color="#555", linestyle=":", linewidth=1, label="real vs real coverage")
+    if shift is not None and dig(shift, "prdc.coverage") is not None:
+        if mark_real_point and dig(shift, "prdc.density") is not None:
+            axis.scatter([shift["prdc"]["coverage"]], [shift["prdc"]["density"]], marker="s", s=60,
+                         facecolors="none", edgecolors="#8c564b", zorder=6, label="binarised real test")
+        else:
+            axis.axvline(shift["prdc"]["coverage"], color="#8c564b", linestyle=":", linewidth=1, label="binarised real test coverage")
+    axis.set_xlabel("coverage (judge feature space, k=5)", fontsize=9)
+    axis.set_ylabel(y_label, fontsize=9)
+    axis.grid(alpha=0.3)
+    axis.legend(fontsize=6.5, ncol=2)
+    axis.tick_params(labelsize=8)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / file_name)
+    return {"figure_id": figure_id, "file": path.relative_to(FIGURES_DIR).as_posix(), "series": [s["label"] for s in series]}
+
+
+def make_f9(cells: list[dict]) -> dict | None:
+    """F9：coverage 對 TSTR 的跨家族平面。問的是三個旋鈕（w、τ、ψ）是否畫出同一條曲線。"""
+    record = _plot_family_plane(cells, y_path="tstr.accuracy", y_label="TSTR",
+                                file_name="coverage_tstr_all_families.png", figure_id="F9", mark_real_point=False)
+    if record is None:
+        return None
+    shift = _binarise_shift()
+    shift_text = (
+        f"棕色點線是動態二值化的真實測試集對灰階測試集的 coverage（{shift['prdc']['coverage']:.3f}，`binarise_shift.json`）："
+        f"E 在二值化的資料上訓練，輸出若真的是二值影像，coverage 就只能到這裡；E 的點高於它，說明解碼器均值留在灰階域。"
+        if shift else ""
+    )
+    record["caption"] = (
+        "F9 coverage 對 TSTR，所有家族在同一個平面上：五個擴散設定沿 w_grid、E 的 prior 沿 tau_grid、E 的 gmm、F 沿 psi_grid、F0、"
+        "C-link 的 gauss 與 gmm（無條件的 prior 沒有 TSTR，略）。點是同一個旋鈕值的三個種子的平均、誤差棒是標準差，點旁的數字是旋鈕值；"
+        "三個旋鈕的值不互相比較，比較的是它們畫出的曲線。灰色虛線是真實天花板、灰色點線是 real-vs-real 的 coverage。"
+        + shift_text + CAPTION_CAVEAT
+    )
+    return record
+
+
+def make_f10(cells: list[dict]) -> dict | None:
+    """F10：coverage 對 density 的跨家族平面（§4.7 的 fidelity／diversity 平面）。"""
+    record = _plot_family_plane(cells, y_path="features.prdc.density", y_label="density",
+                                file_name="density_coverage_all_families.png", figure_id="F10", mark_real_point=True)
+    if record is None:
+        return None
+    shift = _binarise_shift()
+    shift_text = (
+        f"空心方塊是動態二值化的真實測試集對灰階測試集的點（coverage {shift['prdc']['coverage']:.3f}、density {shift['prdc']['density']:.3f}），"
+        "E 家族在 judge 空間的域偏移地板。" if shift else ""
+    )
+    record["caption"] = (
+        "F10 coverage 對 density，與 F9 同一組序列。紅星是 real-vs-real（10,000 對 10,000）的操作點，格位的 PRDC 就在那個規模上量的。"
+        "銳利化（w、τ 往上、ψ 往下）沿每條曲線把 density 換 coverage，曲線的形狀才是跨家族可比的東西。" + shift_text + CAPTION_CAVEAT
+    )
+    return record
+
+
+F_SERIES = [make_f1, make_f2, make_f3, make_f4, make_f5, make_f6, make_f7, make_f8, make_f9, make_f10]
+
+
+# --------------------------------------------------------------------------------------
+# Phase 8：似然表、消融表、等效 w 表（plan.md §4.10）
+# --------------------------------------------------------------------------------------
+
+
+def load_json_dir(directory: Path) -> list[dict]:
+    if not directory.exists():
+        return []
+    return [read_json(path) for path in sorted(directory.glob("*.json"))]
+
+
+def md_table(header: list[str], rows: list[list[str]]) -> list[str]:
+    return ["| " + " | ".join(header) + " |", "|---" * len(header) + "|"] + ["| " + " | ".join(r) + " |" for r in rows]
+
+
+def write_csv_table(path: Path, header: list[str], rows: list[list]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        for row in rows:
+            writer.writerow(["" if v is None else ("inf" if v == float("inf") else v) for v in row])
+    return path
+
+
+def likelihood_rows() -> list[dict]:
+    """`results/phase8/vae_likelihood/*.json` 每份一列；Phase 8 前半寫出的檔沒有分項與聚合後驗 KL，用 None。"""
+    rows = []
+    for data in load_json_dir(VAE_LIKELIHOOD_DIR):
+        rows.append({
+            "model": data.get("model"), "train_seed": data.get("train_seed"), "k": data.get("k"),
+            "data": data.get("data") or ("binarise" if data.get("binarised") else "grey"),
+            "likelihood": data.get("likelihood"),
+            "elbo": data.get("elbo_true_label"), "reconstruction": data.get("reconstruction_true_label"),
+            "kl": data.get("kl_true_label"), "iwae": data.get("iwae_true_label"),
+            "iwae_class_marginal": data.get("iwae_class_marginal"), "nll_class_marginal": data.get("nll_class_marginal"),
+            "aggregate_kl_mean": dig(data, "aggregate_posterior_kl.mean"),
+            "aggregate_kl_pooled": dig(data, "aggregate_posterior_kl.pooled"),
+            "seconds": data.get("seconds"), "n_images": data.get("n_images"),
+        })
+    return sorted(rows, key=lambda r: (str(r["model"]), r["train_seed"] or 0, r["k"] or 0))
+
+
+def write_vae_likelihood_table(rows: list[dict]) -> Path:
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    header = ["模型", "種子", "資料", "似然", "k", "ELBO", "重建", "KL", "IWAE", "IWAE 類別邊際", "NLL 類別邊際",
+              "聚合後驗 KL（每類平均／合併）", "秒"]
+    body = [[
+        f"`{r['model']}`", str(r["train_seed"]), str(r["data"]), str(r["likelihood"]), str(r["k"]),
+        num(r["elbo"], ".2f"), num(r["reconstruction"], ".2f"), num(r["kl"], ".2f"), num(r["iwae"], ".2f"),
+        num(r["iwae_class_marginal"], ".2f"), num(r["nll_class_marginal"], ".2f"),
+        f"{num(r['aggregate_kl_mean'], '.2f')} / {num(r['aggregate_kl_pooled'], '.2f')}", num(r["seconds"], ".0f"),
+    ] for r in rows]
+    lines = [
+        "# VAE 的測試集似然（nats／張）",
+        "",
+        "以真實標籤為條件的 ELBO = 重建 − KL；IWAE 的類別邊際是 log Σ_y (1/10) p(x | y)，NLL 類別邊際是它的負值；",
+        "聚合後驗 KL 是訓練集上每類以對角高斯近似的 q_agg(z | y) 對 N(0, I) 的 KL（每類平均／十類合併），",
+        "它解釋「先驗取樣為什麼壞、事後密度取樣為什麼好」。**數字只在同一種資料表示法內可比**：Bernoulli 配動態二值化的",
+        "NLL 可與文獻對照；continuous Bernoulli 在灰階資料上的值為正且沒有上界（plan.md §4.4）；去量化與扭曲各是另一個域。",
+        "",
+        *(md_table(header, body) if body else ["（尚無似然紀錄。）"]),
+    ]
+    path = TABLES_DIR / "vae_likelihood.md"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+ABLATION_GROUP_ORDER = ["E-dz", "E-beta", "E-lik", "E-gate", "F-ema", "F-sn", "F-ndis", "F-cond", "F-orth", "F-r1"]
+ABLATION_METRICS = [
+    ("TSTR", "tstr.accuracy", ".4f"),
+    ("TRTS", "trts.accuracy", ".4f"),
+    ("FD", "features.fd", ".2f"),
+    ("density", "features.prdc.density", ".3f"),
+    ("coverage", "features.prdc.coverage", ".3f"),
+    ("mem_rate", "memorization.mem_rate", ".4f"),
+]
+
+
+def ablation_group(model: str) -> str:
+    """§6 的消融群組，由變體名判斷（變體名就是它改了什麼）。"""
+    if model in E_LIK_VARIANTS:
+        return "E-lik"
+    if model == "cvae_bern_pixel" or model.endswith("_gmm30"):
+        return "E-gate"
+    if "_dz" in model:
+        return "E-dz"
+    if "_beta" in model:
+        return "E-beta"
+    if model.endswith("_noema"):
+        return "F-ema"
+    if model.endswith("_nosn") or model.endswith("_nosnns"):
+        return "F-sn"
+    if "_ndis" in model:
+        return "F-ndis"
+    if model.endswith("_concat"):
+        return "F-cond"
+    if model.endswith("_orth"):
+        return "F-orth"
+    if base_model(model) == "cgan_mlp2014_pixel":
+        return "F-r1"
+    raise ValueError(f"{model!r} 不屬於 §6 的任何消融群組")
+
+
+def overrides_text(model: str) -> str:
+    variant = VARIANTS.get(model)
+    if variant is None:
+        return "—"
+    return ", ".join(f"{key}={value}" for key, value in variant.overrides)
+
+
+def ablation_records() -> tuple[dict[str, dict], list[dict]]:
+    """回 (矩陣內格位的 {cell_id: JSON}, 矩陣外的紀錄)。
+
+    矩陣外的紀錄不刪、只列出（§2.4 第 3 條與 2026-09-14 的決定）：搬過來的舊主設定的其餘格位，
+    以及名字已經不在登錄表裡的舊變體（`cvae_cb_pixel_bern`）。
+    """
+    matrix_ids = {c.cell_id for c in build_ablation_matrix()}
+    in_matrix: dict[str, dict] = {}
+    extra: list[dict] = []
+    for data in load_json_dir(ABLATION_CELLS_DIR):
+        cell_id = data.get("cell_id")
+        try:
+            parse_cell_id(cell_id)
+        except (ValueError, TypeError):
+            extra.append({"cell_id": cell_id, "reason": "舊模型名", "data": data})
+            continue
+        if cell_id in matrix_ids:
+            in_matrix[cell_id] = data
+        else:
+            extra.append({"cell_id": cell_id, "reason": "不在消融矩陣內", "data": data})
+    return in_matrix, extra
+
+
+def _metric_cells(data: dict | None) -> list[str]:
+    if data is None:
+        return ["—"] * (1 + len(ABLATION_METRICS))
+    return [str(data.get("valid")), *[num(dig(data, path_), spec) for _, path_, spec in ABLATION_METRICS]]
+
+
+def _metric_values(data: dict | None) -> list:
+    if data is None:
+        return [None] * (1 + len(ABLATION_METRICS))
+    return [data.get("valid"), *[dig(data, path_) for _, path_, spec in ABLATION_METRICS]]
+
+
+def e_lik_rows(main_cells: list[dict], ablation: dict[str, dict]) -> list[list[str]]:
+    """E-lik 的摘要列：主設定在前，四個變體在後；每列合併似然 JSON、訓練摘要與兩個格位。"""
+    main_by_id = {c["cell_id"]: c for c in main_cells}
+    rows = []
+    for name in ("cvae_bern_pixel", *E_LIK_VARIANTS):
+        is_main = name == "cvae_bern_pixel"
+        summary_path = (TRAIN_RESULTS_DIR if is_main else ABLATION_TRAIN_DIR) / f"{name}_s0.json"
+        summary = read_json(summary_path) if summary_path.exists() else {}
+        candidates = [VAE_LIKELIHOOD_DIR / f"{name}_s0_k100.json", VAE_LIKELIHOOD_DIR / f"{name}_s0.json"]
+        likelihood = next((read_json(p) for p in candidates if p.exists()), {})
+        cells_source = main_by_id if is_main else ablation
+        prior = cells_source.get(f"{name}-prior1-tau1.0-s0")
+        gmm = cells_source.get(f"{name}-gmm1-tau1.0-s0")
+        variant = VARIANTS.get(name)
+        pair = f"{summary.get('likelihood') or (dict(variant.overrides).get('likelihood') if variant else 'bernoulli')}／" \
+               f"{summary.get('data') or (dict(variant.overrides).get('data') if variant else 'binarise')}"
+        degenerate = summary.get("degenerate_likelihood")
+        rows.append([
+            f"`{name}`" + ("（主設定）" if is_main else ""), pair,
+            num(likelihood.get("elbo_true_label"), ".2f"), num(likelihood.get("reconstruction_true_label"), ".2f"),
+            num(likelihood.get("kl_true_label"), ".2f"), num(dig(likelihood, "aggregate_posterior_kl.mean"), ".2f"),
+            num(summary.get("logits_p99"), ".1f"), num(summary.get("reconstruction_log_prob_per_pixel"), ".3f"),
+            "—" if degenerate is None else ("是" if degenerate else "否"),
+            num(dig(prior, "tstr.accuracy"), ".4f"), num(dig(prior, "features.fd"), ".2f"), num(dig(prior, "features.prdc.coverage"), ".3f"),
+            num(dig(gmm, "tstr.accuracy"), ".4f"), num(dig(gmm, "features.fd"), ".2f"), num(dig(gmm, "features.prdc.coverage"), ".3f"),
+        ])
+    return rows
+
+
+def write_ablation_tables(main_cells: list[dict]) -> tuple[Path, Path]:
+    """`results/tables/ablation.{md,csv}`：§6 的消融格位依群組列出，每組附基底模型同 (取樣器, 值, 種子) 的主矩陣格位作參考列。"""
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    in_matrix, extra = ablation_records()
+    main_by_id = {c["cell_id"]: c for c in main_cells}
+    header = ["群組", "模型", "基底", "覆寫", "取樣器", "旋鈕", "值", "種子", "valid", *[m[0] for m in ABLATION_METRICS]]
+    csv_header = ["group", "model", "base", "overrides", "sampler", "knob", "knob_value", "train_seed", "is_reference",
+                  "cell_id", "valid", "tstr", "trts", "fd", "density", "coverage", "mem_rate"]
+    md_rows: list[list[str]] = []
+    csv_rows: list[list] = []
+    cells_by_group: dict[str, list] = {}
+    for cell in build_ablation_matrix():
+        cells_by_group.setdefault(ablation_group(cell.model), []).append(cell)
+    done_count = 0
+    for group in ABLATION_GROUP_ORDER:
+        references: list[str] = []
+        for cell in cells_by_group.get(group, []):
+            data = in_matrix.get(cell.cell_id)
+            done_count += data is not None
+            base = base_model(cell.model)
+            md_rows.append([group, f"`{cell.model}`", f"`{base}`", overrides_text(cell.model), cell.sampler, cell.knob,
+                            format_knob_value(cell.value), str(cell.train_seed), *_metric_cells(data)])
+            csv_rows.append([group, cell.model, base, overrides_text(cell.model), cell.sampler, cell.knob, cell.value,
+                             cell.train_seed, 0, cell.cell_id, *_metric_values(data)])
+            if cell.model != base:
+                base_id = make_cell_id(base, cell.sampler, 1, cell.value, cell.train_seed)
+                if base_id in main_by_id and base_id not in references:
+                    references.append(base_id)
+        for base_id in references:
+            data = main_by_id[base_id]
+            parsed = parse_cell_id(base_id)
+            md_rows.append([f"{group}（基底）", f"`{parsed.model}`", "", "—", parsed.sampler, parsed.knob,
+                            format_knob_value(parsed.value), str(parsed.train_seed), *_metric_cells(data)])
+            csv_rows.append([group, parsed.model, parsed.model, "", parsed.sampler, parsed.knob, parsed.value,
+                             parsed.train_seed, 1, base_id, *_metric_values(data)])
+
+    total = len(build_ablation_matrix())
+    lines = [
+        "# 消融格位（plan.md §6）",
+        "",
+        f"矩陣 {total} 格，已評估 {done_count} 格；每個變體只改基底的一個設定，寫在「覆寫」欄。「（基底）」列是基底模型在主矩陣裡",
+        "同一個 (取樣器, 旋鈕值, 種子) 的格位，供對照。數字是單一種子（F-ema 三種子各列一行），不是平均。",
+        "",
+        "## E-lik：似然與資料表示法（種子 0）",
+        "",
+        "每列合併似然 JSON（`vae_likelihood/`，變體用 k = 100 的檔）、訓練摘要（保險絲）與 τ = 1 的 prior 與 gmm 兩格。",
+        "「abs(ℓ) 99 百分位」是測試集後驗均值重建的 logits 絕對值的 99 百分位，「每像素重建」是它的每像素對數似然；",
+        "連續似然超過 5 nats 或 200 就標 degenerate（plan.md §4.4）。",
+        "",
+        *md_table(["變體", "似然／資料", "ELBO", "重建", "KL", "聚合後驗 KL", "abs(ℓ) 99 百分位", "每像素重建", "degenerate",
+                   "prior τ=1 TSTR", "FD", "coverage", "gmm TSTR", "FD", "coverage"], e_lik_rows(main_cells, in_matrix)),
+        "",
+        "## 全部消融格位",
+        "",
+        *md_table(header, md_rows),
+    ]
+    if extra:
+        lines += [
+            "",
+            "## 矩陣之外的紀錄",
+            "",
+            "這些 JSON 在 `results/phase8/ablation/cells/` 裡但不屬於 §6 的矩陣：2026-09-14 從主矩陣搬來的舊主設定 `cvae_cb_pixel`",
+            "的其餘格位（τ 掃描與種子 1、2）與舊變體名的格位。依「不刪除、只搬移」保留；不進任何表與圖的統計。",
+            "",
+            *md_table(["cell_id", "原因", "valid", *[m[0] for m in ABLATION_METRICS]],
+                      [[f"`{e['cell_id']}`", e["reason"], *_metric_cells(e["data"])] for e in extra]),
+        ]
+    md_path = TABLES_DIR / "ablation.md"
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    csv_path = write_csv_table(TABLES_DIR / "ablation.csv", csv_header, csv_rows)
+    return md_path, csv_path
+
+
+def baseline_coverage_curve(cells: list[dict]) -> list[tuple[float, float]]:
+    """基準 DDPM（ancestral1000）沿 w_grid 的種子平均 coverage，w 遞增。"""
+    by_w: dict[float, list[dict]] = {}
+    for c in valid_cells(cells):
+        if (c["model"], c["sampler"], c["steps"]) == ("ddpm_unet_pixel", "ancestral", 1000):
+            by_w.setdefault(c["w"], []).append(c)
+    return [(w, seed_mean(by_w[w], "features.prdc.coverage")[0]) for w in sorted(by_w)]
+
+
+def inverse_piecewise_linear(curve: list[tuple[float, float]], target: float) -> float | None:
+    """在 (w, coverage) 的折線上找 coverage = target 的 w；沿 w 遞增掃描，取第一個跨越的線段；範圍外回 None。"""
+    for (w0, y0), (w1, y1) in zip(curve, curve[1:]):
+        low, high = min(y0, y1), max(y0, y1)
+        if low <= target <= high:
+            if y1 == y0:
+                return w0
+            return w0 + (target - y0) / (y1 - y0) * (w1 - w0)
+    return None
+
+
+EQUIVALENT_W_FAMILIES = [("E", "cvae_bern_pixel", "prior"), ("F", "cgan_sn_pixel", "direct")]
+
+
+def equivalent_w_rows(cells: list[dict]) -> list[dict]:
+    """每個 τ（E 的 prior）與每個 ψ（F）：三個種子的平均 coverage，與基準曲線上取到同一個 coverage 的 w。"""
+    curve = baseline_coverage_curve(cells)
+    good = valid_cells(cells)
+    rows = []
+    for family, model, sampler in EQUIVALENT_W_FAMILIES:
+        by_value: dict[float, list[dict]] = {}
+        for c in good:
+            if c["model"] == model and c["sampler"] == sampler:
+                by_value.setdefault(cell_knob(c)[1], []).append(c)
+        for value in sorted(by_value):
+            mean, std = seed_mean(by_value[value], "features.prdc.coverage")
+            rows.append({
+                "family": family, "model": model, "knob": KNOB_BY_SAMPLER[sampler], "value": value,
+                "coverage_mean": mean, "coverage_std": std, "n_seeds": len(by_value[value]),
+                "equivalent_w": inverse_piecewise_linear(curve, mean) if (curve and mean is not None) else None,
+            })
+    return rows
+
+
+def write_equivalent_w_tables(cells: list[dict]) -> tuple[Path, Path]:
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    curve = baseline_coverage_curve(cells)
+    rows = equivalent_w_rows(cells)
+    header = ["家族", "模型", "旋鈕", "值", "coverage（種子平均）", "n", "等效 w"]
+    body = [[
+        r["family"], f"`{r['model']}`", r["knob"], format_knob_value(r["value"]),
+        format_pm(r["coverage_mean"], r["coverage_std"], ".3f"), str(r["n_seeds"]),
+        "—" if r["equivalent_w"] is None else f"{r['equivalent_w']:.2f}",
+    ] for r in rows]
+    curve_text = "、".join(f"w = {w:g}: {cov:.3f}" for w, cov in curve) if curve else "（尚無基準格位）"
+    lines = [
+        "# 等效 w（plan.md §4.10）",
+        "",
+        "對 E 的每個 τ 與 F 的每個 ψ，找基準 DDPM（`ddpm_unet_pixel`，ancestral1000）沿 w_grid 的種子平均 coverage 曲線上",
+        "取到同一個 coverage 的 w（分段線性反插，沿 w 遞增取第一個跨越的線段；超出基準範圍記 `—`）。",
+        "這是三個旋鈕之間唯一有意義的換算：不比旋鈕值，只比它們造成的 coverage。",
+        "",
+        f"基準曲線：{curve_text}。",
+        "",
+        *(md_table(header, body) if body else ["（尚無 E 或 F 的格位。）"]),
+    ]
+    md_path = TABLES_DIR / "equivalent_w.md"
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    csv_path = write_csv_table(
+        TABLES_DIR / "equivalent_w.csv",
+        ["family", "model", "knob", "knob_value", "coverage_mean", "coverage_std", "n_seeds", "equivalent_w"],
+        [[r["family"], r["model"], r["knob"], r["value"], r["coverage_mean"], r["coverage_std"], r["n_seeds"], r["equivalent_w"]] for r in rows],
+    )
+    return md_path, csv_path
+
+
+def md_inline_to_html(text: str) -> str:
+    """先 escape，再把成對的 `**` 換成 <strong>、成對的反引號換成 <code>；落單的原樣保留。"""
+    escaped = esc_caption(text)  # escape 加粗體
+    parts = escaped.split("`")
+    if len(parts) % 2 == 0:
+        return escaped
+    return "".join(p if i % 2 == 0 else f"<code>{p}</code>" for i, p in enumerate(parts))
+
+
+def md_to_html_fragment(text: str) -> list[str]:
+    """把表格用的 markdown（標題、段落、`|` 表格、`**粗體**`、`` `code` ``）轉成檢視頁的 HTML 片段。"""
+    out: list[str] = []
+    table: list[str] = []
+
+    def flush_table() -> None:
+        if not table:
+            return
+        rows = [line.strip().strip("|").split("|") for line in table]
+        body = [r for i, r in enumerate(rows) if i != 1]  # 第二列是 |---| 分隔線
+        html_rows = []
+        for index, row in enumerate(body):
+            tag = "th" if index == 0 else "td"
+            html_rows.append("<tr>" + "".join(f"<{tag}>{md_inline_to_html(c.strip())}</{tag}>" for c in row) + "</tr>")
+        out.append("<table>" + "".join(html_rows) + "</table>")
+        table.clear()
+
+    for line in text.splitlines():
+        if line.startswith("|"):
+            table.append(line)
+            continue
+        flush_table()
+        if line.startswith("# "):
+            out.append(f"<h3>{esc(line[2:])}</h3>")
+        elif line.startswith("## "):
+            out.append(f"<h4>{esc(line[3:])}</h4>")
+        elif line.strip():
+            out.append(f"<p>{md_inline_to_html(line)}</p>")
+    flush_table()
+    return out
+
+
+def per_class_prdc_rows(cells: list[dict], metric: str, w_main: float, evaluation=None) -> list[list[str]]:
+    """主表各列在主旋鈕值上的逐類 PRDC（種子平均），每類一欄；沒有格位的列全是 `—`。"""
+    rows = []
+    for label, model, sampler, steps in MAIN_TABLE_ROWS:
+        knob = KNOB_BY_SAMPLER[sampler]
+        target = w_main if knob == "w" else main_knob_value(knob, evaluation)
+        group = [
+            c for c in valid_cells(cells)
+            if c["model"] == model and c["sampler"] == sampler and c["steps"] == steps and knob_of(c) == (knob, target)
+            and dig(c, f"features.prdc.per_class.{metric}") is not None
+        ]
+        if not group:
+            rows.append([label, *(["—"] * 10)])
+            continue
+        values = [mean_std([c["features"]["prdc"]["per_class"][metric][k] for c in group])[0] for k in range(10)]
+        rows.append([f"{label} (n={len(group)})", *[f"{v:.3f}" for v in values]])
+    return rows
+
+
+def per_class_prdc_section(cells: list[dict], w_main: float, evaluation=None) -> list[str]:
+    """檢視頁的逐類 PRDC 表（§4.10：以表呈現，不畫圖）：主表各列在主旋鈕值的種子平均 coverage 與 density，每類一欄。"""
+    out = ["<h2>逐類的 PRDC（主表各列，主旋鈕值，種子平均）</h2>",
+           "<p>coverage 低的類別就是生成器漏掉的那一類（mode dropping 的偵測器，§4.7 第 3 項）；density 高於 1 代表樣本擠在真實流形的密集區。"
+           "逐類的 k = 5 鄰域在真實測試集的同一類裡取。</p>"]
+    header = ["設定", *[str(k) for k in range(10)]]
+    for metric, title in (("coverage", "coverage"), ("density", "density")):
+        out.append(f"<h3>{title}</h3>")
+        rows = per_class_prdc_rows(cells, metric, w_main, evaluation)
+        html_rows = ["<tr>" + "".join(f"<th>{esc(h)}</th>" for h in header) + "</tr>"]
+        html_rows += ["<tr>" + "".join(f"<td>{esc(v)}</td>" for v in row) + "</tr>" for row in rows]
+        out.append("<table>" + "".join(html_rows) + "</table>")
+    return out
+
+
+def phase8_tables_section() -> list[str]:
+    """檢視頁的 Phase 8 表格：等效 w、消融、VAE 似然（§4.10）。"""
+    out = ["<h2>Phase 8 的表格</h2>"]
+    for name in ("equivalent_w.md", "ablation.md", "vae_likelihood.md"):
+        path = TABLES_DIR / name
+        if not path.exists():
+            out.append(f'<p class="empty">尚未產生 <code>{esc(name)}</code>。</p>')
+            continue
+        out += md_to_html_fragment(path.read_text(encoding="utf-8"))
+    return out
 
 
 def build_f_series(cells: list[dict]) -> list[dict]:
@@ -1452,7 +2014,8 @@ def progress_paragraph() -> str:
     return "".join(parts)
 
 
-def build_index() -> str:
+def build_index(evaluation=None) -> str:
+    evaluation = evaluation if evaluation is not None else get_profile(False).evaluation
     log = load_figure_log()
     parts = [
         "<!doctype html>",
@@ -1475,7 +2038,9 @@ def build_index() -> str:
     parts += f_series_section(log)
     parts += figure_section(log)
     parts += cell_section()
+    parts += phase8_tables_section()
     parts += reference_section()
+    parts += per_class_prdc_section(load_cells(), evaluation.w_main, evaluation)
     parts.append("</body></html>")
     return "\n".join(parts)
 
@@ -1571,6 +2136,9 @@ def main() -> int:
     print(f"已寫入 {csv_path}")
     print(f"已寫入 {table_path}")
     print(f"已寫入 {table_csv}")
+    # Phase 8 的三張表（§4.10）：都只讀 results/。
+    for path in (*write_equivalent_w_tables(cells), *write_ablation_tables(cells), write_vae_likelihood_table(likelihood_rows())):
+        print(f"已寫入 {path}")
     # README 的主表與實測時間也是衍生物；冒煙模式不碰倉庫根目錄的 README。
     if not args.smoke:
         updated = write_readme_blocks(cells, evaluation.w_main, evaluation=evaluation)
@@ -1578,7 +2146,7 @@ def main() -> int:
 
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     # figures/ 底下是衍生檔，允許覆寫（plan.md §4.10 規則 7）。
-    page = build_index()
+    page = build_index(evaluation)
     INDEX_PATH.write_text(page, encoding="utf-8")
     print(f"\n已寫入 {INDEX_PATH}")
     portable = write_portable_index(page)
