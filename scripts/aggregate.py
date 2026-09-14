@@ -34,6 +34,14 @@ import matplotlib.pyplot as plt
 import torch
 
 from genlab.config import get_profile
+from genlab.eval.feature_spaces import (
+    AGREEMENT_ABSOLUTE,
+    AGREEMENT_FD_RELATIVE,
+    PROTOCOL_SPACE,
+    ROBUST_SPACES,
+    SPACE_SPECS,
+    agreement,
+)
 from genlab.matrix import (
     DIFFUSION_MODELS,
     E_LIK_VARIANTS,
@@ -59,6 +67,8 @@ from genlab.utils import (
     FIGURES_DIR,
     REFERENCE_DIR,
     RESULTS_DIR,
+    ROBUSTNESS_DIR,
+    ROBUSTNESS_REFERENCE_DIR,
     SUPERSEDED_LAMBDA_DIR,
     TABLES_DIR,
     TRAIN_RESULTS_DIR,
@@ -721,7 +731,8 @@ def measured_time_lines(cells: list[dict]) -> list[str]:
         if data.get("model") and data.get("total_seconds"):
             train_total += data["total_seconds"]
             train_count += 1
-        elif path.stem.startswith("ae_"):
+        elif path.stem == "ae_s0":
+            # 軸向 C 與 C-link 的自編碼器；Phase 9 的 `ae_s1` 是穩健性空間，不算進生成網路的時數
             ae_seconds = data.get("ae_train_seconds")
     judge_path = REFERENCE_DIR / "judge.json"
     judge_seconds = read_json(judge_path).get("train_seconds") if judge_path.exists() else None
@@ -1983,6 +1994,371 @@ def write_equivalent_w_tables(cells: list[dict]) -> tuple[Path, Path]:
     return md_path, csv_path
 
 
+# --------------------------------------------------------------------------------------
+# Phase 9：特徵空間的穩健性（§4.7 第 6 項、§4.10）
+# --------------------------------------------------------------------------------------
+
+# 判定句的刻度（Phase 9 的決定，記在 CHANGELOG）：τ-b = 1 是同序、≥ 0.6 是大致同序、大於 0 是部分同序、其餘是不同序；
+# 同 coverage 的 TSTR 差超過 2 個標準誤才說高於或低於基準。
+TAU_B_MOSTLY = 0.6
+GAP_SE_MULTIPLE = 2.0
+ROBUSTNESS_FAMILY_METRICS = [
+    ("FD", "features.fd"),
+    ("coverage", "features.prdc.coverage"),
+    ("density", "features.prdc.density"),
+    ("precision", "features.prdc.precision"),
+]
+C_LINK_ROWS = [row for row in UNSHARPENED_ROWS if row[1] == "ae_prior_latent"]
+ROBUSTNESS_GAP_POINTS = [("F", "psi", float("inf")), ("F", "psi", 1.0), ("E", "tau", 1.0)]
+BLUR_TABLE_SIGMAS = (0.0, 0.5, 1.0)
+
+
+def kendall_tau_b(x: list, y: list) -> float | None:
+    """Kendall τ-b（並列時的版本）；成對都有值的少於兩個、或任一邊全部並列時回 None。§2.1 不用 scipy，自己寫。"""
+    pairs = [(a, b) for a, b in zip(x, y) if a is not None and b is not None]
+    n = len(pairs)
+    if n < 2:
+        return None
+    concordant = discordant = tied_x = tied_y = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            dx = pairs[i][0] - pairs[j][0]
+            dy = pairs[i][1] - pairs[j][1]
+            tied_x += dx == 0
+            tied_y += dy == 0
+            if dx * dy > 0:
+                concordant += 1
+            elif dx * dy < 0:
+                discordant += 1
+    total = n * (n - 1) / 2
+    denominator = ((total - tied_x) * (total - tied_y)) ** 0.5
+    return None if denominator == 0 else (concordant - discordant) / denominator
+
+
+def order_verdict(tau: float | None) -> str:
+    if tau is None:
+        return "—"
+    if tau >= 1.0 - 1e-12:
+        return "同序"
+    if tau >= TAU_B_MOSTLY:
+        return "大致同序"
+    if tau > 0:
+        return "部分同序"
+    return "不同序"
+
+
+def gap_verdict(gap: float | None, se: float | None) -> str:
+    if gap is None or se is None:
+        return "—"
+    if gap > GAP_SE_MULTIPLE * se:
+        return "高於基準"
+    if gap < -GAP_SE_MULTIPLE * se:
+        return "低於基準"
+    return "在 2 個標準誤內"
+
+
+def load_robustness_records(space: str) -> dict[str, dict]:
+    return {data["cell_id"]: data for data in load_json_dir(ROBUSTNESS_DIR / space)}
+
+
+def overlay_space(cells: list[dict], records: dict[str, dict]) -> list[dict]:
+    """把一個空間的 FD、PRDC 與 TRTS 蓋在 cell JSON 上；沒有紀錄的格位不進來。
+
+    TSTR、記憶化與效率欄與特徵空間無關，沿用 cell JSON。TRTS 只在分類器空間有值，其他空間是 None——
+    不能沿用協定 judge 的 TRTS，那會把兩個空間的數字混在同一列。
+    """
+    out = []
+    for cell in cells:
+        record = records.get(cell["cell_id"])
+        if record is not None:
+            out.append({**cell, "features": record["features"], "trts": record.get("trts")})
+    return out
+
+
+def configuration_means(cells: list[dict], specs: list[tuple], path_: str, target_of) -> list[float | None]:
+    """一組列（標籤, 模型, 取樣器, 步數）在各自旋鈕目標值上的種子平均；只算 `valid` 的格位，沒有格位的列是 None。"""
+    means: list[float | None] = []
+    for _, model, sampler, steps in specs:
+        knob = KNOB_BY_SAMPLER[sampler]
+        target = target_of(knob)
+        values = [
+            dig(c, path_) for c in cells
+            if c.get("valid", True) and c["model"] == model and c["sampler"] == sampler and c["steps"] == steps
+            and knob_of(c) == (knob, target) and dig(c, path_) is not None
+        ]
+        means.append(mean_std(values)[0] if values else None)
+    return means
+
+
+def robustness_claims(cells: list[dict]) -> dict[str, dict]:
+    """五條主張在每個空間的數字（§4.10），第一個空間是協定 judge；τ-b 都是對協定 judge 的同一組數字。"""
+    unsharp = unsharpened_knob_value
+    claims: dict[str, dict] = {}
+    for space in ROBUST_SPACES:
+        records = load_robustness_records(space)
+        overlaid = overlay_space(cells, records)
+        gaps = {point: (None, None) for point in ROBUSTNESS_GAP_POINTS}
+        for row in equivalent_w_rows(overlaid):
+            point = (row["family"], row["knob"], row["value"])
+            if point in gaps:
+                gaps[point] = (row["tstr_gap"], row["tstr_gap_se"])
+        reference_path = ROBUSTNESS_REFERENCE_DIR / f"{space}.json"
+        claims[space] = {
+            "n_records": len(records),
+            "reference": read_json(reference_path) if reference_path.exists() else None,
+            "axis_fd": {
+                W_MAIN: configuration_means(overlaid, MAIN_CONFIGURATIONS, "features.fd", lambda knob: W_MAIN),
+                unsharp("w"): configuration_means(overlaid, MAIN_CONFIGURATIONS, "features.fd", unsharp),
+            },
+            "family": {
+                title: configuration_means(overlaid, UNSHARPENED_ROWS, path_, unsharp)
+                for title, path_ in ROBUSTNESS_FAMILY_METRICS
+            },
+            "c_link_fd": configuration_means(overlaid, C_LINK_ROWS, "features.fd", unsharp),
+            "gaps": gaps,
+        }
+    judge = claims[PROTOCOL_SPACE]
+    for data in claims.values():
+        data["tau_axis"] = {w: kendall_tau_b(judge["axis_fd"][w], data["axis_fd"][w]) for w in data["axis_fd"]}
+        data["tau_family"] = {title: kendall_tau_b(judge["family"][title], data["family"][title]) for title in data["family"]}
+        data["tau_c_link"] = kendall_tau_b(judge["c_link_fd"], data["c_link_fd"])
+    return claims
+
+
+def protocol_agreement_summary(cells: list[dict]) -> dict:
+    """協定 judge 的重打分對 cell JSON 的最大偏差（§4.7 第 6 項），`cells` 含主矩陣與消融的格位。"""
+    records = load_robustness_records(PROTOCOL_SPACE)
+    worst = {"fd_relative": 0.0, "prdc_absolute": 0.0, "trts_absolute": 0.0}
+    checked = failed = 0
+    for cell in cells:
+        record = records.get(cell.get("cell_id"))
+        if record is None:
+            continue
+        result = agreement(record, cell)
+        checked += 1
+        failed += not result["passed"]
+        for key in worst:
+            worst[key] = max(worst[key], result[key])
+    return {"checked": checked, "failed": failed, **worst}
+
+
+def blur_series(reference: dict | None, metric: str) -> list[float | None]:
+    rows = ((reference or {}).get("blur") or {}).get("rows") or []
+    by_sigma = {row["sigma"]: row["prdc"][metric] for row in rows}
+    return [by_sigma.get(sigma) for sigma in BLUR_TABLE_SIGMAS]
+
+
+def direction_word(series: list[float | None]) -> str:
+    """σ = 0 到 0.5 的方向。"""
+    if len(series) < 2 or series[0] is None or series[1] is None:
+        return "—"
+    return "上升" if series[1] > series[0] else "下降" if series[1] < series[0] else "不變"
+
+
+def extreme_label(values: list[float | None], rows: list[tuple], highest: bool) -> str:
+    candidates = [(value, rows[index][0]) for index, value in enumerate(values) if value is not None]
+    if not candidates:
+        return "—"
+    return (max if highest else min)(candidates)[1]
+
+
+def write_robustness_tables(cells: list[dict]) -> tuple[Path, Path]:
+    """`results/tables/robustness.{md,csv}`（§4.10）：各空間的參考列與五條主張的次序、τ-b 與判定句。"""
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    ablation_cells = list(ablation_records()[0].values())
+    claims = robustness_claims(cells)
+    summary = protocol_agreement_summary([*cells, *ablation_cells])
+    spaces = list(claims)
+    expected = len(build_matrix()) + len(build_ablation_matrix())
+    unsharp_w = unsharpened_knob_value("w")
+    judge = claims[PROTOCOL_SPACE]
+
+    def values_text(values: list[float | None], spec: str) -> str:
+        return "／".join("—" if value is None else format(value, spec) for value in values)
+
+    def tau_text(tau: float | None) -> str:
+        return "—" if tau is None else f"{tau:+.2f}"
+
+    csv_rows: list[list] = []
+    lines = [
+        "# 特徵空間的穩健性（plan.md §4.7 第 6 項、§4.10）",
+        "",
+        "協定 judge 的 256 維空間仍是每張表的定義。這裡把兩個矩陣已存的生成集合在另外四個空間裡重打分：`judge_s1` 換種子、",
+        "`judge_f64` 換特徵維度、`ae_s1` 是另一個種子的自編碼器後驗均值、`pixel_pca` 是訓練集像素的前 128 個主成分；問的是 v1.0 與",
+        "Phase 8 讀出來的次序在空間換掉之後還在不在。TSTR 與特徵空間無關，沿用 cell JSON；TRTS 只有分類器空間有。",
+        "FD 的數值只在同一個空間之內可比，各空間的尺度與地板不同（見參考列）；比的是次序，以 Kendall τ-b 對協定 judge 的同一組數字計。",
+        f"判定句的刻度：τ-b = 1 是「同序」，≥ {TAU_B_MOSTLY:g} 是「大致同序」，大於 0 是「部分同序」，其餘是「不同序」；",
+        f"同 coverage 的 TSTR 差超過 {GAP_SE_MULTIPLE:g} 個標準誤才說「高於」或「低於」基準。",
+        "",
+        f"紀錄數（每個空間應有 {expected} 份）：" + "、".join(f"`{space}` {claims[space]['n_records']}" for space in spaces) + "。",
+        f"協定 judge 的重打分對 cell JSON：比對 {summary['checked']} 格，超出容差 {summary['failed']} 格；最大偏差 FD 相對"
+        f" {summary['fd_relative']:.1e}（容差 {AGREEMENT_FD_RELATIVE:.0e}），PRDC 絕對 {summary['prdc_absolute']:.1e}、"
+        f"TRTS 絕對 {summary['trts_absolute']:.1e}（容差 {AGREEMENT_ABSOLUTE:.0e}）。",
+        "",
+    ]
+
+    # 參考列
+    reference_body = []
+    for space in spaces:
+        reference = claims[space]["reference"] or {}
+        rvr = reference.get("real_vs_real") or {}
+        shift = reference.get("binarise_shift") or {}
+        density = blur_series(reference, "density")
+        precision = blur_series(reference, "precision")
+        reference_body.append([
+            f"`{space}`", SPACE_SPECS[space].kind, str(reference.get("feature_dim", "—")),
+            num(rvr.get("fd"), ".4g"), num(dig(rvr, "prdc.density"), ".3f"), num(dig(rvr, "prdc.coverage"), ".3f"),
+            values_text(density, ".3f"), values_text(precision, ".3f"),
+            num(shift.get("fd"), ".4g"), num(dig(shift, "prdc.density"), ".3f"), num(reference.get("test_accuracy"), ".4f"),
+        ])
+        for key, value in (("real_vs_real_fd", rvr.get("fd")), ("real_vs_real_density", dig(rvr, "prdc.density")),
+                           ("real_vs_real_coverage", dig(rvr, "prdc.coverage")), ("binarise_fd", shift.get("fd")),
+                           ("binarise_density", dig(shift, "prdc.density")), ("test_accuracy", reference.get("test_accuracy"))):
+            csv_rows.append(["reference", space, key, key, value, None, None])
+    lines += [
+        "## 各空間的參考列",
+        "",
+        "real-vs-real 是 1,000／類的真實訓練子集對真實測試集（與格位同為 10,000 對 10,000），模糊與二值化是測試集的兩半與整份（§4.7 第 6 項）。",
+        "",
+        *md_table(["空間", "種類", "維度", "real-vs-real FD", "density", "coverage", "模糊 σ = 0／0.5／1 的 density",
+                   "precision", "二值化 FD", "二值化 density", "測試準確率"], reference_body),
+        "",
+    ]
+
+    # 主張 1
+    axis_labels = [row[0] for row in MAIN_CONFIGURATIONS]
+    body = []
+    for space in spaces:
+        data = claims[space]
+        cells_text = []
+        for w in (W_MAIN, unsharp_w):
+            tau = data["tau_axis"][w]
+            cells_text += [values_text(data["axis_fd"][w], ".4g"), tau_text(tau), order_verdict(tau)]
+            for label, value in zip(axis_labels, data["axis_fd"][w]):
+                csv_rows.append(["axis_fd", space, f"{label}@w{w:g}", "fd", value, None, None])
+            csv_rows.append(["axis_fd", space, f"w{w:g}", "kendall_tau_b", tau, None, order_verdict(tau)])
+        body.append([f"`{space}`", *cells_text])
+    lines += [
+        "## 主張 1：五個擴散設定的 FD 次序",
+        "",
+        f"種子平均的 FD，依序是 {'／'.join(axis_labels)}。",
+        "",
+        *md_table(["空間", f"{knob_text('w', W_MAIN)} 的 FD", "τ-b", "判定", f"{knob_text('w', unsharp_w)} 的 FD", "τ-b", "判定"], body),
+        "",
+    ]
+
+    # 主張 2
+    body = []
+    for space in spaces:
+        data = claims[space]
+        row = [f"`{space}`"]
+        for title, _ in ROBUSTNESS_FAMILY_METRICS:
+            tau = data["tau_family"][title]
+            row += [tau_text(tau), order_verdict(tau)]
+            for spec, value in zip(UNSHARPENED_ROWS, data["family"][title]):
+                csv_rows.append(["family_order", space, spec[0], title, value, None, None])
+            csv_rows.append(["family_order", space, title, "kendall_tau_b", tau, None, order_verdict(tau)])
+        row += [
+            extreme_label(data["family"]["density"], UNSHARPENED_ROWS, highest=True),
+            extreme_label(data["family"]["density"], UNSHARPENED_ROWS, highest=False),
+            extreme_label(data["family"]["precision"], UNSHARPENED_ROWS, highest=True),
+        ]
+        body.append(row)
+    lines += [
+        "## 主張 2：未銳利化點的家族次序",
+        "",
+        f"未銳利化操作點表的 {len(UNSHARPENED_ROWS)} 列（主表七列、F0 與 C-link 三個先驗，各在自己旋鈕的恆等值），每個指標的種子平均排序對協定 judge 的 τ-b；",
+        "最後三欄是 density 最高、最低與 precision 最高的列。各列的數字在 `robustness.csv`。",
+        "",
+        *md_table(["空間", "FD τ-b", "判定", "coverage τ-b", "判定", "density τ-b", "判定", "precision τ-b", "判定",
+                   "density 最高", "density 最低", "precision 最高"], body),
+        "",
+    ]
+
+    # 主張 3
+    judge_direction = direction_word(blur_series(judge["reference"], "density"))
+    body = []
+    for space in spaces:
+        reference = claims[space]["reference"]
+        density = blur_series(reference, "density")
+        precision = blur_series(reference, "precision")
+        recall = blur_series(reference, "recall")
+        direction = direction_word(density)
+        same = "—" if "—" in (direction, judge_direction) else ("與 judge 同向" if direction == judge_direction else "與 judge 反向")
+        body.append([f"`{space}`", values_text(density, ".3f"), values_text(precision, ".3f"), values_text(recall, ".3f"),
+                     f"density {direction}，precision {direction_word(precision)}", same])
+        for metric, series in (("density", density), ("precision", precision), ("recall", recall)):
+            for sigma, value in zip(BLUR_TABLE_SIGMAS, series):
+                csv_rows.append(["blur", space, f"sigma{sigma:g}", metric, value, None, None])
+        csv_rows.append(["blur", space, "sigma0to0.5", "density_direction", None, None, same])
+    lines += [
+        "## 主張 3：density 與 precision 對模糊的反應",
+        "",
+        "測試集的一半原樣當參考、另一半做 σ 像素的高斯模糊（`blur_shift.json` 的切法），σ = 0、0.5、1 的 PRDC；方向指 σ = 0 到 0.5。",
+        "",
+        *md_table(["空間", "density", "precision", "recall", "方向", "判定"], body),
+        "",
+    ]
+
+    # 主張 4
+    c_link_labels = [row[0] for row in C_LINK_ROWS]
+    body = []
+    for space in spaces:
+        data = claims[space]
+        tau = data["tau_c_link"]
+        body.append([f"`{space}`", values_text(data["c_link_fd"], ".4g"), tau_text(tau), order_verdict(tau)])
+        for label, value in zip(c_link_labels, data["c_link_fd"]):
+            csv_rows.append(["c_link_fd", space, label, "fd", value, None, None])
+        csv_rows.append(["c_link_fd", space, "C-link", "kendall_tau_b", tau, None, order_verdict(tau)])
+    lines += [
+        "## 主張 4：C-link 三個先驗的 FD 次序",
+        "",
+        f"種子平均的 FD，依序是 {'／'.join(c_link_labels)}。",
+        "",
+        *md_table(["空間", "FD", "τ-b", "判定"], body),
+        "",
+    ]
+
+    # 主張 5
+    point_labels = [f"{family} {knob_text(knob, value)}" for family, knob, value in ROBUSTNESS_GAP_POINTS]
+    body = []
+    for space in spaces:
+        data = claims[space]
+        row = [f"`{space}`"]
+        agree = 0
+        for point, label in zip(ROBUSTNESS_GAP_POINTS, point_labels):
+            gap, se = data["gaps"][point]
+            verdict = gap_verdict(gap, se)
+            agree += verdict != "—" and verdict == gap_verdict(*judge["gaps"][point])
+            row.append("—" if gap is None else f"{gap * 100:+.2f}" + ("" if se is None else f" ± {se * 100:.2f}") + f"（{verdict}）")
+            csv_rows.append(["matched_coverage_tstr_gap", space, label, "tstr_gap", gap, se, verdict])
+        row.append(f"{agree}／{len(ROBUSTNESS_GAP_POINTS)}")
+        body.append(row)
+    lines += [
+        "## 主張 5：同 coverage 的 TSTR 差（百分點）",
+        "",
+        "等效 w 表的算法搬到每個空間：基準 DDPM 的 coverage 曲線、家族的 coverage 都在該空間裡量，TSTR 不變；± 是標準誤。",
+        "最後一欄是判定與協定 judge 相同的點數。",
+        "",
+        *md_table(["空間", *point_labels, "與 judge 同判定"], body),
+    ]
+
+    md_path = TABLES_DIR / "robustness.md"
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    csv_path = write_csv_table(TABLES_DIR / "robustness.csv", ["claim", "space", "item", "metric", "value", "se", "verdict"], csv_rows)
+    return md_path, csv_path
+
+
+def robustness_section() -> list[str]:
+    """檢視頁的 Phase 9 穩健性表（§4.10）。"""
+    out = ["<h2>特徵空間的穩健性（Phase 9）</h2>"]
+    path = TABLES_DIR / "robustness.md"
+    if not path.exists():
+        out.append('<p class="empty">尚未產生 <code>robustness.md</code>。</p>')
+        return out
+    return out + md_to_html_fragment(path.read_text(encoding="utf-8"))
+
+
 def md_inline_to_html(text: str) -> str:
     """先 escape，再把成對的 `**` 換成 <strong>、成對的反引號換成 <code>；落單的原樣保留。"""
     escaped = esc_caption(text)  # escape 加粗體
@@ -2199,7 +2575,7 @@ def training_section() -> list[str]:
         peak_cell = num(peak / 2**30 if peak else None, ".2f")
         rows.append(
             "<tr>"
-            f"<td>{esc(data.get('model'))}</td>"
+            f"<td>{esc(data.get('model') or path.stem)}</td>"
             f"<td>{esc(data.get('train_seed'))}</td>"
             f"<td>{esc(data.get('steps'))}</td>"
             f"<td>{num(data.get('final_loss'), '.5f')}</td>"
@@ -2341,6 +2717,7 @@ def build_index(evaluation=None) -> str:
     parts += figure_section(log)
     parts += cell_section()
     parts += phase8_tables_section()
+    parts += robustness_section()
     parts += reference_section()
     parts += per_class_prdc_section(load_cells(), evaluation.w_main, evaluation)
     parts.append("</body></html>")
@@ -2439,7 +2816,8 @@ def main() -> int:
     print(f"已寫入 {table_path}")
     print(f"已寫入 {table_csv}")
     # Phase 8 的三張表（§4.10）：都只讀 results/。
-    for path in (*write_equivalent_w_tables(cells), *write_ablation_tables(cells), write_vae_likelihood_table(likelihood_rows()), write_unsharpened_csv(unsharpened_rows(cells))):
+    for path in (*write_equivalent_w_tables(cells), *write_ablation_tables(cells), write_vae_likelihood_table(likelihood_rows()),
+                 write_unsharpened_csv(unsharpened_rows(cells)), *write_robustness_tables(cells)):
         print(f"已寫入 {path}")
     # README 的主表與實測時間也是衍生物；冒煙模式不碰倉庫根目錄的 README。
     if not args.smoke:
