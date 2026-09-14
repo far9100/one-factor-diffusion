@@ -62,6 +62,10 @@ def test_dry_run_lists_every_stage_in_order_with_an_eta() -> None:
     assert "reference.py --blur" in result.stdout
     assert "run_matrix.py --ablation --run" in result.stdout
     assert "cvae_bern_pixel_dz2" in result.stdout and "cgan_mlp2014_pixel_minimax" in result.stdout
+    # Phase 9：γ = 0.01 的新變體在清單裡，E-lik 的每個種子都算 k = 100 的似然
+    assert "cvae_bern_pixel_cbwarp001" in result.stdout
+    assert ("--model cvae_bern_pixel_sigma --train-seed 2 --likelihood --iwae-k 100" in result.stdout
+            or "跳過 cvae_bern_pixel_sigma s2 的似然" in result.stdout)
 
 
 def test_from_starts_at_the_named_stage_and_runs_to_the_end() -> None:

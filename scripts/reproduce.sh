@@ -142,12 +142,15 @@ elif stage == "matrix":
 elif stage == "ablation":
     from genlab.matrix import build_ablation_matrix
 
+    from genlab.matrix import VARIANTS
+
     train_total = sum((load(p) or {}).get("total_seconds", 0) for p in glob.glob("results/phase8/ablation/train/*_s[012].json"))
     cells = [c for c in (load(p) for p in glob.glob("results/phase8/ablation/cells/*.json")) if c]
     ids = {c.cell_id for c in build_ablation_matrix()}
+    runs = {(c.model, c.train_seed) for c in build_ablation_matrix() if c.model in VARIANTS and VARIANTS[c.model].trained}
     done = sum(1 for c in cells if c.get("cell_id") in ids)
     print(
-        f"  估時：變體網路的訓練已記錄 {fmt(train_total)}（24 個網路，依計畫合計約 2 小時）；"
+        f"  估時：變體網路的訓練已記錄 {fmt(train_total)}（消融矩陣要 {len(runs)} 個 (變體, 種子) 的 checkpoint）；"
         f"消融矩陣 {done}/{len(ids)} 格有紀錄，每格約 40 秒（{fmt(40 * (len(ids) - done))} 待跑）"
     )
 elif stage == "figures":
@@ -251,25 +254,30 @@ stage_matrix() {
 }
 
 stage_ablation() {
-  # 變體清單來自登錄表（§6）：名字、要跑的種子、是不是 E-lik（要算 k = 100 的似然）。
+  # 變體清單來自登錄表，種子來自消融矩陣（§6）：名字、是不是 E-lik（每個種子都算 k = 100 的似然）、要訓練的種子。
   local lines
   lines="$(uv run python - <<'PY'
 import sys
 sys.path.insert(0, "src")
-from genlab.matrix import E_LIK_VARIANTS, VARIANTS
+from genlab.matrix import E_LIK_VARIANTS, VARIANTS, build_ablation_matrix
+seeds = {}
+for cell in build_ablation_matrix():
+    seeds.setdefault(cell.model, set()).add(cell.train_seed)
 for name, variant in VARIANTS.items():
     if not variant.trained:
         continue
-    seeds = "0 1 2" if name == "cgan_sn_pixel_noema" else "0"
-    print(name, "1" if name in E_LIK_VARIANTS else "0", seeds)
+    print(name, "1" if name in E_LIK_VARIANTS else "0", " ".join(str(s) for s in sorted(seeds[name])))
 PY
 )"
+  # Windows 的 Python 對管線寫出 CRLF；不去掉 \r，每行最後一個種子會變成「2\r」，
+  # checkpoint 與 JSON 的存在檢查全部落空，已完成的網路會被重訓、覆寫。
+  lines="${lines//$'\r'/}"
   while read -r name is_lik seeds; do
     [ -z "$name" ] && continue
     for seed in $seeds; do
       train_one "$name" "$seed" results/phase8/ablation/train
+      if [ "$is_lik" = "1" ]; then likelihood_one "$name" "$seed" 100; fi
     done
-    if [ "$is_lik" = "1" ]; then likelihood_one "$name" 0 100; fi
   done <<< "$lines"
   run uv run python scripts/run_matrix.py --ablation --run
 }

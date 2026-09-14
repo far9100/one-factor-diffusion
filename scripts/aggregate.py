@@ -38,6 +38,7 @@ from genlab.matrix import (
     DIFFUSION_MODELS,
     E_LIK_VARIANTS,
     KNOB_BY_SAMPLER,
+    TRAIN_SEEDS,
     VARIANTS,
     base_model,
     build_ablation_matrix,
@@ -1715,30 +1716,51 @@ def _metric_values(data: dict | None) -> list:
 
 
 def e_lik_rows(main_cells: list[dict], ablation: dict[str, dict]) -> list[list[str]]:
-    """E-lik 的摘要列：主設定在前，四個變體在後；每列合併似然 JSON、訓練摘要與兩個格位。"""
+    """E-lik 的摘要列：主設定在前，五個變體在後；每列合併似然 JSON、訓練摘要與兩個格位。
+
+    每格是有紀錄的種子（§6 的 0、1、2）的 mean ± std，只有一個種子時只印平均；「種子」欄是有 prior 格位的種子數，
+    degenerate 欄是觸發保險絲的種子數。似然：變體只讀 k = 100 的檔，主設定讀協定的 k = 1000。
+    """
     main_by_id = {c["cell_id"]: c for c in main_cells}
     rows = []
     for name in ("cvae_bern_pixel", *E_LIK_VARIANTS):
         is_main = name == "cvae_bern_pixel"
-        summary_path = (TRAIN_RESULTS_DIR if is_main else ABLATION_TRAIN_DIR) / f"{name}_s0.json"
-        summary = read_json(summary_path) if summary_path.exists() else {}
-        candidates = [VAE_LIKELIHOOD_DIR / f"{name}_s0_k100.json", VAE_LIKELIHOOD_DIR / f"{name}_s0.json"]
-        likelihood = next((read_json(p) for p in candidates if p.exists()), {})
         cells_source = main_by_id if is_main else ablation
-        prior = cells_source.get(f"{name}-prior1-tau1.0-s0")
-        gmm = cells_source.get(f"{name}-gmm1-tau1.0-s0")
+        summaries: list[dict] = []
+        likelihoods: list[dict] = []
+        priors: list[dict] = []
+        gmms: list[dict] = []
+        for seed in TRAIN_SEEDS:
+            summary_path = (TRAIN_RESULTS_DIR if is_main else ABLATION_TRAIN_DIR) / f"{name}_s{seed}.json"
+            if summary_path.exists():
+                summaries.append(read_json(summary_path))
+            # 變體只讀 k = 100 的檔：`cvae_cb_pixel` 的種子 1、2 另有它還是主設定時算的 k = 1000 檔，混進來會讓一列有兩種 k
+            candidates = [VAE_LIKELIHOOD_DIR / (f"{name}_s{seed}.json" if is_main else f"{name}_s{seed}_k100.json")]
+            likelihood = next((read_json(p) for p in candidates if p.exists()), None)
+            if likelihood is not None:
+                likelihoods.append(likelihood)
+            for sampler, bucket in (("prior", priors), ("gmm", gmms)):
+                cell = cells_source.get(f"{name}-{sampler}1-tau1.0-s{seed}")
+                if cell is not None:
+                    bucket.append(cell)
         variant = VARIANTS.get(name)
-        pair = f"{summary.get('likelihood') or (dict(variant.overrides).get('likelihood') if variant else 'bernoulli')}／" \
-               f"{summary.get('data') or (dict(variant.overrides).get('data') if variant else 'binarise')}"
-        degenerate = summary.get("degenerate_likelihood")
+        first = summaries[0] if summaries else {}
+        pair = f"{first.get('likelihood') or (dict(variant.overrides).get('likelihood') if variant else 'bernoulli')}／" \
+               f"{first.get('data') or (dict(variant.overrides).get('data') if variant else 'binarise')}"
+        fuses = [bool(s["degenerate_likelihood"]) for s in summaries if s.get("degenerate_likelihood") is not None]
+        fuse_text = "—" if not fuses else (f"是（{sum(fuses)}／{len(fuses)}）" if any(fuses) else "否")
+
+        def pm(records: list[dict], path_: str, spec: str) -> str:
+            return format_pm(*mean_std([v for v in (dig(r, path_) for r in records) if v is not None]), spec)
+
         rows.append([
-            f"`{name}`" + ("（主設定）" if is_main else ""), pair,
-            num(likelihood.get("elbo_true_label"), ".2f"), num(likelihood.get("reconstruction_true_label"), ".2f"),
-            num(likelihood.get("kl_true_label"), ".2f"), num(dig(likelihood, "aggregate_posterior_kl.mean"), ".2f"),
-            num(summary.get("logits_p99"), ".1f"), num(summary.get("reconstruction_log_prob_per_pixel"), ".3f"),
-            "—" if degenerate is None else ("是" if degenerate else "否"),
-            num(dig(prior, "tstr.accuracy"), ".4f"), num(dig(prior, "features.fd"), ".2f"), num(dig(prior, "features.prdc.coverage"), ".3f"),
-            num(dig(gmm, "tstr.accuracy"), ".4f"), num(dig(gmm, "features.fd"), ".2f"), num(dig(gmm, "features.prdc.coverage"), ".3f"),
+            f"`{name}`" + ("（主設定）" if is_main else ""), pair, str(len(priors)),
+            pm(likelihoods, "elbo_true_label", ".2f"), pm(likelihoods, "reconstruction_true_label", ".2f"),
+            pm(likelihoods, "kl_true_label", ".2f"), pm(likelihoods, "aggregate_posterior_kl.mean", ".2f"),
+            pm(summaries, "logits_p99", ".1f"), pm(summaries, "reconstruction_log_prob_per_pixel", ".3f"),
+            fuse_text,
+            pm(priors, "tstr.accuracy", ".4f"), pm(priors, "features.fd", ".2f"), pm(priors, "features.prdc.coverage", ".3f"),
+            pm(gmms, "tstr.accuracy", ".4f"), pm(gmms, "features.fd", ".2f"), pm(gmms, "features.prdc.coverage", ".3f"),
         ])
     return rows
 
@@ -1784,15 +1806,16 @@ def write_ablation_tables(main_cells: list[dict]) -> tuple[Path, Path]:
         "# 消融格位（plan.md §6）",
         "",
         f"矩陣 {total} 格，已評估 {done_count} 格；每個變體只改基底的一個設定，寫在「覆寫」欄。「（基底）」列是基底模型在主矩陣裡",
-        "同一個 (取樣器, 旋鈕值, 種子) 的格位，供對照。數字是單一種子（F-ema 三種子各列一行），不是平均。",
+        "同一個 (取樣器, 旋鈕值, 種子) 的格位，供對照。數字是單一種子（F-ema、E-lik 與 C-cov 的每個種子各列一行），不是平均。",
         "",
-        "## E-lik：似然與資料表示法（種子 0）",
+        "## E-lik：似然與資料表示法（三個種子）",
         "",
-        "每列合併似然 JSON（`vae_likelihood/`，變體用 k = 100 的檔）、訓練摘要（保險絲）與 τ = 1 的 prior 與 gmm 兩格。",
+        "每列合併似然 JSON（`vae_likelihood/`，變體用 k = 100 的檔）、訓練摘要（保險絲）與 τ = 1 的 prior 與 gmm 兩格；",
+        "每格是有紀錄的種子的 mean ± std（只有一個種子時只印平均），「種子」欄是有 prior 格位的種子數，degenerate 欄是觸發保險絲的種子數。",
         "「abs(ℓ) 99 百分位」是測試集後驗均值重建的 logits 絕對值的 99 百分位，「每像素重建」是它的每像素對數似然；",
         "連續似然超過 5 nats 或 200 就標 degenerate（plan.md §4.4）。CB 列的影像是解碼器均值 μ(λ)，下一節附 λ 成像的對照。",
         "",
-        *md_table(["變體", "似然／資料", "ELBO", "重建", "KL", "聚合後驗 KL", "abs(ℓ) 99 百分位", "每像素重建", "degenerate",
+        *md_table(["變體", "似然／資料", "種子", "ELBO", "重建", "KL", "聚合後驗 KL", "abs(ℓ) 99 百分位", "每像素重建", "degenerate",
                    "prior τ=1 TSTR", "FD", "coverage", "gmm TSTR", "FD", "coverage"], e_lik_rows(main_cells, in_matrix)),
         "",
     ]

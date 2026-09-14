@@ -17,7 +17,7 @@
 **永不覆寫**（§3.4）：沒有 overwrite 模式。要重算一格，依 §2.4 第 3 條先在一個說明理由的
 commit 裡刪掉它的 JSON 與生成集合。
 
-`--ablation`（Phase 8）：改跑 §6 的 43 個消融格位，JSON 寫到 `results/phase8/ablation/cells/`；
+`--ablation`（Phase 8）：改跑 §6 的 72 個消融格位，JSON 寫到 `results/phase8/ablation/cells/`；
 主矩陣與消融矩陣的格位互不重疊，兩個目錄也不互看。
 """
 

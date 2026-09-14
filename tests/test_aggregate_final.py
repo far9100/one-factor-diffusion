@@ -367,13 +367,13 @@ def test_ablation_tables_list_every_matrix_cell_with_base_reference_rows(tmp_pat
     main_cells = [_coverage_cell("cvae_bern_pixel", "prior", 1, "tau", 1.0, 0, 0.9)]
     md_path, csv_path = aggregate.write_ablation_tables(main_cells)
     text = md_path.read_text(encoding="utf-8")
-    assert "矩陣 48 格，已評估 1 格" in text
+    assert "矩陣 72 格，已評估 1 格" in text
     assert "| E-dz | `cvae_bern_pixel_dz2` | `cvae_bern_pixel` | d_z=2 | prior | tau | 1.0 | 0 | True | 0.9000 |" in text
     assert "| E-dz（基底） | `cvae_bern_pixel` |" in text  # 基底同 (prior, 1.0, 0) 的主矩陣格位
     assert "E-lik：似然與資料表示法" in text
     with csv_path.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
-    assert sum(r["is_reference"] == "0" for r in rows) == 48
+    assert sum(r["is_reference"] == "0" for r in rows) == 72
     assert any(r["is_reference"] == "1" and r["model"] == "cvae_bern_pixel" for r in rows)
     assert {r["group"] for r in rows} == set(aggregate.ABLATION_GROUP_ORDER)
 
@@ -409,6 +409,34 @@ def test_ablation_table_shows_the_lambda_rendering_next_to_the_decoder_mean(tmp_
     assert "| `cvae_cb_pixel` | prior | 1 | 0.9700 → — |" in text
     assert "那 2 份紀錄" in text
     assert aggregate.is_continuous_bernoulli("cvae_cb_pixel") and not aggregate.is_continuous_bernoulli("cvae_bern_pixel_sigma")
+
+
+def test_e_lik_rows_average_the_seeds_that_have_records(tmp_path, monkeypatch) -> None:
+    """E-lik 表每格是有紀錄的種子的 mean ± std；「種子」欄是 prior 格位數；沒有紀錄的列照樣出現。"""
+    monkeypatch.setattr(aggregate, "ABLATION_TRAIN_DIR", tmp_path / "train")
+    monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", tmp_path / "main_train")
+    monkeypatch.setattr(aggregate, "VAE_LIKELIHOOD_DIR", tmp_path / "likelihood")
+    (tmp_path / "train").mkdir()
+    (tmp_path / "likelihood").mkdir()
+    name = "cvae_bern_pixel_cbwarp001"
+    ablation: dict[str, dict] = {}
+    for seed, (elbo, fd, degenerate) in enumerate(((100.0, 20.0, False), (110.0, 30.0, True))):
+        write_json(tmp_path / "train" / f"{name}_s{seed}.json",
+                   {"likelihood": "cb", "data": "warp", "logits_p99": 10.0 + seed, "degenerate_likelihood": degenerate})
+        write_json(tmp_path / "likelihood" / f"{name}_s{seed}_k100.json", {"elbo_true_label": elbo})
+        for sampler in ("prior", "gmm"):
+            cid = f"{name}-{sampler}1-tau1.0-s{seed}"
+            ablation[cid] = {"cell_id": cid, "tstr": {"accuracy": 0.9}, "features": {"fd": fd, "prdc": {"coverage": 0.8}}}
+    rows = {row[0]: row for row in aggregate.e_lik_rows([], ablation)}
+    row = rows[f"`{name}`"]
+    assert row[1] == "cb／warp" and row[2] == "2"
+    assert row[3] == "105.00 ± 7.07"
+    assert row[4] == "—"
+    assert row[7] == "10.5 ± 0.7"
+    assert row[9] == "是（1／2）"
+    assert row[10] == "0.9000 ± 0.0000" and row[11] == "25.00 ± 7.07"
+    assert rows["`cvae_bern_pixel`（主設定）"][2] == "0" and rows["`cvae_bern_pixel`（主設定）"][3] == "—"
+    assert len(rows) == 1 + 5
 
 
 def test_vae_likelihood_table_handles_old_and_new_records(tmp_path, monkeypatch) -> None:

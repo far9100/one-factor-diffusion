@@ -185,7 +185,7 @@ def test_run_skips_cells_whose_checkpoint_is_missing(isolated, monkeypatch) -> N
 
 def test_filter_is_a_glob_over_cell_ids() -> None:
     cells = build_matrix()
-    assert len(run_matrix.select(cells, None)) == 147
+    assert len(run_matrix.select(cells, None)) == 153
     dit = run_matrix.select(cells, "ddpm_dit_*")
     assert len(dit) == 18 and all(c.model == "ddpm_dit_pixel" for c in dit)
     w_main = run_matrix.select(cells, "*-w2.0-s0")
@@ -214,7 +214,7 @@ def test_families_group_by_model_and_sampler() -> None:
         ("ae_prior_latent", "gauss"),
         ("ae_prior_latent", "gmm"),
     }
-    assert sum(len(v) for v in grouped.values()) == 147
+    assert sum(len(v) for v in grouped.values()) == 153
 
 
 # --------------------------------------------------------------------------------------
@@ -257,7 +257,7 @@ def test_ablation_cells_live_in_their_own_directory(isolated, monkeypatch) -> No
 def test_c_link_cells_share_the_autoencoder_checkpoint(isolated) -> None:
     """§4.8：`ae_prior_latent` 的三個種子都對到 `ae_s0.pt`，不是 `ae_prior_latent_s{seed}.pt`。"""
     c_link = [c for c in build_matrix() if c.model == "ae_prior_latent"]
-    assert len(c_link) == 3
+    assert len(c_link) == 9 and {c.train_seed for c in c_link} == {0, 1, 2}
     assert {run_matrix.checkpoint_path(c, smoke=False).name for c in c_link} == {"ae_s0.pt"}
     assert all(not run_matrix.status(c, smoke=False)["checkpoint"] for c in c_link)
     (isolated / "checkpoints" / "ae_s0.pt").write_bytes(b"x")

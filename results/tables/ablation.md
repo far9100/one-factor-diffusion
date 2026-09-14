@@ -1,21 +1,23 @@
 # 消融格位（plan.md §6）
 
-矩陣 48 格，已評估 48 格；每個變體只改基底的一個設定，寫在「覆寫」欄。「（基底）」列是基底模型在主矩陣裡
-同一個 (取樣器, 旋鈕值, 種子) 的格位，供對照。數字是單一種子（F-ema 三種子各列一行），不是平均。
+矩陣 72 格，已評估 48 格；每個變體只改基底的一個設定，寫在「覆寫」欄。「（基底）」列是基底模型在主矩陣裡
+同一個 (取樣器, 旋鈕值, 種子) 的格位，供對照。數字是單一種子（F-ema、E-lik 與 C-cov 的每個種子各列一行），不是平均。
 
-## E-lik：似然與資料表示法（種子 0）
+## E-lik：似然與資料表示法（三個種子）
 
-每列合併似然 JSON（`vae_likelihood/`，變體用 k = 100 的檔）、訓練摘要（保險絲）與 τ = 1 的 prior 與 gmm 兩格。
+每列合併似然 JSON（`vae_likelihood/`，變體用 k = 100 的檔）、訓練摘要（保險絲）與 τ = 1 的 prior 與 gmm 兩格；
+每格是有紀錄的種子的 mean ± std（只有一個種子時只印平均），「種子」欄是有 prior 格位的種子數，degenerate 欄是觸發保險絲的種子數。
 「abs(ℓ) 99 百分位」是測試集後驗均值重建的 logits 絕對值的 99 百分位，「每像素重建」是它的每像素對數似然；
 連續似然超過 5 nats 或 200 就標 degenerate（plan.md §4.4）。CB 列的影像是解碼器均值 μ(λ)，下一節附 λ 成像的對照。
 
-| 變體 | 似然／資料 | ELBO | 重建 | KL | 聚合後驗 KL | abs(ℓ) 99 百分位 | 每像素重建 | degenerate | prior τ=1 TSTR | FD | coverage | gmm TSTR | FD | coverage |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `cvae_bern_pixel`（主設定） | bernoulli／binarise | -84.06 | -62.76 | 21.30 | 0.12 | 37.6 | -0.071 | 否 | 0.9304 | 26.00 | 0.890 | 0.9586 | 13.66 | 0.921 |
-| `cvae_cb_pixel` | cb／grey | 6146.57 | 6206.20 | 59.63 | 2.36 | 40156.2 | 7.933 | 是 | 0.9030 | 418.78 | 0.322 | 0.9766 | 43.23 | 0.880 |
-| `cvae_bern_pixel_cbdeq` | cb／dequantise | 3388.75 | 3438.09 | 49.34 | 0.88 | 629.9 | 4.398 | 是 | 0.9150 | 216.54 | 0.567 | 0.9699 | 30.50 | 0.901 |
-| `cvae_bern_pixel_cbwarp` | cb／warp | 879.87 | 906.17 | 26.30 | 0.18 | 10.6 | 1.166 | 否 | 0.9607 | 42.55 | 0.860 | 0.9633 | 17.31 | 0.914 |
-| `cvae_bern_pixel_sigma` | gaussian／grey | 903.41 | 959.73 | 56.32 | 1.41 | 41.0 | 1.235 | 否 | 0.9703 | 71.76 | 0.744 | 0.9795 | 10.61 | 0.935 |
+| 變體 | 似然／資料 | 種子 | ELBO | 重建 | KL | 聚合後驗 KL | abs(ℓ) 99 百分位 | 每像素重建 | degenerate | prior τ=1 TSTR | FD | coverage | gmm TSTR | FD | coverage |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `cvae_bern_pixel`（主設定） | bernoulli／binarise | 3 | -84.31 ± 0.24 | -62.87 ± 0.19 | 21.44 ± 0.13 | 0.11 ± 0.01 | 38.5 ± 0.8 | -0.071 ± 0.000 | 否 | 0.9466 ± 0.0157 | 28.65 ± 2.69 | 0.889 ± 0.007 | 0.9578 ± 0.0074 | 13.11 ± 1.06 | 0.919 ± 0.005 |
+| `cvae_cb_pixel` | cb／grey | 1 | 6146.57 | 6206.20 | 59.63 | 2.36 | 43299.4 ± 2723.6 | 7.943 ± 0.009 | 是（3／3） | 0.9030 | 418.78 | 0.322 | 0.9766 | 43.23 | 0.880 |
+| `cvae_bern_pixel_cbdeq` | cb／dequantise | 1 | 3388.75 | 3438.09 | 49.34 | 0.88 | 629.9 | 4.398 | 是（1／1） | 0.9150 | 216.54 | 0.567 | 0.9699 | 30.50 | 0.901 |
+| `cvae_bern_pixel_cbwarp` | cb／warp | 1 | 879.87 | 906.17 | 26.30 | 0.18 | 10.6 | 1.166 | 否 | 0.9607 | 42.55 | 0.860 | 0.9633 | 17.31 | 0.914 |
+| `cvae_bern_pixel_cbwarp001` | cb／warp | 0 | — | — | — | — | — | — | — | — | — | — | — | — | — |
+| `cvae_bern_pixel_sigma` | gaussian／grey | 1 | 903.41 | 959.73 | 56.32 | 1.41 | 41.0 | 1.235 | 否 | 0.9703 | 71.76 | 0.744 | 0.9795 | 10.61 | 0.935 |
 
 ### CB 列的成像：λ（論文慣例）→ 解碼器均值 μ(λ)
 
@@ -62,14 +64,40 @@ CB 三列存的是 λ，扭曲變體又對 λ 做 f_γ⁻¹，影像被夾成近
 | E-beta（基底） | `cvae_bern_pixel` |  | — | prior | tau | 0.7 | 0 | True | 0.9406 | 0.9994 | 30.02 | 1.551 | 0.822 | 0.0320 |
 | E-lik | `cvae_cb_pixel` | `cvae_bern_pixel` | likelihood=cb, data=grey | prior | tau | 1.0 | 0 | True | 0.9030 | 0.5157 | 418.78 | 0.419 | 0.322 | 0.0000 |
 | E-lik | `cvae_cb_pixel` | `cvae_bern_pixel` | likelihood=cb, data=grey | gmm | tau | 1.0 | 0 | True | 0.9766 | 0.9450 | 43.23 | 0.955 | 0.880 | 0.0146 |
+| E-lik | `cvae_cb_pixel` | `cvae_bern_pixel` | likelihood=cb, data=grey | prior | tau | 1.0 | 1 | — | — | — | — | — | — | — |
+| E-lik | `cvae_cb_pixel` | `cvae_bern_pixel` | likelihood=cb, data=grey | gmm | tau | 1.0 | 1 | — | — | — | — | — | — | — |
+| E-lik | `cvae_cb_pixel` | `cvae_bern_pixel` | likelihood=cb, data=grey | prior | tau | 1.0 | 2 | — | — | — | — | — | — | — |
+| E-lik | `cvae_cb_pixel` | `cvae_bern_pixel` | likelihood=cb, data=grey | gmm | tau | 1.0 | 2 | — | — | — | — | — | — | — |
 | E-lik | `cvae_bern_pixel_cbdeq` | `cvae_bern_pixel` | likelihood=cb, data=dequantise | prior | tau | 1.0 | 0 | True | 0.9150 | 0.7727 | 216.54 | 0.688 | 0.567 | 0.0002 |
 | E-lik | `cvae_bern_pixel_cbdeq` | `cvae_bern_pixel` | likelihood=cb, data=dequantise | gmm | tau | 1.0 | 0 | True | 0.9699 | 0.9629 | 30.50 | 1.046 | 0.901 | 0.0154 |
+| E-lik | `cvae_bern_pixel_cbdeq` | `cvae_bern_pixel` | likelihood=cb, data=dequantise | prior | tau | 1.0 | 1 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_cbdeq` | `cvae_bern_pixel` | likelihood=cb, data=dequantise | gmm | tau | 1.0 | 1 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_cbdeq` | `cvae_bern_pixel` | likelihood=cb, data=dequantise | prior | tau | 1.0 | 2 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_cbdeq` | `cvae_bern_pixel` | likelihood=cb, data=dequantise | gmm | tau | 1.0 | 2 | — | — | — | — | — | — | — |
 | E-lik | `cvae_bern_pixel_cbwarp` | `cvae_bern_pixel` | likelihood=cb, data=warp | prior | tau | 1.0 | 0 | True | 0.9607 | 0.9778 | 42.55 | 1.153 | 0.860 | 0.0162 |
 | E-lik | `cvae_bern_pixel_cbwarp` | `cvae_bern_pixel` | likelihood=cb, data=warp | gmm | tau | 1.0 | 0 | True | 0.9633 | 0.9883 | 17.31 | 1.297 | 0.914 | 0.0316 |
+| E-lik | `cvae_bern_pixel_cbwarp` | `cvae_bern_pixel` | likelihood=cb, data=warp | prior | tau | 1.0 | 1 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_cbwarp` | `cvae_bern_pixel` | likelihood=cb, data=warp | gmm | tau | 1.0 | 1 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_cbwarp` | `cvae_bern_pixel` | likelihood=cb, data=warp | prior | tau | 1.0 | 2 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_cbwarp` | `cvae_bern_pixel` | likelihood=cb, data=warp | gmm | tau | 1.0 | 2 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_cbwarp001` | `cvae_bern_pixel` | likelihood=cb, data=warp, warp_gamma=0.01 | prior | tau | 1.0 | 0 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_cbwarp001` | `cvae_bern_pixel` | likelihood=cb, data=warp, warp_gamma=0.01 | gmm | tau | 1.0 | 0 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_cbwarp001` | `cvae_bern_pixel` | likelihood=cb, data=warp, warp_gamma=0.01 | prior | tau | 1.0 | 1 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_cbwarp001` | `cvae_bern_pixel` | likelihood=cb, data=warp, warp_gamma=0.01 | gmm | tau | 1.0 | 1 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_cbwarp001` | `cvae_bern_pixel` | likelihood=cb, data=warp, warp_gamma=0.01 | prior | tau | 1.0 | 2 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_cbwarp001` | `cvae_bern_pixel` | likelihood=cb, data=warp, warp_gamma=0.01 | gmm | tau | 1.0 | 2 | — | — | — | — | — | — | — |
 | E-lik | `cvae_bern_pixel_sigma` | `cvae_bern_pixel` | likelihood=gaussian, data=grey | prior | tau | 1.0 | 0 | True | 0.9703 | 0.9491 | 71.76 | 0.935 | 0.744 | 0.0003 |
 | E-lik | `cvae_bern_pixel_sigma` | `cvae_bern_pixel` | likelihood=gaussian, data=grey | gmm | tau | 1.0 | 0 | True | 0.9795 | 0.9867 | 10.61 | 1.074 | 0.935 | 0.0117 |
+| E-lik | `cvae_bern_pixel_sigma` | `cvae_bern_pixel` | likelihood=gaussian, data=grey | prior | tau | 1.0 | 1 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_sigma` | `cvae_bern_pixel` | likelihood=gaussian, data=grey | gmm | tau | 1.0 | 1 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_sigma` | `cvae_bern_pixel` | likelihood=gaussian, data=grey | prior | tau | 1.0 | 2 | — | — | — | — | — | — | — |
+| E-lik | `cvae_bern_pixel_sigma` | `cvae_bern_pixel` | likelihood=gaussian, data=grey | gmm | tau | 1.0 | 2 | — | — | — | — | — | — | — |
 | E-lik（基底） | `cvae_bern_pixel` |  | — | prior | tau | 1.0 | 0 | True | 0.9304 | 0.9888 | 26.00 | 1.140 | 0.890 | 0.0165 |
 | E-lik（基底） | `cvae_bern_pixel` |  | — | gmm | tau | 1.0 | 0 | True | 0.9586 | 0.9929 | 13.66 | 1.252 | 0.921 | 0.0290 |
+| E-lik（基底） | `cvae_bern_pixel` |  | — | prior | tau | 1.0 | 1 | True | 0.9476 | 0.9838 | 31.38 | 1.108 | 0.882 | 0.0136 |
+| E-lik（基底） | `cvae_bern_pixel` |  | — | gmm | tau | 1.0 | 1 | True | 0.9500 | 0.9912 | 11.89 | 1.247 | 0.922 | 0.0262 |
+| E-lik（基底） | `cvae_bern_pixel` |  | — | prior | tau | 1.0 | 2 | True | 0.9617 | 0.9824 | 28.57 | 1.134 | 0.895 | 0.0116 |
+| E-lik（基底） | `cvae_bern_pixel` |  | — | gmm | tau | 1.0 | 2 | True | 0.9648 | 0.9908 | 13.78 | 1.266 | 0.913 | 0.0252 |
 | E-gate | `cvae_bern_pixel` | `cvae_bern_pixel` | — | gauss | tau | 1.0 | 0 | True | 0.9656 | 0.9948 | 14.25 | 1.233 | 0.906 | 0.0221 |
 | E-gate | `cvae_bern_pixel_gmm30` | `cvae_bern_pixel` | components=30 | gmm | tau | 1.0 | 0 | True | 0.9693 | 0.9943 | 11.85 | 1.272 | 0.930 | 0.0346 |
 | E-gate（基底） | `cvae_bern_pixel` |  | — | gmm | tau | 1.0 | 0 | True | 0.9586 | 0.9929 | 13.66 | 1.252 | 0.921 | 0.0290 |
@@ -110,6 +138,8 @@ CB 三列存的是 λ，扭曲變體又對 λ 做 f_γ⁻¹，影像被夾成近
 | F-r1 | `cgan_mlp2014_pixel_minimax` | `cgan_mlp2014_pixel` | loss=minimax | direct | psi | inf | 0 | True | 0.1009 | 0.1000 | 1779.28 | 0.180 | 0.001 | 0.0000 |
 | F-r1（基底） | `cgan_mlp2014_pixel` |  | — | direct | psi | inf | 0 | True | 0.6700 | 1.0000 | 276.32 | 1.705 | 0.011 | 0.0000 |
 | C-cov | `ae_prior_latent_k1` | `ae_prior_latent` | components=1 | gmm | tau | 1.0 | 0 | True | 0.8612 | 0.7543 | 560.30 | 0.539 | 0.138 | 0.0000 |
+| C-cov | `ae_prior_latent_k1` | `ae_prior_latent` | components=1 | gmm | tau | 1.0 | 1 | — | — | — | — | — | — | — |
+| C-cov | `ae_prior_latent_k1` | `ae_prior_latent` | components=1 | gmm | tau | 1.0 | 2 | — | — | — | — | — | — | — |
 | C-cov（基底） | `ae_prior_latent` |  | — | gmm | tau | 1.0 | 0 | True | 0.9534 | 0.9306 | 232.59 | 0.913 | 0.440 | 0.0001 |
 
 ## 矩陣之外的紀錄

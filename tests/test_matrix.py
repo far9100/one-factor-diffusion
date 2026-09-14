@@ -34,9 +34,9 @@ from genlab.matrix import (
 )
 
 
-def test_matrix_has_147_cells_of_which_108_are_diffusion() -> None:
+def test_matrix_has_153_cells_of_which_108_are_diffusion() -> None:
     cells = build_matrix()
-    assert len(cells) == 147
+    assert len(cells) == 153
     assert len([c for c in cells if c.model in DIFFUSION_MODELS]) == 108
 
 
@@ -68,6 +68,26 @@ def test_first_108_ids_are_frozen() -> None:
     assert expected[-1] == "ddpm_dit_pixel-ancestral1000-w8.0-s2"
 
 
+def test_first_147_ids_are_frozen_and_phase_9_only_appends() -> None:
+    """Phase 8 的 39 格照原來的迴圈重寫一次，逐字比對第 109 到 147 格；Phase 9 的 C-link 種子 1、2 只能接在最後。"""
+    cfg = default_profile().evaluation
+    expected: list[str] = []
+    for tau in cfg.tau_grid:
+        for seed in (0, 1, 2):
+            expected.append(make_cell_id("cvae_bern_pixel", "prior", 1, tau, seed))
+    expected += [make_cell_id("cvae_bern_pixel", "gmm", 1, cfg.tau_main, seed) for seed in (0, 1, 2)]
+    for psi in cfg.psi_grid:
+        for seed in (0, 1, 2):
+            expected.append(make_cell_id("cgan_sn_pixel", "direct", 1, psi, seed))
+    expected += [make_cell_id("cgan_mlp2014_pixel", "direct", 1, cfg.psi_main, seed) for seed in (0, 1, 2)]
+    expected += [make_cell_id("ae_prior_latent", sampler, 1, cfg.tau_main, 0) for sampler in ("prior", "gauss", "gmm")]
+    cells = build_matrix()
+    assert [c.cell_id for c in cells[108:147]] == expected
+    assert [c.cell_id for c in cells[147:]] == [
+        f"ae_prior_latent-{sampler}1-tau1.0-s{seed}" for seed in (1, 2) for sampler in ("prior", "gauss", "gmm")
+    ]
+
+
 def test_matrix_ids_are_unique() -> None:
     cells = build_matrix()
     ids = [c.cell_id for c in cells]
@@ -91,14 +111,14 @@ def test_family_counts_match_section_6() -> None:
     assert counts[("fm_unet_pixel", "euler")] == 27
     assert counts[("ddpm_unet_latent", "ancestral")] == 18
     assert counts[("ddpm_dit_pixel", "ancestral")] == 18
-    # Phase 8：E 的 τ 掃描 15 + GMM 先驗 3、F 的 ψ 掃描 15、F0 3、C-link 三種先驗各 1
+    # Phase 8：E 的 τ 掃描 15 + GMM 先驗 3、F 的 ψ 掃描 15、F0 3；C-link 三種先驗各 3（Phase 9 補種子 1、2）
     assert counts[("cvae_bern_pixel", "prior")] == 15
     assert counts[("cvae_bern_pixel", "gmm")] == 3
     assert counts[("cgan_sn_pixel", "direct")] == 15
     assert counts[("cgan_mlp2014_pixel", "direct")] == 3
-    assert counts[("ae_prior_latent", "prior")] == 1
-    assert counts[("ae_prior_latent", "gauss")] == 1
-    assert counts[("ae_prior_latent", "gmm")] == 1
+    assert counts[("ae_prior_latent", "prior")] == 3
+    assert counts[("ae_prior_latent", "gauss")] == 3
+    assert counts[("ae_prior_latent", "gmm")] == 3
     assert len(counts) == 12
 
 

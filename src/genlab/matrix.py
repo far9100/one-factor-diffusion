@@ -1,4 +1,4 @@
-# 實驗矩陣：§6 的 147 個格位（Phase 8 之前的 108 格在前）、cell id 的文法、消融格位，以及全部推導種子。
+# 實驗矩陣：§6 的 153 個格位（Phase 8 之前的 108 格在前，Phase 9 的 6 格在最後）、cell id 的文法、消融格位，以及全部推導種子。
 """每個 cell 的身分與它用到的種子。
 
 cell id 是整個專案的主鍵：檔名（`generated/{cell_id}.pt`、`results/cells/{cell_id}.json`）、
@@ -118,6 +118,8 @@ VARIANTS: dict[str, Variant] = {
     "cvae_cb_pixel": _v("cvae_bern_pixel", "vae", ("likelihood", "cb"), ("data", "grey")),
     "cvae_bern_pixel_cbdeq": _v("cvae_bern_pixel", "vae", ("likelihood", "cb"), ("data", "dequantise")),
     "cvae_bern_pixel_cbwarp": _v("cvae_bern_pixel", "vae", ("likelihood", "cb"), ("data", "warp")),
+    # γ = 0.01 是作者原意（Phase 9）；與 `cvae_bern_pixel_cbwarp`（γ = 0.1）只差 warp_gamma 這一個設定
+    "cvae_bern_pixel_cbwarp001": _v("cvae_bern_pixel", "vae", ("likelihood", "cb"), ("data", "warp"), ("warp_gamma", 0.01)),
     "cvae_bern_pixel_sigma": _v("cvae_bern_pixel", "vae", ("likelihood", "gaussian"), ("data", "grey")),
     # E-gate：事後密度的分量數（Ghosh et al. 2020）；K = 1 的全共變異高斯就是 `gauss` 取樣器
     "cvae_bern_pixel_gmm30": _v("cvae_bern_pixel", "gmm", ("components", 30), trained=False),
@@ -146,8 +148,10 @@ VARIANTS: dict[str, Variant] = {
 }
 
 
-# E-lik 的四列（§6）：每列報 τ = 1 的 prior 與 gmm 取樣器，同一個解碼器換先驗，不掃銳利化點。
-E_LIK_VARIANTS = ("cvae_cb_pixel", "cvae_bern_pixel_cbdeq", "cvae_bern_pixel_cbwarp", "cvae_bern_pixel_sigma")
+# E-lik 的五列（§6）：每列報 τ = 1 的 prior 與 gmm 取樣器、三個種子，同一個解碼器換先驗，不掃銳利化點。
+E_LIK_VARIANTS = (
+    "cvae_cb_pixel", "cvae_bern_pixel_cbdeq", "cvae_bern_pixel_cbwarp", "cvae_bern_pixel_cbwarp001", "cvae_bern_pixel_sigma",
+)
 
 
 def known_models() -> tuple[str, ...]:
@@ -415,9 +419,9 @@ def memorization_split_seed() -> int:
 
 
 def build_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
-    """回傳 §6 的全部格位，順序固定：Phase 8 之前的七族 108 格在前，Phase 8 的五族接在後面。
+    """回傳 §6 的全部格位，順序固定：Phase 8 之前的七族 108 格在前，Phase 8 的五族接在後面，Phase 9 的 C-link 種子 1、2 在最後。
 
-    前 108 個位置永遠不變（測試釘住它們的 id），Phase 8 的家族只能往後附加。
+    前 147 個位置永遠不變（測試釘住它們的 id），新的格位只能往後附加。
     """
     cfg = evaluation if evaluation is not None else default_profile().evaluation
     w_grid = cfg.w_grid
@@ -455,11 +459,15 @@ def build_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
         cells.append(Cell.of("cgan_mlp2014_pixel", "direct", 1, "psi", cfg.psi_main, train_seed))
     for sampler in ("prior", "gauss", "gmm"):
         cells.append(Cell.of("ae_prior_latent", sampler, 1, "tau", cfg.tau_main, 0))
+    # Phase 9：C-link 補種子 1、2，接在第 147 格之後，前 147 個 id 與位置都不動。
+    for train_seed in TRAIN_SEEDS[1:]:
+        for sampler in ("prior", "gauss", "gmm"):
+            cells.append(Cell.of("ae_prior_latent", sampler, 1, "tau", cfg.tau_main, train_seed))
     return cells
 
 
 def build_ablation_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
-    """§6 的 48 個消融格位：每個變體在旋鈕主值與一個銳利化點各一格；E-lik 的四列改為 τ = 1 的 prior 與 gmm 各一格，F0 系只在主值。
+    """§6 的 72 個消融格位：每個變體在旋鈕主值與一個銳利化點各一格；E-lik 的五列改為 τ = 1 的 prior 與 gmm、三個種子各一格，C-cov 三個種子，F0 系只在主值。
 
     它們寫到 `results/phase8/ablation/`，不進主表、F1 到 F10 與等效 w 表。
     """
@@ -471,17 +479,19 @@ def build_ablation_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
     e_variants = [name for name, v in VARIANTS.items() if v.base == "cvae_bern_pixel" and v.trained]
     for name in e_variants:
         if name in E_LIK_VARIANTS:
-            # E-lik：同一個解碼器換先驗——τ = 1 的 prior 與 gmm 各一格（§6）
-            cells.append(Cell.of(name, "prior", 1, "tau", cfg.tau_main, 0))
-            cells.append(Cell.of(name, "gmm", 1, "tau", cfg.tau_main, 0))
+            # E-lik：同一個解碼器換先驗——τ = 1 的 prior 與 gmm，三個種子各一格（§6；種子 1、2 是 Phase 9 補的）
+            for train_seed in TRAIN_SEEDS:
+                cells.append(Cell.of(name, "prior", 1, "tau", cfg.tau_main, train_seed))
+                cells.append(Cell.of(name, "gmm", 1, "tau", cfg.tau_main, train_seed))
             continue
         for tau in taus:
             cells.append(Cell.of(name, "prior", 1, "tau", tau, 0))
     # E-gate：K = 1 的全共變異高斯（`gauss`）與 K = 30 的 GMM，都在基底的 checkpoint 上
     cells.append(Cell.of("cvae_bern_pixel", "gauss", 1, "tau", cfg.tau_main, 0))
     cells.append(Cell.of("cvae_bern_pixel_gmm30", "gmm", 1, "tau", cfg.tau_main, 0))
-    # C-cov：C-link 的 K = 1 對角 GMM，對照主矩陣的 gauss（全共變異）與 gmm（K = 10 對角）
-    cells.append(Cell.of("ae_prior_latent_k1", "gmm", 1, "tau", cfg.tau_main, 0))
+    # C-cov：C-link 的 K = 1 對角 GMM，對照主矩陣的 gauss（全共變異）與 gmm（K = 10 對角）；三個種子（Phase 9 補 1、2）
+    for train_seed in TRAIN_SEEDS:
+        cells.append(Cell.of("ae_prior_latent_k1", "gmm", 1, "tau", cfg.tau_main, train_seed))
     # F-ema 三種子：主張是離散
     for train_seed in TRAIN_SEEDS:
         for psi in psis:
