@@ -572,8 +572,13 @@ def measured_time_lines(cells: list[dict]) -> list[str]:
             elapsed = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
         except (TypeError, ValueError):
             continue
-        evaluation.append(elapsed - (dig(c, "generation.generation_seconds") or 0.0))
-    evaluation_recorded = bool(evaluation) and sorted(evaluation)[len(evaluation) // 2] >= 5.0
+        seconds = elapsed - (dig(c, "generation.generation_seconds") or 0.0)
+        # `-74` 之前寫出的 JSON 把 end_timestamp 蓋在評估之前，算出來是零上下；只算真的記到評估的格位，
+        # Phase 8 的格位都記到了，不能因為 108 格的舊 JSON 沒記到就整批說沒有。
+        if seconds >= 5.0:
+            evaluation.append(seconds)
+    evaluation_recorded = bool(evaluation)
+    unrecorded = len(good) - len(evaluation)
 
     lines = [
         # 「生成網路」而不是「擴散網路」：Phase 8 起 `results/train/` 也有 VAE 與 GAN 的摘要。
@@ -590,6 +595,10 @@ def measured_time_lines(cells: list[dict]) -> list[str]:
     if evaluation_recorded:
         lines.append(
             f"- 矩陣 {len(evaluation)} 格的評估：{hours(sum(evaluation))}（各格 end − start 減去生成秒數）"
+            + (
+                f"；其餘 {unrecorded} 格的 JSON 在 CHANGELOG `-74` 修正前寫出、沒有評估時間，執行日誌的量測見 `-72`"
+                if unrecorded else ""
+            )
         )
     else:
         lines.append(

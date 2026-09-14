@@ -418,3 +418,23 @@ def test_per_class_prdc_table_uses_seed_means_at_the_main_knob_value() -> None:
     assert density["baseline (n=3)"] == ["1.100"] * 10
     html = "\n".join(aggregate.per_class_prdc_section(cells, 2.0))
     assert "<h2>逐類的 PRDC" in html and html.count("<table>") == 2 and "<td>0.820</td>" in html
+
+
+def test_measured_time_counts_only_cells_whose_evaluation_time_was_recorded(tmp_path, monkeypatch) -> None:
+    """108 格舊 JSON 的 end_timestamp 蓋在評估之前（`-74` 之前），Phase 8 的格位都記到了：
+    只加總記到的格位，並寫明沒記到的格數，不能整批說沒有。"""
+    monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", tmp_path / "train")
+    monkeypatch.setattr(aggregate, "REFERENCE_DIR", tmp_path / "reference")
+    recorded = {
+        "valid": True, "generation": {"generation_seconds": 10.0},
+        "metadata": {"start_timestamp": "2026-09-14T00:00:00+00:00", "end_timestamp": "2026-09-14T00:01:00+00:00"},
+    }
+    stale = {
+        "valid": True, "generation": {"generation_seconds": 100.0},
+        "metadata": {"start_timestamp": "2026-09-14T00:00:00+00:00", "end_timestamp": "2026-09-14T00:00:00+00:00"},
+    }
+    lines = "\n".join(aggregate.measured_time_lines([recorded, stale]))
+    assert "矩陣 1 格的評估：0.01 GPU-小時" in lines
+    assert "其餘 1 格的 JSON 在 CHANGELOG `-74` 修正前寫出" in lines
+    only_stale = "\n".join(aggregate.measured_time_lines([stale]))
+    assert "不在此計算" in only_stale
