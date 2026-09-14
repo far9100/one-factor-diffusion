@@ -44,16 +44,16 @@ F-ema,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,inf,1,1,cgan_sn_pixel-direct1-psii
 F-ema,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,1.0,1,1,cgan_sn_pixel-direct1-psi1.0-s1,True,0.9587999582290649,0.9990999698638916,70.63670019503115,1.3098,0.7259083774178154,0.0137
 F-ema,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,inf,2,1,cgan_sn_pixel-direct1-psiinf-s2,True,0.979699969291687,0.9940999746322632,5.340268747191658,0.83374,0.8955920366136167,0.0016
 F-ema,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,1.0,2,1,cgan_sn_pixel-direct1-psi1.0-s2,True,0.9603999853134155,0.9997999668121338,66.91727361191579,1.341,0.727539854858619,0.0123
-F-sn,cgan_sn_pixel_nosn,cgan_sn_pixel,spectral_norm=False,direct,psi,inf,0,0,cgan_sn_pixel_nosn-direct1-psiinf-s0,,,,,,,
-F-sn,cgan_sn_pixel_nosn,cgan_sn_pixel,spectral_norm=False,direct,psi,1.0,0,0,cgan_sn_pixel_nosn-direct1-psi1.0-s0,,,,,,,
-F-sn,cgan_sn_pixel_nosnns,cgan_sn_pixel,"spectral_norm=False, loss=ns",direct,psi,inf,0,0,cgan_sn_pixel_nosnns-direct1-psiinf-s0,,,,,,,
-F-sn,cgan_sn_pixel_nosnns,cgan_sn_pixel,"spectral_norm=False, loss=ns",direct,psi,1.0,0,0,cgan_sn_pixel_nosnns-direct1-psi1.0-s0,,,,,,,
+F-sn,cgan_sn_pixel_nosn,cgan_sn_pixel,spectral_norm=False,direct,psi,inf,0,0,cgan_sn_pixel_nosn-direct1-psiinf-s0,True,0.9727999567985535,0.9967999458312988,6.628710513515671,0.8909800000000001,0.8904076854885637,0.0041
+F-sn,cgan_sn_pixel_nosn,cgan_sn_pixel,spectral_norm=False,direct,psi,1.0,0,0,cgan_sn_pixel_nosn-direct1-psi1.0-s0,True,0.9514999985694885,0.9997999668121338,75.14459711623476,1.34602,0.6777326517241591,0.0158
+F-sn,cgan_sn_pixel_nosnns,cgan_sn_pixel,"spectral_norm=False, loss=ns",direct,psi,inf,0,0,cgan_sn_pixel_nosnns-direct1-psiinf-s0,True,0.9659000039100647,0.9975999593734741,7.314166262805884,0.8962200000000001,0.8787492571044296,0.004
+F-sn,cgan_sn_pixel_nosnns,cgan_sn_pixel,"spectral_norm=False, loss=ns",direct,psi,1.0,0,0,cgan_sn_pixel_nosnns-direct1-psi1.0-s0,True,0.9472999572753906,0.9997999668121338,71.99351009337397,1.3671200000000001,0.6882028632681176,0.016900000000000002
 F-sn,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,inf,0,1,cgan_sn_pixel-direct1-psiinf-s0,True,0.9777999520301819,0.9935999512672424,4.774425476677607,0.84788,0.8963372616536704,0.0025
 F-sn,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,1.0,0,1,cgan_sn_pixel-direct1-psi1.0-s0,True,0.9629999995231628,0.9997999668121338,63.64313661092774,1.35564,0.7371650046316942,0.0115
-F-ndis,cgan_sn_pixel_ndis1,cgan_sn_pixel,n_dis=1,direct,psi,inf,0,0,cgan_sn_pixel_ndis1-direct1-psiinf-s0,,,,,,,
-F-ndis,cgan_sn_pixel_ndis1,cgan_sn_pixel,n_dis=1,direct,psi,1.0,0,0,cgan_sn_pixel_ndis1-direct1-psi1.0-s0,,,,,,,
-F-ndis,cgan_sn_pixel_ndis5,cgan_sn_pixel,n_dis=5,direct,psi,inf,0,0,cgan_sn_pixel_ndis5-direct1-psiinf-s0,,,,,,,
-F-ndis,cgan_sn_pixel_ndis5,cgan_sn_pixel,n_dis=5,direct,psi,1.0,0,0,cgan_sn_pixel_ndis5-direct1-psi1.0-s0,,,,,,,
+F-ndis,cgan_sn_pixel_ndis1,cgan_sn_pixel,n_dis=1,direct,psi,inf,0,0,cgan_sn_pixel_ndis1-direct1-psiinf-s0,True,0.9783999919891357,0.9949999451637268,5.889472744756404,0.8286200000000001,0.8856205476420641,0.0011
+F-ndis,cgan_sn_pixel_ndis1,cgan_sn_pixel,n_dis=1,direct,psi,1.0,0,0,cgan_sn_pixel_ndis1-direct1-psi1.0-s0,True,0.9577999711036682,0.9996999502182007,64.61736641014886,1.31824,0.7282967646811922,0.0081
+F-ndis,cgan_sn_pixel_ndis5,cgan_sn_pixel,n_dis=5,direct,psi,inf,0,0,cgan_sn_pixel_ndis5-direct1-psiinf-s0,True,0.9785999655723572,0.9932999610900879,4.923819296279817,0.8326,0.8919267214796294,0.0008
+F-ndis,cgan_sn_pixel_ndis5,cgan_sn_pixel,n_dis=5,direct,psi,1.0,0,0,cgan_sn_pixel_ndis5-direct1-psi1.0-s0,True,0.9648999571800232,0.9996999502182007,56.64263392634075,1.35198,0.7551210824888559,0.0088
 F-ndis,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,inf,0,1,cgan_sn_pixel-direct1-psiinf-s0,True,0.9777999520301819,0.9935999512672424,4.774425476677607,0.84788,0.8963372616536704,0.0025
 F-ndis,cgan_sn_pixel,cgan_sn_pixel,,direct,psi,1.0,0,1,cgan_sn_pixel-direct1-psi1.0-s0,True,0.9629999995231628,0.9997999668121338,63.64313661092774,1.35564,0.7371650046316942,0.0115
 F-cond,cgan_sn_pixel_concat,cgan_sn_pixel,conditioning=concat,direct,psi,inf,0,0,cgan_sn_pixel_concat-direct1-psiinf-s0,,,,,,,
