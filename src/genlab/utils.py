@@ -46,6 +46,9 @@ ARCHIVE_DIR = PHASE8_DIR / "archive"
 ARCHIVE_CELLS_DIR = ARCHIVE_DIR / "cells"
 ARCHIVE_TRAIN_DIR = ARCHIVE_DIR / "train"
 ARCHIVE_LIKELIHOOD_DIR = ARCHIVE_DIR / "vae_likelihood"
+# Phase 9（§4.7 第 6 項、§4.8）：穩健性重打分的紀錄，一個特徵空間一個子目錄；各空間的參考列在 reference/。
+ROBUSTNESS_DIR = RESULTS_DIR / "robustness"
+ROBUSTNESS_REFERENCE_DIR = ROBUSTNESS_DIR / "reference"
 
 
 # --------------------------------------------------------------------------------------
@@ -409,6 +412,8 @@ __all__ = [
     "REFERENCE_DIR",
     "SUPERSEDED_LAMBDA_DIR",
     "RESULTS_DIR",
+    "ROBUSTNESS_DIR",
+    "ROBUSTNESS_REFERENCE_DIR",
     "SEED_KEYS",
     "TABLES_DIR",
     "TRAIN_RESULTS_DIR",

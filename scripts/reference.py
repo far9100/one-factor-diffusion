@@ -4,8 +4,9 @@
 沒有這些參考線，TSTR 的數字是沒有意義的：92% 是好是壞，取決於同樣資料量下
 真實影像能到多少（真實天花板），以及一個看過完整訓練集的分類器能到多少（judge）。
 
-四個模式：`--judge` 訓練 judge；`--ceiling` 與 `--sanity` 需要 judge；`--floors` 給 F6 用，
-是唯一不需要 judge 的一項（`eps_latent` 那一格則要有 `ae_s0.pt`）；`--all` 依序跑全部。
+模式：`--judge` 訓練 judge；`--ceiling`、`--sanity`、`--binarise`、`--probe-null` 與 `--blur` 需要 judge；`--floors` 給 F6 用，
+是唯一不需要 judge 的一項（`eps_latent` 那一格則要有 `ae_s0.pt`）；`--all` 依序跑以上全部。Phase 9 的 `--robust-spaces`
+不在 `--all` 裡：它訓練兩個穩健性 judge、擬合像素 PCA，並算五個特徵空間各自的參考列（要先有 `ae_s1.pt`）。
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from genlab.config import get_profile
 from genlab.data import load_split, per_class_subset
 from genlab.diffusion.latent import load_latent_wrapper
 from genlab.diffusion.schedule import NoiseSchedule
+from genlab.eval import feature_spaces
 from genlab.eval.classifier_metrics import evaluate_classifier, load_judge, train_classifier, tstr
 from genlab.eval.feature_metrics import feature_stats, frechet_distance, prdc_per_class
 from genlab.eval.memorization import calibrate
@@ -40,6 +42,8 @@ from genlab.nn.classifier import embed
 from genlab.training import CHECKPOINT_DIR
 from genlab.utils import (
     REFERENCE_DIR,
+    ROBUSTNESS_REFERENCE_DIR,
+    TRAIN_RESULTS_DIR,
     derive_seed,
     metadata_block,
     read_json,
@@ -52,23 +56,26 @@ from genlab.utils import (
 
 
 
-def build_judge(profile, device: torch.device) -> int:
-    """在完整真實訓練集上訓練 judge，寫出 checkpoint 與參考 JSON。"""
-    start = utc_timestamp()
-    cfg = profile.judge
+def train_judge_network(profile, device: torch.device, *, seed: int, classifier_config) -> tuple[torch.nn.Module, dict]:
+    """judge 的訓練配方（§4.5）：完整真實訓練集與 judge 的 epoch、lr、batch，回傳 (模型, 紀錄)。
 
+    `--judge` 用協定的種子與架構訓練協定 judge；`--robust-spaces`（Phase 9）用同一個函式訓練 `judge_s1`
+    （換種子）與 `judge_f64`（換特徵維度），三者的差別因此只可能來自那一個被改掉的設定。
+    """
+    cfg = profile.judge
     train_split = load_split("train", device=device)
     test_split = load_split("test", device=device)
     if profile.smoke:
         # smoke 用小子集，且不下載額外資料；門檻也會關掉（見 config.smoke_profile）。
-        from genlab.data import per_class_subset
-
         train_split = per_class_subset(train_split, 32, seed=cfg.seed)
         test_split = per_class_subset(test_split, 16, seed=cfg.seed)
 
     print(f"train set : {len(train_split)} 張")
     print(f"test set  : {len(test_split)} 張")
-    print(f"recipe    : {cfg.epochs} epochs, batch {cfg.batch_size}, lr {cfg.lr}, cosine {cfg.cosine_decay}, seed {cfg.seed}")
+    print(
+        f"recipe    : {cfg.epochs} epochs, batch {cfg.batch_size}, lr {cfg.lr}, cosine {cfg.cosine_decay}, "
+        f"seed {seed}, feature_dim {classifier_config.feature_dim}"
+    )
 
     print("\n=== 訓練 judge ===")
     with timed() as clock:
@@ -77,10 +84,10 @@ def build_judge(profile, device: torch.device) -> int:
             epochs=cfg.epochs,
             lr=cfg.lr,
             batch_size=cfg.batch_size,
-            seed=cfg.seed,
+            seed=seed,
             device=device,
             cosine_decay=cfg.cosine_decay,
-            config=profile.classifier,
+            config=classifier_config,
             verbose=True,
         )
 
@@ -93,8 +100,7 @@ def build_judge(profile, device: torch.device) -> int:
     print(f"per class      : {[round(v, 4) for v in test_eval['per_class']]}")
     print(f"seconds        : {clock['seconds']:.1f}")
 
-    payload = {
-        "kind": "judge",
+    record = {
         "test_accuracy": test_eval["accuracy"],
         "test_per_class": test_eval["per_class"],
         "test_confusion": test_eval["confusion"],
@@ -102,6 +108,19 @@ def build_judge(profile, device: torch.device) -> int:
         "train_seconds": clock["seconds"],
         "params": sum(p.numel() for p in model.parameters()),
         **summary,
+    }
+    return model, record
+
+
+def build_judge(profile, device: torch.device) -> int:
+    """在完整真實訓練集上訓練 judge，寫出 checkpoint 與參考 JSON。"""
+    start = utc_timestamp()
+    cfg = profile.judge
+    model, record = train_judge_network(profile, device, seed=cfg.seed, classifier_config=profile.classifier)
+
+    payload = {
+        "kind": "judge",
+        **record,
         "metadata": metadata_block(
             start_timestamp=start,
             config=profile,
@@ -120,8 +139,8 @@ def build_judge(profile, device: torch.device) -> int:
 
     # §4.5：judge 的測試準確率必須 ≥ 99.0%。它是 TRTS 的裁判也是 FD／PRDC 的
     # 特徵空間，如果它本身分不清數字，後面所有次要指標都失去意義。
-    if cfg.enforce_min_accuracy and test_eval["accuracy"] < cfg.min_test_accuracy:
-        print(f"\nFAIL: judge 測試準確率 {test_eval['accuracy']:.4f} 低於門檻 {cfg.min_test_accuracy}")
+    if cfg.enforce_min_accuracy and record["test_accuracy"] < cfg.min_test_accuracy:
+        print(f"\nFAIL: judge 測試準確率 {record['test_accuracy']:.4f} 低於門檻 {cfg.min_test_accuracy}")
         return 1
     return 0
 
@@ -462,6 +481,36 @@ def build_floors(profile, device: torch.device) -> int:
     return 0
 
 
+@torch.no_grad()
+def binarise_shift_row(space, test_split, cfg, device, *, classifier: bool) -> dict:
+    """E 家族的域偏移地板在一個特徵空間裡的版本：動態二值化一次的測試集對灰階的測試集（固定的種子鍵）。
+
+    `build_binarise` 用它算協定 judge 的 `binarise_shift.json`，`build_robust_spaces` 用它算其他四個空間；
+    只有分類器空間記「讀二值化影像的準確率」。
+    """
+    from genlab.baselines.vae import dynamic_binarise, to_unit
+    from genlab.nn.classifier import accuracy, predict
+
+    generator = torch.Generator(device=device).manual_seed(derive_seed(BINARISE_SHIFT_KEY))
+    binarised_test = dynamic_binarise(to_unit(test_split.images), generator) * 2.0 - 1.0
+    grey_features = embed(space, test_split.images)
+    binarised_features = embed(space, binarised_test)
+    mu_grey, sigma_grey = feature_stats(grey_features, ridge=cfg.fd_ridge)
+    mu_bin, sigma_bin = feature_stats(binarised_features, ridge=cfg.fd_ridge)
+    row = {
+        "n": int(len(test_split)),
+        "seed_key": BINARISE_SHIFT_KEY,
+        "seed": derive_seed(BINARISE_SHIFT_KEY),
+        "fd": frechet_distance(mu_grey, sigma_grey, mu_bin, sigma_bin),
+        "prdc": prdc_per_class(
+            binarised_features, test_split.labels, grey_features, test_split.labels, k=cfg.prdc_k
+        ),
+    }
+    if classifier:
+        row["judge_accuracy"] = accuracy(predict(space, binarised_test), test_split.labels)
+    return row
+
+
 def build_binarise(profile, device: torch.device) -> int:
     """E 家族的兩個參考數字（§4.7；CHANGELOG 2026-09-14-12）。
 
@@ -473,7 +522,6 @@ def build_binarise(profile, device: torch.device) -> int:
     """
     from genlab.baselines.vae import dynamic_binarise, to_unit
     from genlab.data import Split
-    from genlab.nn.classifier import accuracy, predict
 
     start = utc_timestamp()
     cfg = profile.evaluation
@@ -482,24 +530,9 @@ def build_binarise(profile, device: torch.device) -> int:
     judge = load_judge(profile.classifier, CHECKPOINT_DIR / "judge.pt", device)
 
     # (a) 域偏移地板：二值化的測試集對灰階的測試集
-    shift_key = "reference|binarize|test"
-    generator = torch.Generator(device=device).manual_seed(derive_seed(shift_key))
-    binarised_test = dynamic_binarise(to_unit(test_split.images), generator) * 2.0 - 1.0
-    with torch.no_grad():
-        grey_features = embed(judge, test_split.images)
-        binarised_features = embed(judge, binarised_test)
-    mu_grey, sigma_grey = feature_stats(grey_features, ridge=cfg.fd_ridge)
-    mu_bin, sigma_bin = feature_stats(binarised_features, ridge=cfg.fd_ridge)
     shift = {
         "kind": "binarise_shift",
-        "n": int(len(test_split)),
-        "seed_key": shift_key,
-        "seed": derive_seed(shift_key),
-        "fd": frechet_distance(mu_grey, sigma_grey, mu_bin, sigma_bin),
-        "prdc": prdc_per_class(
-            binarised_features, test_split.labels, grey_features, test_split.labels, k=cfg.prdc_k
-        ),
-        "judge_accuracy": accuracy(predict(judge, binarised_test), test_split.labels),
+        **binarise_shift_row(judge, test_split, cfg, device, classifier=True),
         "metadata": metadata_block(start_timestamp=start, config=profile),
     }
     print(f"二值化測試集對灰階測試集：FD {shift['fd']:.4f}，density {shift['prdc']['density']:.4f}，"
@@ -655,6 +688,8 @@ def build_probe_null(profile, device: torch.device) -> int:
 
 
 BLUR_SIGMAS = (0.5, 1.0, 1.5, 2.0)
+BLUR_SPLIT_KEY = "reference|blur|split"
+BINARISE_SHIFT_KEY = "reference|binarize|test"
 
 
 def gaussian_blur(images: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -671,6 +706,41 @@ def gaussian_blur(images: torch.Tensor, sigma: float) -> torch.Tensor:
     return blurred * 2.0 - 1.0
 
 
+@torch.no_grad()
+def blur_rows(space, test_split, cfg, *, classifier: bool) -> tuple[list[dict], int]:
+    """`blur_shift.json` 的每一列在一個特徵空間裡的版本：σ = 0 與 `BLUR_SIGMAS`，回傳 (列, 參考半的張數)。
+
+    測試集以種子鍵 `reference|blur|split` 分兩半，前一半原樣當參考，後一半做高斯模糊。`build_blur` 用它算協定 judge，
+    `build_robust_spaces` 用它算其他四個空間；只有分類器空間記準確率，像素比例與空間無關，每個空間都記。
+    """
+    from genlab.data import from_uint8, to_uint8
+    from genlab.nn.classifier import accuracy, predict
+
+    order = torch.randperm(len(test_split), generator=torch.Generator().manual_seed(derive_seed(BLUR_SPLIT_KEY))).to(test_split.images.device)
+    half = len(test_split) // 2
+    reference_images, reference_labels = test_split.images[order[:half]], test_split.labels[order[:half]]
+    images_to_blur, labels_to_blur = test_split.images[order[half:]], test_split.labels[order[half:]]
+    reference_features = embed(space, reference_images)
+    mu_reference, sigma_reference = feature_stats(reference_features, ridge=cfg.fd_ridge)
+    rows = []
+    for sigma in (0.0, *BLUR_SIGMAS):
+        images = from_uint8(to_uint8(gaussian_blur(images_to_blur, sigma)))
+        features = embed(space, images)
+        mu, cov = feature_stats(features, ridge=cfg.fd_ridge)
+        unit = (images + 1.0) * 0.5
+        row = {
+            "sigma": sigma,
+            "fd": frechet_distance(mu_reference, sigma_reference, mu, cov),
+            "prdc": prdc_per_class(features, labels_to_blur, reference_features, reference_labels, k=cfg.prdc_k),
+        }
+        if classifier:
+            row["judge_accuracy"] = accuracy(predict(space, images), labels_to_blur)
+        row["full_ink_fraction"] = float((unit >= 254.5 / 255.0).float().mean())
+        row["mid_tone_fraction"] = float(((unit > 0.1) & (unit < 0.9)).float().mean())
+        rows.append(row)
+    return rows, int(half)
+
+
 def build_blur(profile, device: torch.device) -> int:
     """`results/reference/blur_shift.json`：模糊的真實影像在 judge 空間的 FD、PRDC 與 judge 準確率（CHANGELOG 2026-09-14-27）。
 
@@ -678,47 +748,22 @@ def build_blur(profile, device: torch.device) -> int:
     real-vs-real 基準。它回答讀表時的一個問題：judge 空間的 density 與 precision 對模糊怎麼反應——
     VAE 的樣本偏模糊，它的 density 要對著這幾列讀，不能直接當成家族之間的品質排序。
     """
-    from genlab.data import from_uint8, to_uint8
-    from genlab.nn.classifier import accuracy, predict
-
     start = utc_timestamp()
     cfg = profile.evaluation
     test_split = load_split("test", device=device)
     judge = load_judge(profile.classifier, CHECKPOINT_DIR / "judge.pt", device)
-    split_key = "reference|blur|split"
-    order = torch.randperm(len(test_split), generator=torch.Generator().manual_seed(derive_seed(split_key))).to(test_split.images.device)
-    half = len(test_split) // 2
-    reference_images, reference_labels = test_split.images[order[:half]], test_split.labels[order[:half]]
-    images_to_blur, labels_to_blur = test_split.images[order[half:]], test_split.labels[order[half:]]
-    with torch.no_grad():
-        reference_features = embed(judge, reference_images)
-    mu_reference, sigma_reference = feature_stats(reference_features, ridge=cfg.fd_ridge)
-    rows = []
-    for sigma in (0.0, *BLUR_SIGMAS):
-        images = from_uint8(to_uint8(gaussian_blur(images_to_blur, sigma)))
-        with torch.no_grad():
-            features = embed(judge, images)
-        mu, cov = feature_stats(features, ridge=cfg.fd_ridge)
-        unit = (images + 1.0) * 0.5
-        row = {
-            "sigma": sigma,
-            "fd": frechet_distance(mu_reference, sigma_reference, mu, cov),
-            "prdc": prdc_per_class(features, labels_to_blur, reference_features, reference_labels, k=cfg.prdc_k),
-            "judge_accuracy": accuracy(predict(judge, images), labels_to_blur),
-            "full_ink_fraction": float((unit >= 254.5 / 255.0).float().mean()),
-            "mid_tone_fraction": float(((unit > 0.1) & (unit < 0.9)).float().mean()),
-        }
-        rows.append(row)
+    rows, half = blur_rows(judge, test_split, cfg, classifier=True)
+    for row in rows:
         p = row["prdc"]
-        print(f"σ = {sigma:.1f}：FD {row['fd']:.2f}，precision {p['precision']:.3f}，recall {p['recall']:.3f}，"
+        print(f"σ = {row['sigma']:.1f}：FD {row['fd']:.2f}，precision {p['precision']:.3f}，recall {p['recall']:.3f}，"
               f"density {p['density']:.3f}，coverage {p['coverage']:.3f}，judge {row['judge_accuracy']:.4f}，"
               f"中間調 {row['mid_tone_fraction']:.4f}")
     payload = {
         "kind": "blur_shift",
         "n_reference": int(half),
         "n_blurred": int(len(test_split) - half),
-        "split_seed_key": split_key,
-        "split_seed": derive_seed(split_key),
+        "split_seed_key": BLUR_SPLIT_KEY,
+        "split_seed": derive_seed(BLUR_SPLIT_KEY),
         "kernel": "Gaussian, radius ceil(3 sigma), zero padding on [0, 1], uint8 round trip before the judge",
         "rows": rows,
         "metadata": metadata_block(start_timestamp=start, config=profile),
@@ -728,6 +773,140 @@ def build_blur(profile, device: torch.device) -> int:
         return 0
     write_json(REFERENCE_DIR / "blur_shift.json", payload, overwrite=True)
     print(f"已寫入 {REFERENCE_DIR / 'blur_shift.json'}")
+    return 0
+
+
+ROBUST_TRAINING_KEYS = ("test_accuracy", "train_accuracy", "train_seconds", "params", "epochs", "final_loss")
+ROBUST_ENCODER_KEYS = ("train_seed", "params", "epochs", "final_loss", "ae_train_seconds", "scale_factor", "test_mse_per_image", "test_psnr_db")
+
+
+def protocol_reference_agreement(payload: dict) -> dict:
+    """協定 judge 的三組參考列對 `results/reference/` 原檔的最大絕對差：抽出來的函式沒有改變任何數字時全是 0。"""
+    out: dict = {}
+    ceiling = REFERENCE_DIR / "real_ceiling.json"
+    if ceiling.exists():
+        old = read_json(ceiling)["real_vs_real"]
+        out["real_vs_real_fd"] = abs(old["fd"] - payload["real_vs_real"]["fd"])
+        out["real_vs_real_density"] = abs(old["prdc"]["density"] - payload["real_vs_real"]["prdc"]["density"])
+    blur = REFERENCE_DIR / "blur_shift.json"
+    if blur.exists():
+        pairs = list(zip(read_json(blur)["rows"], payload["blur"]["rows"]))
+        out["blur_fd"] = max(abs(a["fd"] - b["fd"]) for a, b in pairs)
+        out["blur_density"] = max(abs(a["prdc"]["density"] - b["prdc"]["density"]) for a, b in pairs)
+    shift = REFERENCE_DIR / "binarise_shift.json"
+    if shift.exists():
+        old = read_json(shift)
+        out["binarise_fd"] = abs(old["fd"] - payload["binarise_shift"]["fd"])
+        out["binarise_density"] = abs(old["prdc"]["density"] - payload["binarise_shift"]["prdc"]["density"])
+    return out
+
+
+def build_robust_spaces(profile, device: torch.device) -> int:
+    """Phase 9（§4.7 第 6 項）：兩個穩健性 judge、像素 PCA，以及五個特徵空間各自的參考列。
+
+    judge 與 PCA 已經存在就沿用、不重訓：`results/robustness/` 的紀錄綁在那一份 checkpoint 上（紀錄帶著它的 SHA-256），
+    重訓會讓既有紀錄與空間對不上。參考列每次都重算並覆寫：它們由 checkpoint 決定，重算得到同一組數字。
+    `ae_s1` 由 `train_ae.py --train-seed 1` 訓練，這裡只檢查它在不在。協定 judge 的參考列另與 `results/reference/`
+    的原檔比對（`protocol_agreement`），那是抽出來的 `blur_rows` 與 `binarise_shift_row` 沒有改變任何數字的證據。
+    """
+    start = utc_timestamp()
+    cfg = profile.evaluation
+    judge_cfg = profile.judge
+
+    for name in ("judge_s1", "judge_f64"):
+        path = feature_spaces.checkpoint_path(name)
+        if path.exists():
+            print(f"沿用既有的 {path}：穩健性紀錄綁在它上面，不重訓")
+            continue
+        seed = feature_spaces.judge_seed(name, profile)
+        config = feature_spaces.classifier_config(name, profile)
+        print(f"\n=== 訓練 {name}（種子 {seed}，feature_dim {config.feature_dim}）===")
+        model, record = train_judge_network(profile, device, seed=seed, classifier_config=config)
+        if profile.smoke:
+            print("smoke 模式：不寫入 checkpoint")
+            continue
+        CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+        torch.save({"model": model.state_dict(), "config": config, "seed": seed, "record": record}, path)
+        print(f"已寫入 {path}")
+        if judge_cfg.enforce_min_accuracy and record["test_accuracy"] < judge_cfg.min_test_accuracy:
+            print(f"\nFAIL: {name} 的測試準確率 {record['test_accuracy']:.4f} 低於 judge 的門檻 {judge_cfg.min_test_accuracy}")
+            return 1
+
+    train_split = load_split("train", device=device)
+    test_split = load_split("test", device=device)
+    pca_path = feature_spaces.checkpoint_path("pixel_pca")
+    if pca_path.exists():
+        print(f"沿用既有的 {pca_path}")
+    else:
+        fitted = feature_spaces.fit_pixel_pca(train_split.images, feature_spaces.PIXEL_PCA_COMPONENTS)
+        print(f"像素 PCA：前 {fitted['n_components']} 個主成分解釋 {fitted['explained_variance_ratio']:.4f} 的變異")
+        if not profile.smoke:
+            torch.save({key: value.cpu() if torch.is_tensor(value) else value for key, value in fitted.items()}, pca_path)
+            print(f"已寫入 {pca_path}")
+
+    missing = [name for name in feature_spaces.ROBUST_SPACES if not feature_spaces.checkpoint_path(name).exists()]
+    if missing:
+        print(f"\n缺少 {', '.join(missing)} 的 checkpoint（ae_s1 要先跑 scripts/train_ae.py --train-seed 1），不算參考列")
+        return 0 if profile.smoke else 1
+
+    subset = per_class_subset(train_split, cfg.images_per_class, seed=real_ceiling_subset_seed(0))
+    print("\n=== 各空間的參考列 ===")
+    for name in feature_spaces.ROBUST_SPACES:
+        spec = feature_spaces.space_spec(name)
+        path = feature_spaces.checkpoint_path(name)
+        space = feature_spaces.load_space(name, profile, device)
+        with torch.no_grad():
+            subset_features = embed(space, subset.images)
+            test_features = embed(space, test_split.images)
+        mu_test, sigma_test = feature_stats(test_features, ridge=cfg.fd_ridge)
+        mu_subset, sigma_subset = feature_stats(subset_features, ridge=cfg.fd_ridge)
+        rows, half = blur_rows(space, test_split, cfg, classifier=spec.is_classifier)
+        payload = {
+            "kind": "robust_space_reference",
+            "space": name,
+            "space_kind": spec.kind,
+            "feature_dim": int(test_features.shape[1]),
+            "checkpoint": str(path),
+            "checkpoint_sha256": feature_spaces.file_sha256(path),
+            "real_vs_real": {
+                "n_per_side": int(subset.images.shape[0]),
+                "fd": frechet_distance(mu_test, sigma_test, mu_subset, sigma_subset),
+                "prdc": prdc_per_class(subset_features, subset.labels, test_features, test_split.labels, k=cfg.prdc_k),
+            },
+            "blur": {"split_seed_key": BLUR_SPLIT_KEY, "n_reference": half, "rows": rows},
+            "binarise_shift": binarise_shift_row(space, test_split, cfg, device, classifier=spec.is_classifier),
+        }
+        if spec.is_classifier:
+            stored = torch.load(path, map_location="cpu", weights_only=False)
+            payload["seed"] = stored.get("seed")
+            payload["test_accuracy"] = evaluate_classifier(space, test_split)["accuracy"]
+            record = stored.get("record")
+            if record is None and name == feature_spaces.PROTOCOL_SPACE and (REFERENCE_DIR / "judge.json").exists():
+                record = read_json(REFERENCE_DIR / "judge.json")
+            payload["training"] = {key: record.get(key) for key in ROBUST_TRAINING_KEYS} if record else None
+        elif spec.kind == "encoder":
+            summary_path = TRAIN_RESULTS_DIR / f"{name}.json"
+            summary = read_json(summary_path) if summary_path.exists() else None
+            payload["training"] = {key: summary.get(key) for key in ROBUST_ENCODER_KEYS} if summary else None
+        else:
+            stored = torch.load(path, map_location="cpu", weights_only=False)
+            payload["n_components"] = stored["n_components"]
+            payload["explained_variance_ratio"] = stored["explained_variance_ratio"]
+        if name == feature_spaces.PROTOCOL_SPACE:
+            payload["protocol_agreement"] = protocol_reference_agreement(payload)
+            print(f"協定 judge 對 results/reference/ 的最大絕對差：{payload['protocol_agreement']}")
+        payload["metadata"] = metadata_block(start_timestamp=start, config=profile, checkpoint=str(path))
+
+        rvr = payload["real_vs_real"]
+        print(
+            f"{name:10s} {payload['feature_dim']:3d} 維　real-vs-real FD {rvr['fd']:.4g}、density {rvr['prdc']['density']:.3f}、"
+            f"coverage {rvr['prdc']['coverage']:.3f}　σ = 0／0.5 的 density {rows[0]['prdc']['density']:.3f}／{rows[1]['prdc']['density']:.3f}"
+            f"　二值化 FD {payload['binarise_shift']['fd']:.4g}"
+        )
+        if not profile.smoke:
+            write_json(ROBUSTNESS_REFERENCE_DIR / f"{name}.json", payload, overwrite=True)
+    if not profile.smoke:
+        print(f"\n已寫入 {ROBUSTNESS_REFERENCE_DIR}/*.json")
     return 0
 
 
@@ -741,12 +920,17 @@ def main() -> int:
     parser.add_argument("--binarise", action="store_true", help="E 家族的兩個參考數字（二值化的域偏移地板與 TSTR 天花板）")
     parser.add_argument("--probe-null", action="store_true", help="GAN 探針的 null 分布（探針的地板與抽樣雜訊的上界）")
     parser.add_argument("--blur", action="store_true", help="模糊的真實影像在 judge 空間的 FD、PRDC 與 judge 準確率（讀 density 用）")
+    parser.add_argument(
+        "--robust-spaces", action="store_true",
+        help="Phase 9：兩個穩健性 judge、像素 PCA 與五個特徵空間的參考列（不在 --all 裡；要先有 ae_s1.pt）",
+    )
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
 
-    if not (args.judge or args.ceiling or args.sanity or args.floors or args.binarise or args.probe_null or args.blur or args.all):
-        parser.error("至少要指定 --judge、--ceiling、--sanity、--floors、--binarise、--probe-null、--blur 或 --all 其中之一")
+    if not (args.judge or args.ceiling or args.sanity or args.floors or args.binarise or args.probe_null or args.blur
+            or args.robust_spaces or args.all):
+        parser.error("至少要指定 --judge、--ceiling、--sanity、--floors、--binarise、--probe-null、--blur、--robust-spaces 或 --all 其中之一")
 
     profile = get_profile(args.smoke)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -774,6 +958,8 @@ def main() -> int:
         steps.append(("probe_null", build_probe_null))
     if args.blur or args.all:
         steps.append(("blur", build_blur))
+    if args.robust_spaces:
+        steps.append(("robust_spaces", build_robust_spaces))
 
     for name, build in steps:
         print(f"\n=== {name} ===")
