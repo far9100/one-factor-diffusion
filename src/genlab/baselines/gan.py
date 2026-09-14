@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import itertools
 from typing import Callable
 
 import torch
@@ -113,18 +114,45 @@ def momentum_at(config: GANConfig, step: int, total_steps: int) -> float:
 
 FD_STABILITY_WINDOW = 10
 FD_DRIFT_BASE_THRESHOLD = 0.10
-FD_DRIFT_NULL_FACTOR = 1.5
 PROBE_NULL_REPETITIONS = 200
 
 
-def fd_stability_statistics(fd_curve, null: dict | None = None) -> dict | None:  # noqa: ANN001
-    """最後 `FD_STABILITY_WINDOW` 個 epoch 的探針 FD：判定用漂移量 B，原統計量 A 只作資訊欄。
+def drift_permutation_p(window) -> float | None:  # noqa: ANN001
+    """B 的置換 p 值（資訊欄，不判定）：視窗所有「一半對一半」的分法裡，漂移量不小於觀測值的比例。
 
-    B = |mean(後半) − mean(前半)| / mean(視窗)，門檻 max(0.10, 1.5 × q95_B)，q95_B 是同一個統計量在探針
-    null 分布（`results/reference/probe_null.json`，參考集固定、獨立抽的真實子集當假 epoch 序列）下的
-    第 95 百分位；沒有 null 時用 0.10 並標明。A = (max − min)/mean 與它的 q95 一起記，不判定。
-    2026-09-14 改定的理由：探針 FD 收斂後落在自己的有限樣本地板上，A 量到的是抽樣抖動，模型越好、
-    FD 越貼地板、相對抖動越大，原門檻等於懲罰好模型；收斂的意思是沒有趨勢，B 量的正是趨勢。
+    視窗 10 個值有 C(10, 5) = 252 種分法，觀測的分法與它的對稱分法給同一個 B，所以 p 最小是 2/252；
+    單調的視窗 p 最小，常數視窗每種分法的 B 都是 0，p = 1。它用的是這條曲線自己的抖動
+    （探針的 z 固定，抖動來自權重），是獨立重抽的探針 null 給不了的逐條校準。
+    """
+    values = [float(v) for v in window]
+    n = len(values)
+    half = n // 2
+    if n < 2:
+        return None
+    mean = sum(values) / n
+    if mean <= 0:
+        return None
+    total = sum(values)
+
+    def drift(first_indices) -> float:  # noqa: ANN001
+        first = sum(values[i] for i in first_indices)
+        return abs((total - first) / (n - half) - first / half) / mean
+
+    observed = drift(range(half))
+    tolerance = 1e-12 * max(1.0, observed)
+    splits = list(itertools.combinations(range(n), half))
+    return sum(1 for split in splits if drift(split) >= observed - tolerance) / len(splits)
+
+
+def fd_stability_statistics(fd_curve, null: dict | None = None) -> dict | None:  # noqa: ANN001
+    """最後 `FD_STABILITY_WINDOW` 個 epoch 的探針 FD：判定只看漂移量 B，其餘都是資訊欄。
+
+    B = |mean(後半) − mean(前半)| / mean(視窗) ≤ 0.10（作者 2026-09-14 的最後裁決）。B 是趨勢大小的容忍，
+    不是顯著性檢定：停住的生成器與沒有趨勢的震盪都會通過，所以只與 G-F(i)(ii) 一起才有意義。
+    探針 null（`results/reference/probe_null.json`：參考集固定，每個假 epoch 獨立重抽 2,000 張真實影像）
+    只記為抽樣雜訊的上界、不定門檻：實際探針的 z 與標籤只抽一次，跨 epoch 沒有抽樣雜訊，曲線只隨權重動。
+    資訊欄：B 的置換 p、null 的 B 中位數與 q95，以及 A = (max − min)/mean（2026-09-14 以前判定用的統計量；
+    它把全距除以水準，探針 FD 越低越大，會懲罰較好的種子）與 null 的 A。
     """
     if not fd_curve or len(fd_curve) < FD_STABILITY_WINDOW:
         return None
@@ -138,36 +166,36 @@ def fd_stability_statistics(fd_curve, null: dict | None = None) -> dict | None: 
         ratio = (max(window) - min(window)) / mean
     stat_b = (null or {}).get("statistic_b") or {}
     stat_a = (null or {}).get("statistic_a") or {}
-    q95_b = stat_b.get("q95")
-    threshold = max(FD_DRIFT_BASE_THRESHOLD, FD_DRIFT_NULL_FACTOR * q95_b) if q95_b is not None else FD_DRIFT_BASE_THRESHOLD
     return {
         "window": FD_STABILITY_WINDOW,
         "min": min(window),
         "max": max(window),
         "mean": mean,
         "drift_b": drift,
-        "threshold_b": threshold,
-        "base_threshold_b": FD_DRIFT_BASE_THRESHOLD,
-        "null_factor": FD_DRIFT_NULL_FACTOR,
-        "null_available": q95_b is not None,
+        "threshold_b": FD_DRIFT_BASE_THRESHOLD,
+        "decides": "drift_b",
+        "passed": bool(drift <= FD_DRIFT_BASE_THRESHOLD),
+        "drift_permutation_p": drift_permutation_p(window),
+        "null_available": bool(stat_b),
+        "null_role": "upper_bound",
         "null_median_b": stat_b.get("median"),
-        "null_q95_b": q95_b,
+        "null_q95_b": stat_b.get("q95"),
         "ratio_a": ratio,
         "null_median_a": stat_a.get("median"),
         "null_q95_a": stat_a.get("q95"),
-        "decides": "drift_b",
-        "informational": ["ratio_a"],
-        "passed": bool(drift <= threshold),
+        "informational": [
+            "drift_permutation_p", "null_median_b", "null_q95_b", "ratio_a", "null_median_a", "null_q95_a",
+        ],
     }
 
 
 __all__ = [
     "DLoss",
     "FD_DRIFT_BASE_THRESHOLD",
-    "FD_DRIFT_NULL_FACTOR",
     "FD_STABILITY_WINDOW",
     "GLoss",
     "PROBE_NULL_REPETITIONS",
+    "drift_permutation_p",
     "fd_stability_statistics",
     "hinge_d_loss",
     "hinge_g_loss",

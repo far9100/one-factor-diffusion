@@ -149,6 +149,10 @@ class FDProbe:
     影像走與評估相同的 uint8 來回。
     """
 
+    # 訓練摘要的 `probe_fixed_noise`（§4.5）：z 與標籤只在建構時抽一次，每次呼叫前切到 eval()
+    # （F0 的 dropout 關閉、BN 用 running statistics），跨 epoch 沒有抽樣雜訊，曲線只隨權重動。
+    fixed_noise = True
+
     def __init__(
         self,
         judge: Classifier,

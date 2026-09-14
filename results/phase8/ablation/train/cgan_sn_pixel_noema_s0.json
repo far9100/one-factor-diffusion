@@ -501,22 +501,27 @@
     "max": 8.802809426169006,
     "mean": 7.301736264456895,
     "drift_b": 0.04088903602946914,
-    "threshold_b": 0.3495556734293204,
-    "base_threshold_b": 0.1,
-    "null_factor": 1.5,
+    "threshold_b": 0.1,
+    "decides": "drift_b",
+    "passed": true,
+    "drift_permutation_p": 0.5634920634920635,
     "null_available": true,
+    "null_role": "upper_bound",
     "null_median_b": 0.08294422493414805,
     "null_q95_b": 0.23303711561954696,
     "ratio_a": 0.33296449887887897,
     "null_median_a": 0.5668173219812869,
     "null_q95_a": 0.9016740710737344,
-    "decides": "drift_b",
     "informational": [
-      "ratio_a"
-    ],
-    "passed": true
+      "drift_permutation_p",
+      "null_median_b",
+      "null_q95_b",
+      "ratio_a",
+      "null_median_a",
+      "null_q95_a"
+    ]
   },
-  "probe_fd_floor": 5.994784973953756,
+  "probe_fd_floor": 4.5937867416455305,
   "probe_fd_last10_mean": 7.301736264456895,
   "probe_uses_ema": false,
   "metadata": {
@@ -855,5 +860,7 @@
     },
     "checkpoint": "checkpoints\\cgan_sn_pixel_noema_s0.pt",
     "generated_file": null
-  }
+  },
+  "probe_fd_floor_definition": "results/reference/probe_null.json 的 fd_mean：2,000 張真實訓練影像對 10,000 張真實測試集的 FD 均值，與探針同規模，是完美生成器在這個探針上的值；metric_sanity.json 的 2,000 對 2,000 地板不是這個探針的",
+  "probe_fixed_noise": true
 }

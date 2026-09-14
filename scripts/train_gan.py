@@ -7,11 +7,10 @@ standing statistics。checkpoint 的 `ema` 是 G-EMA（F0 沒有 EMA 時就是�
 與 `figures.py` 讀 GAN 的方式與讀其他網路完全相同。
 
 探針需要 `checkpoints/judge.pt`；冒煙模式略過探針（`fd_curve` 為 null）。閘門 G-F（§5）看的是格位的
-TRTS、逐類 coverage 與 `fd_curve` 最後 10 個 epoch 的漂移量 B = |mean(後 5) − mean(前 5)|/mean，門檻
-max(0.10, 1.5 × q95_B)，q95_B 來自 `results/reference/probe_null.json`（`reference.py --probe-null`）；
-前兩項要等格位評估之後才有，所以這支只印出第三項與它的判定，原統計量 A = (max − min)/mean 一起印、
-只作資訊欄。`--gate` 不訓練，只用既有摘要裡的 `fd_curve` 重算第三項並寫回摘要（2026-09-14 改定門檻
-時補算先前訓練的網路用的就是它）。
+TRTS、逐類 coverage 與 `fd_curve` 最後 10 個 epoch 的漂移量 B = |mean(後 5) − mean(前 5)|/mean ≤ 0.10；
+前兩項要等格位評估之後才有，所以這支只印出第三項與它的判定。探針 null（`reference.py --probe-null`）
+只記為抽樣雜訊的上界；B 的置換 p、null 的分位數與原統計量 A = (max − min)/mean 一起印，只作資訊欄。
+`--gate` 不訓練，只用既有摘要裡的 `fd_curve` 重算第三項並寫回摘要。
 """
 
 from __future__ import annotations
@@ -55,18 +54,21 @@ def gan_config(model_name: str, profile):  # noqa: ANN001
     return profile.gan2014 if base_model(model_name) == "cgan_mlp2014_pixel" else profile.gan
 
 
-def probe_references(reference_dir: Path = REFERENCE_DIR) -> tuple[dict | None, float | None]:
-    """G-F(iii) 的兩個參考：`probe_null.json`（null 分布與門檻；沒有就是 None）與 2,000 對 2,000 的 FD 地板。
+PROBE_FD_FLOOR_DEFINITION = (
+    "results/reference/probe_null.json 的 fd_mean：2,000 張真實訓練影像對 10,000 張真實測試集的 FD 均值，"
+    "與探針同規模，是完美生成器在這個探針上的值；metric_sanity.json 的 2,000 對 2,000 地板不是這個探針的"
+)
 
-    地板先從 `probe_null.json` 讀（它抄了一份），沒有再退到 `metric_sanity.json` 的 `fd_floor["2000"]`。
+
+def probe_references(reference_dir: Path = REFERENCE_DIR) -> tuple[dict | None, float | None]:
+    """G-F(iii) 的兩個參考：`probe_null.json`（沒有就是 None）與探針自己的地板（null 的 FD 均值）。
+
+    探針是 2,000 張生成影像對 10,000 張測試集，地板取同規模的 null 的 `fd_mean`；
+    `metric_sanity.json` 的 `fd_floor["2000"]` 是 2,000 對 2,000，比這個探針的地板高，不拿來用。
     """
     null_path = reference_dir / "probe_null.json"
     null = read_json(null_path) if null_path.exists() else None
-    floor = null.get("fd_floor_2000_vs_2000") if null is not None else None
-    if floor is None:
-        sanity_path = reference_dir / "metric_sanity.json"
-        if sanity_path.exists():
-            floor = ((read_json(sanity_path).get("fd_floor") or {}).get("2000") or {}).get("mean")
+    floor = null.get("fd_mean") if null is not None else None
     return null, floor
 
 
@@ -76,47 +78,51 @@ def fd_stability(fd_curve: list[float] | None, null: dict | None = None) -> dict
 
 
 def probe_fields(fd_curve: list[float] | None, cfg, *, null: dict | None, floor: float | None) -> dict:  # noqa: ANN001
-    """寫進訓練摘要的四個探針欄位（§4.5）：`fd_stability`、`probe_fd_floor`、`probe_fd_last10_mean`、`probe_uses_ema`。
+    """寫進訓練摘要的探針欄位（§4.5）。
 
-    `probe_uses_ema`：探針一律吃 `ema.shadow`；F 的 EMA 是 0.999，F0 的 `ema_decay = 0` 讓 shadow 每步等於
-    現行權重，所以 F0 記 False——欄位說的是探針量到的是不是平均過的生成器。
+    `probe_uses_ema`：探針一律吃 `ema.shadow`；`ema_decay = 0`（F0、noema）讓 shadow 每步等於現行權重，
+    所以記 False——欄位說的是探針量到的是不是平均過的生成器。`probe_fixed_noise` 讀 `FDProbe.fixed_noise`。
     """
     stability = fd_stability(fd_curve, null)
     last = [float(v) for v in fd_curve[-FD_STABILITY_WINDOW:]] if fd_curve else []
     return {
         "fd_stability": stability,
         "probe_fd_floor": floor,
+        "probe_fd_floor_definition": PROBE_FD_FLOOR_DEFINITION,
         "probe_fd_last10_mean": (sum(last) / len(last)) if len(last) == FD_STABILITY_WINDOW else None,
         "probe_uses_ema": bool(cfg.ema_decay > 0),
+        "probe_fixed_noise": bool(FDProbe.fixed_noise),
     }
 
 
 def print_stability(fields: dict) -> None:
-    """G-F(iii) 的三行：視窗均值對地板、判定用的 B 與門檻、資訊欄的 A。"""
+    """G-F(iii) 的輸出：視窗均值對探針地板、判定用的 B、資訊欄（置換 p、null、A）。"""
     stability = fields["fd_stability"]
     if stability is None:
         print(f"G-F(iii)     : fd_curve 不足 {FD_STABILITY_WINDOW} 個 epoch，不判定")
         return
     floor = fields["probe_fd_floor"]
-    floor_text = f"{floor:.2f}" if floor is not None else "未知"
-    q95_b = stability["null_q95_b"]
-    q95_a = stability["null_q95_a"]
-    null_text = f"q95_B {q95_b:.4f}" if q95_b is not None else "沒有 probe_null.json，門檻退到 0.10"
+    floor_text = f"{floor:.2f}" if floor is not None else "未知（沒有 probe_null.json）"
     verdict = "通過" if stability["passed"] else "未通過"
     print(
         f"G-F(iii)     : 最後 {stability['window']} 個 epoch 的探針 FD 均值 {stability['mean']:.3f}"
-        f"（2,000 對 2,000 的地板 {floor_text}；探針 2,000 對 10,000，不與格位比較）"
+        f"（探針地板 {floor_text}；2,000 對 10,000，不與格位比較）"
     )
     print(
         f"               B = |mean(後半) − mean(前半)|/mean = {stability['drift_b']:.4f}，"
-        f"門檻 max({stability['base_threshold_b']}, {stability['null_factor']} × q95_B) = {stability['threshold_b']:.4f}"
-        f"（{null_text}）：{verdict}"
+        f"門檻 {stability['threshold_b']}：{verdict}"
     )
-    print(
-        f"               A = (max − min)/mean = {stability['ratio_a']:.4f}"
-        + (f"（null 的 q95 {q95_a:.4f}）" if q95_a is not None else "")
-        + "：資訊欄，不判定"
+    p = stability["drift_permutation_p"]
+    info = [f"B 的置換 p {p:.3f}" if p is not None else "B 的置換 p 無"]
+    if stability["null_q95_b"] is not None:
+        info.append(
+            f"null（抽樣雜訊的上界）的 B 中位數 {stability['null_median_b']:.4f}、q95 {stability['null_q95_b']:.4f}"
+        )
+    info.append(
+        f"A = (max − min)/mean = {stability['ratio_a']:.4f}"
+        + (f"（null 的 q95 {stability['null_q95_a']:.4f}）" if stability["null_q95_a"] is not None else "")
     )
+    print("               " + "；".join(info) + "：資訊欄，不判定")
 
 
 def main() -> int:

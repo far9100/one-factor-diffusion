@@ -426,20 +426,21 @@
     "split": "train",
     "n": 60000
   },
+  "probe_fd_floor": 4.5937867416455305,
   "fd_floor_2000_vs_2000": 5.994784973953756,
-  "base_threshold_b": 0.1,
-  "null_factor": 1.5,
-  "threshold_b": 0.3495556734293204,
+  "threshold_b": 0.1,
+  "null_role": "upper_bound",
+  "null_role_note": "null 每個假 epoch 獨立重抽；實際探針的 z 與標籤跨 epoch 固定、沒有這項抽樣雜訊，所以 null 只是上界，不定門檻",
   "seed_key": "probe_null",
   "seed": 1431904687,
   "metadata": {
-    "start_timestamp": "2026-09-14T05:10:42+00:00",
-    "end_timestamp": "2026-09-14T05:11:24+00:00",
+    "start_timestamp": "2026-09-14T10:02:50+00:00",
+    "end_timestamp": "2026-09-14T10:03:17+00:00",
     "argv": [
       "scripts/reference.py",
       "--probe-null"
     ],
-    "git_commit": "6e49bba868887979794317344fa4822f76ab1361",
+    "git_commit": "a73cbb9e6576ec9fe674950381e0a9e0f9940849",
     "torch": "2.11.0+cu128",
     "cuda": "12.8",
     "cudnn": 91900,

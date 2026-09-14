@@ -21,7 +21,6 @@ import torch
 
 from genlab.baselines.gan import (
     FD_DRIFT_BASE_THRESHOLD,
-    FD_DRIFT_NULL_FACTOR,
     FD_STABILITY_WINDOW,
     PROBE_NULL_REPETITIONS,
 )
@@ -605,10 +604,12 @@ def probe_null_statistics(
 
 
 def build_probe_null(profile, device: torch.device) -> int:
-    """`results/reference/probe_null.json`：GAN 探針（2,000 張對真實測試集）的 null 分布與 G-F(iii) 的門檻。
+    """`results/reference/probe_null.json`：GAN 探針（2,000 張對真實測試集）的 null 分布與探針自己的地板。
 
-    門檻 = max(0.10, 1.5 × q95_B)（作者 2026-09-14 的決定）：0.10 是看過三種子之後選的數字，
-    必須用 null 證明它在探針自己的雜訊之外，否則審稿人會問。
+    null 的每個假 epoch 獨立重抽 2,000 張真實影像；實際探針的 z 與標籤跨 epoch 固定，沒有這項抽樣雜訊，
+    所以 null 只是抽樣雜訊的上界，不定 G-F(iii) 的門檻（作者 2026-09-14 的最後裁決：B ≤ 0.10）。
+    null 的 FD 均值是完美生成器在這個探針上的值，訓練摘要的 `probe_fd_floor` 讀它；
+    `metric_sanity.json` 的 2,000 對 2,000 地板規模不同，只抄一份作參考。
     """
     start = utc_timestamp()
     cfg = profile.evaluation
@@ -626,21 +627,21 @@ def build_probe_null(profile, device: torch.device) -> int:
     )
     sanity_path = REFERENCE_DIR / "metric_sanity.json"
     floor_2000 = (read_json(sanity_path).get("fd_floor") or {}).get("2000", {}).get("mean") if sanity_path.exists() else None
-    threshold_b = max(FD_DRIFT_BASE_THRESHOLD, FD_DRIFT_NULL_FACTOR * stats["statistic_b"]["q95"])
     print(f"探針 null：{stats['repetitions']} 次 × {stats['sequence_length']} 個 {n_probe} 張子集對 {len(test_split)} 張測試集，"
-          f"FD {stats['fd_mean']:.3f} ± {stats['fd_std']:.3f}（2,000 對 2,000 的地板 {floor_2000}）")
+          f"FD {stats['fd_mean']:.3f} ± {stats['fd_std']:.3f}（探針的地板；2,000 對 2,000 的 {floor_2000} 只作參考）")
     print(f"  A = (max − min)/mean：中位數 {stats['statistic_a']['median']:.4f}，q95 {stats['statistic_a']['q95']:.4f}（資訊欄）")
-    print(f"  B = |mean(後 5) − mean(前 5)|/mean：中位數 {stats['statistic_b']['median']:.4f}，q95 {stats['statistic_b']['q95']:.4f}")
-    print(f"  G-F(iii) 的門檻 = max({FD_DRIFT_BASE_THRESHOLD}, {FD_DRIFT_NULL_FACTOR} × q95_B) = {threshold_b:.4f}")
+    print(f"  B = |mean(後 5) − mean(前 5)|/mean：中位數 {stats['statistic_b']['median']:.4f}，q95 {stats['statistic_b']['q95']:.4f}（資訊欄）")
+    print(f"  G-F(iii) 的門檻固定為 B ≤ {FD_DRIFT_BASE_THRESHOLD}；null 是抽樣雜訊的上界，不定門檻（探針的 z 跨 epoch 固定）")
     payload = {
         "kind": "probe_null",
         **stats,
         "reference": {"split": "test", "n": int(len(test_split)), "note": "與訓練時的 FDProbe 相同：judge 特徵、真實測試集全體"},
         "pool": {"split": "train", "n": int(len(train_split))},
+        "probe_fd_floor": stats["fd_mean"],
         "fd_floor_2000_vs_2000": floor_2000,
-        "base_threshold_b": FD_DRIFT_BASE_THRESHOLD,
-        "null_factor": FD_DRIFT_NULL_FACTOR,
-        "threshold_b": threshold_b,
+        "threshold_b": FD_DRIFT_BASE_THRESHOLD,
+        "null_role": "upper_bound",
+        "null_role_note": "null 每個假 epoch 獨立重抽；實際探針的 z 與標籤跨 epoch 固定、沒有這項抽樣雜訊，所以 null 只是上界，不定門檻",
         "seed_key": seed_key,
         "seed": derive_seed(seed_key),
         "metadata": metadata_block(start_timestamp=start, config=profile),
@@ -661,7 +662,7 @@ def main() -> int:
     parser.add_argument("--sanity", action="store_true")
     parser.add_argument("--floors", action="store_true")
     parser.add_argument("--binarise", action="store_true", help="E 家族的兩個參考數字（二值化的域偏移地板與 TSTR 天花板）")
-    parser.add_argument("--probe-null", action="store_true", help="GAN 探針的 null 分布與 G-F(iii) 的門檻")
+    parser.add_argument("--probe-null", action="store_true", help="GAN 探針的 null 分布（探針的地板與抽樣雜訊的上界）")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
