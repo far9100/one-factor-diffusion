@@ -212,7 +212,8 @@ def main() -> int:
         split=split,
         device=device,
         resume=args.resume,
-        log_path=summary_path.parent / f"{run_name}_s{args.train_seed}.csv",
+        # 冒煙模式的逐步日誌放進 smoke/ 子目錄，不與正式網路的日誌混在一起（Phase 9 任務 8）
+        log_path=(summary_path.parent / "smoke" if args.smoke else summary_path.parent) / f"{run_name}_s{args.train_seed}.csv",
         snapshot_epochs=profile.figures.snapshot_epochs,
         snapshot_fn=snapshot_fn,
         probe=probe,

@@ -57,6 +57,17 @@ from genlab.utils import (
 
 LOG_PATH = FIGURES_DIR / "figures_log.json"
 
+
+def use_smoke_outputs() -> None:
+    """冒煙模式的 V 圖與 `figures_log.json` 寫到 `figures/smoke/`（Phase 9 任務 8）。
+
+    正式的 PNG 與 log 是追蹤中的紀錄，檔名又不帶 smoke 前綴：冒煙設定畫出來的 100 張影像會在下一個 commit 裡
+    悄悄取代真的圖，而且沒有任何錯誤訊息。所有 producer 都在呼叫時才讀 `FIGURES_DIR`，所以換掉模組層的這兩個名字就夠了。
+    """
+    global FIGURES_DIR, LOG_PATH
+    FIGURES_DIR = FIGURES_DIR / "smoke"
+    LOG_PATH = FIGURES_DIR / "figures_log.json"
+
 # 每個模型的**協定取樣器**，由登錄表給（§4.8）。V1、V3、V11 都是「每個模型一張」，所以要用這張表
 # 而不是五個主設定——五個主設定裡 baseline 與 ddim50 是同一個模型，
 # 用它挑會讓兩格搶同一個檔名 `samples_ddpm_unet_pixel_w2.0.png`，後寫的蓋掉先寫的。
@@ -1107,6 +1118,8 @@ def main() -> int:
     parser.add_argument("--only", default=None, help="只重畫一張，例如 --only V4")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
+    if args.smoke:
+        use_smoke_outputs()
 
     profile = get_profile(args.smoke)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -1121,6 +1134,7 @@ def main() -> int:
     print(f"profile : {profile.name}")
     print(f"device  : {device}")
     print(f"figures : {requested}")
+    print(f"output  : {FIGURES_DIR}")
 
     # 逐張更新而不是整份覆寫：--only 重畫一張時，其餘的紀錄必須留著。
     log = read_json(LOG_PATH) if LOG_PATH.exists() else {}

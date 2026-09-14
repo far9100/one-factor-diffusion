@@ -188,7 +188,8 @@ def main() -> int:
         config=profile.train,
         device=device,
         resume=args.resume,
-        log_path=TRAIN_RESULTS_DIR / f"{run_name}_s{args.train_seed}.csv",
+        # 冒煙模式的逐步日誌放進 smoke/ 子目錄，不與正式網路的日誌混在一起（Phase 9 任務 8）
+        log_path=(TRAIN_RESULTS_DIR / "smoke" if args.smoke else TRAIN_RESULTS_DIR) / f"{run_name}_s{args.train_seed}.csv",
     )
 
     print("\n=== 結果 ===")

@@ -15,6 +15,11 @@ __pycache__/
 results/train/*.csv
 results/phase8/ablation/train/*.csv
 results/phase8/archive/train/*.csv
+# 冒煙模式的輸出（Phase 9 任務 8）：表、F／V 圖、檢視頁與訓練日誌各自寫進 smoke/，不入版控。
+figures/smoke/
+results/tables/smoke/
+results/train/smoke/
+results/phase8/ablation/train/smoke/
 # 可攜版的檢視頁：每次都能從 figures/ 重新產生，而且每跑一次就變一次；
 # 追蹤它等於每個 commit 塞進一份幾 MB 的重複資料（§3.3 只追蹤 index.html）。
 figures/portable.html

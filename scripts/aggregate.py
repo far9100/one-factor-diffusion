@@ -82,6 +82,18 @@ from genlab.utils import (
 INDEX_PATH = FIGURES_DIR / "index.html"
 
 
+def use_smoke_outputs() -> None:
+    """冒煙模式的表、F 圖、`figures_log.json` 與檢視頁寫到 smoke 子目錄（Phase 9 任務 8）。
+
+    正式的 `results/tables/`、F 圖與 `index.html` 都是追蹤中的紀錄；冒煙模式寫進正式位置，下一個 commit 就會拿冒煙的
+    輸出取代真的結果。README 在冒煙模式本來就不碰。所有寫檔的函式都在呼叫時才讀這三個名字。
+    """
+    global FIGURES_DIR, TABLES_DIR, INDEX_PATH
+    FIGURES_DIR = FIGURES_DIR / "smoke"
+    TABLES_DIR = TABLES_DIR / "smoke"
+    INDEX_PATH = FIGURES_DIR / "index.html"
+
+
 def log_path() -> Path:
     """`figures_log.json` 的位置，**每次呼叫時**由 FIGURES_DIR 算出。
 
@@ -2797,10 +2809,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="產生表格、F 系列圖與 index.html")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
+    if args.smoke:
+        use_smoke_outputs()
 
     print("=== 設定 ===")
     print(f"argv    : {' '.join(sys.argv)}")
     print(f"results : {RESULTS_DIR.resolve()}")
+    print(f"tables  : {TABLES_DIR}")
+    print(f"figures : {FIGURES_DIR}")
 
     cells = load_cells()
     valid_count = sum(1 for c in cells if c.get("valid", True))
