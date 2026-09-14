@@ -1,6 +1,6 @@
 # 消融格位（plan.md §6）
 
-矩陣 47 格，已評估 18 格；每個變體只改基底的一個設定，寫在「覆寫」欄。「（基底）」列是基底模型在主矩陣裡
+矩陣 47 格，已評估 47 格；每個變體只改基底的一個設定，寫在「覆寫」欄。「（基底）」列是基底模型在主矩陣裡
 同一個 (取樣器, 旋鈕值, 種子) 的格位，供對照。數字是單一種子（F-ema 三種子各列一行），不是平均。
 
 ## E-lik：似然與資料表示法（種子 0）
@@ -21,24 +21,24 @@
 
 | 群組 | 模型 | 基底 | 覆寫 | 取樣器 | 旋鈕 | 值 | 種子 | valid | TSTR | TRTS | FD | density | coverage | mem_rate |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| E-dz | `cvae_bern_pixel_dz2` | `cvae_bern_pixel` | d_z=2 | prior | tau | 1.0 | 0 | — | — | — | — | — | — | — |
-| E-dz | `cvae_bern_pixel_dz2` | `cvae_bern_pixel` | d_z=2 | prior | tau | 0.7 | 0 | — | — | — | — | — | — | — |
-| E-dz | `cvae_bern_pixel_dz10` | `cvae_bern_pixel` | d_z=10 | prior | tau | 1.0 | 0 | — | — | — | — | — | — | — |
-| E-dz | `cvae_bern_pixel_dz10` | `cvae_bern_pixel` | d_z=10 | prior | tau | 0.7 | 0 | — | — | — | — | — | — | — |
-| E-dz | `cvae_bern_pixel_dz50` | `cvae_bern_pixel` | d_z=50 | prior | tau | 1.0 | 0 | — | — | — | — | — | — | — |
-| E-dz | `cvae_bern_pixel_dz50` | `cvae_bern_pixel` | d_z=50 | prior | tau | 0.7 | 0 | — | — | — | — | — | — | — |
-| E-dz | `cvae_bern_pixel_dz200` | `cvae_bern_pixel` | d_z=200 | prior | tau | 1.0 | 0 | — | — | — | — | — | — | — |
-| E-dz | `cvae_bern_pixel_dz200` | `cvae_bern_pixel` | d_z=200 | prior | tau | 0.7 | 0 | — | — | — | — | — | — | — |
+| E-dz | `cvae_bern_pixel_dz2` | `cvae_bern_pixel` | d_z=2 | prior | tau | 1.0 | 0 | True | 0.4447 | 0.9989 | 411.22 | 1.513 | 0.090 | 0.0261 |
+| E-dz | `cvae_bern_pixel_dz2` | `cvae_bern_pixel` | d_z=2 | prior | tau | 0.7 | 0 | True | 0.4591 | 0.9994 | 394.45 | 1.626 | 0.083 | 0.0360 |
+| E-dz | `cvae_bern_pixel_dz10` | `cvae_bern_pixel` | d_z=10 | prior | tau | 1.0 | 0 | True | 0.9090 | 0.9926 | 35.80 | 1.280 | 0.859 | 0.0196 |
+| E-dz | `cvae_bern_pixel_dz10` | `cvae_bern_pixel` | d_z=10 | prior | tau | 0.7 | 0 | True | 0.9332 | 0.9999 | 35.99 | 1.679 | 0.771 | 0.0349 |
+| E-dz | `cvae_bern_pixel_dz50` | `cvae_bern_pixel` | d_z=50 | prior | tau | 1.0 | 0 | True | 0.9616 | 0.9842 | 37.16 | 1.135 | 0.878 | 0.0167 |
+| E-dz | `cvae_bern_pixel_dz50` | `cvae_bern_pixel` | d_z=50 | prior | tau | 0.7 | 0 | True | 0.9558 | 0.9980 | 28.46 | 1.503 | 0.819 | 0.0322 |
+| E-dz | `cvae_bern_pixel_dz200` | `cvae_bern_pixel` | d_z=200 | prior | tau | 1.0 | 0 | True | 0.9648 | 0.9900 | 26.93 | 1.190 | 0.890 | 0.0155 |
+| E-dz | `cvae_bern_pixel_dz200` | `cvae_bern_pixel` | d_z=200 | prior | tau | 0.7 | 0 | True | 0.9589 | 0.9995 | 31.35 | 1.575 | 0.807 | 0.0306 |
 | E-dz（基底） | `cvae_bern_pixel` |  | — | prior | tau | 1.0 | 0 | True | 0.9304 | 0.9888 | 26.00 | 1.140 | 0.890 | 0.0165 |
 | E-dz（基底） | `cvae_bern_pixel` |  | — | prior | tau | 0.7 | 0 | True | 0.9406 | 0.9994 | 30.02 | 1.551 | 0.822 | 0.0320 |
-| E-beta | `cvae_bern_pixel_beta025` | `cvae_bern_pixel` | beta=0.25 | prior | tau | 1.0 | 0 | — | — | — | — | — | — | — |
-| E-beta | `cvae_bern_pixel_beta025` | `cvae_bern_pixel` | beta=0.25 | prior | tau | 0.7 | 0 | — | — | — | — | — | — | — |
-| E-beta | `cvae_bern_pixel_beta05` | `cvae_bern_pixel` | beta=0.5 | prior | tau | 1.0 | 0 | — | — | — | — | — | — | — |
-| E-beta | `cvae_bern_pixel_beta05` | `cvae_bern_pixel` | beta=0.5 | prior | tau | 0.7 | 0 | — | — | — | — | — | — | — |
-| E-beta | `cvae_bern_pixel_beta2` | `cvae_bern_pixel` | beta=2.0 | prior | tau | 1.0 | 0 | — | — | — | — | — | — | — |
-| E-beta | `cvae_bern_pixel_beta2` | `cvae_bern_pixel` | beta=2.0 | prior | tau | 0.7 | 0 | — | — | — | — | — | — | — |
-| E-beta | `cvae_bern_pixel_beta4` | `cvae_bern_pixel` | beta=4.0 | prior | tau | 1.0 | 0 | — | — | — | — | — | — | — |
-| E-beta | `cvae_bern_pixel_beta4` | `cvae_bern_pixel` | beta=4.0 | prior | tau | 0.7 | 0 | — | — | — | — | — | — | — |
+| E-beta | `cvae_bern_pixel_beta025` | `cvae_bern_pixel` | beta=0.25 | prior | tau | 1.0 | 0 | True | 0.9712 | 0.9193 | 78.77 | 0.739 | 0.725 | 0.0000 |
+| E-beta | `cvae_bern_pixel_beta025` | `cvae_bern_pixel` | beta=0.25 | prior | tau | 0.7 | 0 | True | 0.9654 | 0.9793 | 36.57 | 1.013 | 0.772 | 0.0001 |
+| E-beta | `cvae_bern_pixel_beta05` | `cvae_bern_pixel` | beta=0.5 | prior | tau | 1.0 | 0 | True | 0.9715 | 0.9664 | 39.86 | 0.874 | 0.835 | 0.0003 |
+| E-beta | `cvae_bern_pixel_beta05` | `cvae_bern_pixel` | beta=0.5 | prior | tau | 0.7 | 0 | True | 0.9619 | 0.9955 | 27.95 | 1.178 | 0.810 | 0.0014 |
+| E-beta | `cvae_bern_pixel_beta2` | `cvae_bern_pixel` | beta=2.0 | prior | tau | 1.0 | 0 | True | 0.8994 | 0.9917 | 53.09 | 1.346 | 0.788 | 0.0243 |
+| E-beta | `cvae_bern_pixel_beta2` | `cvae_bern_pixel` | beta=2.0 | prior | tau | 0.7 | 0 | True | 0.8236 | 0.9997 | 38.35 | 1.791 | 0.745 | 0.0324 |
+| E-beta | `cvae_bern_pixel_beta4` | `cvae_bern_pixel` | beta=4.0 | prior | tau | 1.0 | 0 | True | 0.6183 | 0.9969 | 165.01 | 1.506 | 0.404 | 0.0187 |
+| E-beta | `cvae_bern_pixel_beta4` | `cvae_bern_pixel` | beta=4.0 | prior | tau | 0.7 | 0 | True | 0.6149 | 1.0000 | 125.38 | 1.740 | 0.358 | 0.0259 |
 | E-beta（基底） | `cvae_bern_pixel` |  | — | prior | tau | 1.0 | 0 | True | 0.9304 | 0.9888 | 26.00 | 1.140 | 0.890 | 0.0165 |
 | E-beta（基底） | `cvae_bern_pixel` |  | — | prior | tau | 0.7 | 0 | True | 0.9406 | 0.9994 | 30.02 | 1.551 | 0.822 | 0.0320 |
 | E-lik | `cvae_cb_pixel` | `cvae_bern_pixel` | likelihood=cb, data=grey | prior | tau | 1.0 | 0 | True | 0.8940 | 0.4757 | 352.86 | 0.181 | 0.242 | 0.0000 |
@@ -54,12 +54,12 @@
 | E-gate | `cvae_bern_pixel` | `cvae_bern_pixel` | — | gauss | tau | 1.0 | 0 | True | 0.9656 | 0.9948 | 14.25 | 1.233 | 0.906 | 0.0221 |
 | E-gate | `cvae_bern_pixel_gmm30` | `cvae_bern_pixel` | components=30 | gmm | tau | 1.0 | 0 | True | 0.9693 | 0.9943 | 11.85 | 1.272 | 0.930 | 0.0346 |
 | E-gate（基底） | `cvae_bern_pixel` |  | — | gmm | tau | 1.0 | 0 | True | 0.9586 | 0.9929 | 13.66 | 1.252 | 0.921 | 0.0290 |
-| F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | inf | 0 | — | — | — | — | — | — | — |
-| F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | 1.0 | 0 | — | — | — | — | — | — | — |
-| F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | inf | 1 | — | — | — | — | — | — | — |
-| F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | 1.0 | 1 | — | — | — | — | — | — | — |
-| F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | inf | 2 | — | — | — | — | — | — | — |
-| F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | 1.0 | 2 | — | — | — | — | — | — | — |
+| F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | inf | 0 | True | 0.9782 | 0.9958 | 5.67 | 0.821 | 0.893 | 0.0012 |
+| F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | 1.0 | 0 | True | 0.9592 | 0.9998 | 56.89 | 1.373 | 0.746 | 0.0083 |
+| F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | inf | 1 | True | 0.9793 | 0.9944 | 5.00 | 0.792 | 0.880 | 0.0016 |
+| F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | 1.0 | 1 | True | 0.9655 | 0.9998 | 63.98 | 1.245 | 0.735 | 0.0074 |
+| F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | inf | 2 | True | 0.9791 | 0.9931 | 5.38 | 0.819 | 0.886 | 0.0011 |
+| F-ema | `cgan_sn_pixel_noema` | `cgan_sn_pixel` | ema_decay=0.0, standing_stats_batches=0 | direct | psi | 1.0 | 2 | True | 0.9660 | 0.9998 | 57.99 | 1.309 | 0.749 | 0.0070 |
 | F-ema（基底） | `cgan_sn_pixel` |  | — | direct | psi | inf | 0 | True | 0.9778 | 0.9936 | 4.77 | 0.848 | 0.896 | 0.0025 |
 | F-ema（基底） | `cgan_sn_pixel` |  | — | direct | psi | 1.0 | 0 | True | 0.9630 | 0.9998 | 63.64 | 1.356 | 0.737 | 0.0115 |
 | F-ema（基底） | `cgan_sn_pixel` |  | — | direct | psi | inf | 1 | True | 0.9788 | 0.9936 | 4.81 | 0.841 | 0.900 | 0.0020 |
@@ -78,17 +78,17 @@
 | F-ndis | `cgan_sn_pixel_ndis5` | `cgan_sn_pixel` | n_dis=5 | direct | psi | 1.0 | 0 | True | 0.9649 | 0.9997 | 56.64 | 1.352 | 0.755 | 0.0088 |
 | F-ndis（基底） | `cgan_sn_pixel` |  | — | direct | psi | inf | 0 | True | 0.9778 | 0.9936 | 4.77 | 0.848 | 0.896 | 0.0025 |
 | F-ndis（基底） | `cgan_sn_pixel` |  | — | direct | psi | 1.0 | 0 | True | 0.9630 | 0.9998 | 63.64 | 1.356 | 0.737 | 0.0115 |
-| F-cond | `cgan_sn_pixel_concat` | `cgan_sn_pixel` | conditioning=concat | direct | psi | inf | 0 | — | — | — | — | — | — | — |
-| F-cond | `cgan_sn_pixel_concat` | `cgan_sn_pixel` | conditioning=concat | direct | psi | 1.0 | 0 | — | — | — | — | — | — | — |
+| F-cond | `cgan_sn_pixel_concat` | `cgan_sn_pixel` | conditioning=concat | direct | psi | inf | 0 | True | 0.9764 | 0.9921 | 5.27 | 0.812 | 0.887 | 0.0031 |
+| F-cond | `cgan_sn_pixel_concat` | `cgan_sn_pixel` | conditioning=concat | direct | psi | 1.0 | 0 | True | 0.9555 | 1.0000 | 110.86 | 1.224 | 0.631 | 0.0165 |
 | F-cond（基底） | `cgan_sn_pixel` |  | — | direct | psi | inf | 0 | True | 0.9778 | 0.9936 | 4.77 | 0.848 | 0.896 | 0.0025 |
 | F-cond（基底） | `cgan_sn_pixel` |  | — | direct | psi | 1.0 | 0 | True | 0.9630 | 0.9998 | 63.64 | 1.356 | 0.737 | 0.0115 |
-| F-orth | `cgan_sn_pixel_orth` | `cgan_sn_pixel` | orthogonal_beta=0.0001 | direct | psi | inf | 0 | — | — | — | — | — | — | — |
-| F-orth | `cgan_sn_pixel_orth` | `cgan_sn_pixel` | orthogonal_beta=0.0001 | direct | psi | 1.0 | 0 | — | — | — | — | — | — | — |
+| F-orth | `cgan_sn_pixel_orth` | `cgan_sn_pixel` | orthogonal_beta=0.0001 | direct | psi | inf | 0 | True | 0.9772 | 0.9947 | 6.11 | 0.811 | 0.886 | 0.0032 |
+| F-orth | `cgan_sn_pixel_orth` | `cgan_sn_pixel` | orthogonal_beta=0.0001 | direct | psi | 1.0 | 0 | True | 0.9597 | 1.0000 | 77.64 | 1.493 | 0.676 | 0.0105 |
 | F-orth（基底） | `cgan_sn_pixel` |  | — | direct | psi | inf | 0 | True | 0.9778 | 0.9936 | 4.77 | 0.848 | 0.896 | 0.0025 |
 | F-orth（基底） | `cgan_sn_pixel` |  | — | direct | psi | 1.0 | 0 | True | 0.9630 | 0.9998 | 63.64 | 1.356 | 0.737 | 0.0115 |
-| F-r1 | `cgan_mlp2014_pixel_r1` | `cgan_mlp2014_pixel` | r1_gamma=10.0 | direct | psi | inf | 0 | — | — | — | — | — | — | — |
-| F-r1 | `cgan_mlp2014_pixel_adam` | `cgan_mlp2014_pixel` | optimizer=adam, lr=0.0002, betas=(0.5, 0.999), lr_decay=1.0, lr_min=0.0 | direct | psi | inf | 0 | — | — | — | — | — | — | — |
-| F-r1 | `cgan_mlp2014_pixel_minimax` | `cgan_mlp2014_pixel` | loss=minimax | direct | psi | inf | 0 | — | — | — | — | — | — | — |
+| F-r1 | `cgan_mlp2014_pixel_r1` | `cgan_mlp2014_pixel` | r1_gamma=10.0 | direct | psi | inf | 0 | True | 0.1190 | 0.3000 | 1519.39 | 0.298 | 0.002 | 0.0000 |
+| F-r1 | `cgan_mlp2014_pixel_adam` | `cgan_mlp2014_pixel` | optimizer=adam, lr=0.0002, betas=(0.5, 0.999), lr_decay=1.0, lr_min=0.0 | direct | psi | inf | 0 | True | 0.0804 | 0.1000 | 2384.19 | 0.020 | 0.000 | 0.0000 |
+| F-r1 | `cgan_mlp2014_pixel_minimax` | `cgan_mlp2014_pixel` | loss=minimax | direct | psi | inf | 0 | True | 0.1009 | 0.1000 | 1779.28 | 0.180 | 0.001 | 0.0000 |
 | F-r1（基底） | `cgan_mlp2014_pixel` |  | — | direct | psi | inf | 0 | True | 0.6700 | 1.0000 | 276.32 | 1.705 | 0.011 | 0.0000 |
 
 ## 矩陣之外的紀錄
