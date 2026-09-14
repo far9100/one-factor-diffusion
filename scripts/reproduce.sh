@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 從乾淨的 clone 重現整個專案（plan.md §3.4、§5 Phase 7 任務 2）。
 #
-# 階段（依序）：env → reference → ae → train → baselines → matrix → ablation → figures → aggregate
+# 階段（依序）：env → reference → ae → train → baselines → matrix → ablation → robustness → figures → aggregate
 #   bash scripts/reproduce.sh               # 從頭跑到尾
 #   bash scripts/reproduce.sh --dry-run     # 只列出各階段的指令與估時，不執行
 #   bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
@@ -14,13 +14,15 @@
 # 要從零重現矩陣，得先在一個說明理由的 commit 裡刪掉 results/cells/ 與 generated/。
 # Phase 8（§5）加了兩個階段：baselines 在 train 之後訓練 E、F、F0 的三種子並算 E 的似然；
 # ablation 在 matrix 之後訓練 §6 的變體網路、算 E-lik 的似然（k = 100）並跑消融矩陣。
+# Phase 9 加了 robustness（§4.7 第 6 項）：訓練 ae_s1、兩個穩健性 judge 與像素 PCA，在五個特徵空間裡重打分兩個矩陣的
+# 生成集合（只讀集合、不生成、不覆寫），最後比對協定 judge 的紀錄與 cell JSON。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Windows 上 Python 被導向管線時預設用 ANSI 代碼頁寫 stdout，中文會變成另一種編碼；
 # 統一成 UTF-8，本檔的估時輸出與各腳本的中文才會在同一條管線裡可讀。
 export PYTHONUTF8=1
 
-STAGES=(env reference ae train baselines matrix ablation figures aggregate)
+STAGES=(env reference ae train baselines matrix ablation robustness figures aggregate)
 MODELS=(ddpm_unet_pixel fm_unet_pixel ddpm_unet_latent ddpm_dit_pixel)
 SEEDS=(0 1 2)
 # Phase 8 的主模型：訓練腳本與是否要算似然。
@@ -153,6 +155,16 @@ elif stage == "ablation":
         f"  估時：變體網路的訓練已記錄 {fmt(train_total)}（消融矩陣要 {len(runs)} 個 (變體, 種子) 的 checkpoint）；"
         f"消融矩陣 {done}/{len(ids)} 格有紀錄，每格約 40 秒（{fmt(40 * (len(ids) - done))} 待跑）"
     )
+elif stage == "robustness":
+    from genlab.eval.feature_spaces import ROBUST_SPACES
+    from genlab.matrix import build_ablation_matrix, build_matrix
+
+    needed = len(ROBUST_SPACES) * (len(build_matrix()) + len(build_ablation_matrix()))
+    done = sum(len(glob.glob(f"results/robustness/{space}/*.json")) for space in ROBUST_SPACES)
+    print(
+        f"  估時：重打分紀錄 {done}/{needed} 份，每份約 1–3 秒（{fmt(2 * (needed - done))} 待跑）；"
+        "另有 ae_s1 約 3 分、兩個 judge 各約 1 分、參考列約 1 分"
+    )
 elif stage == "figures":
     log = load("figures/figures_log.json") or {}
     seconds = sum(r.get("seconds", 0) for records in log.get("figures", {}).values() for r in records)
@@ -280,6 +292,20 @@ PY
     done
   done <<< "$lines"
   run uv run python scripts/run_matrix.py --ablation --run
+}
+
+stage_robustness() {
+  # ae_s1 是特徵空間，不是任何生成器的第一階段：它的重建閘門只記錄、不擋（§4.7 第 6 項）。
+  if [ -f "checkpoints/ae_s1.pt" ] && [ -f "results/train/ae_s1.json" ]; then
+    echo "  跳過 ae_s1：checkpoint 與訓練摘要都在"
+  else
+    run uv run python scripts/train_ae.py --train-seed 1 || echo "  ae_s1 的重建閘門未通過：穩健性空間只記錄這件事"
+  fi
+  run uv run python scripts/reference.py --robust-spaces
+  run uv run python scripts/rescore.py --run --all-spaces
+  run uv run python scripts/rescore.py --run --all-spaces --ablation
+  run uv run python scripts/rescore.py --check
+  run uv run python scripts/rescore.py --check --ablation
 }
 
 stage_figures() {
