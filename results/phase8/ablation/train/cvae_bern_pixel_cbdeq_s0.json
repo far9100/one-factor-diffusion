@@ -262,7 +262,7 @@
   "reconstruction_log_prob_per_pixel": 4.397757082569356,
   "degenerate_likelihood": true,
   "gate": {
-    "reconstruction_judge_accuracy": 0.9943999648094177,
+    "reconstruction_judge_accuracy": 0.9945999979972839,
     "active_units": 20,
     "d_z": 20,
     "active_unit_threshold": 0.01,

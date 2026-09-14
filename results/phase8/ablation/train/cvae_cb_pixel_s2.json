@@ -258,7 +258,7 @@
   "beta": 1.0,
   "d_z": 20,
   "gate": {
-    "reconstruction_judge_accuracy": 0.9923999905586243,
+    "reconstruction_judge_accuracy": 0.9935999512672424,
     "active_units": 20,
     "d_z": 20,
     "active_unit_threshold": 0.01,

@@ -56,6 +56,7 @@ from genlab.utils import (
     FIGURES_DIR,
     REFERENCE_DIR,
     RESULTS_DIR,
+    SUPERSEDED_LAMBDA_DIR,
     TABLES_DIR,
     TRAIN_RESULTS_DIR,
     VAE_LIKELIHOOD_DIR,
@@ -1635,8 +1636,36 @@ def ablation_records() -> tuple[dict[str, dict], list[dict]]:
         if cell_id in matrix_ids:
             in_matrix[cell_id] = data
         else:
-            extra.append({"cell_id": cell_id, "reason": "不在消融矩陣內", "data": data})
+            reason = "不在消融矩陣內"
+            if is_continuous_bernoulli(parse_cell_id(cell_id).model):
+                # 矩陣外的 CB 紀錄都產生於 2026-09-14-26 以前，影像是 λ 而不是解碼器均值
+                reason += "（λ 成像）"
+            extra.append({"cell_id": cell_id, "reason": reason, "data": data})
     return in_matrix, extra
+
+
+def is_continuous_bernoulli(model: str) -> bool:
+    """變體的似然是不是 continuous Bernoulli（登錄表的 overrides 決定）。"""
+    variant = VARIANTS.get(model)
+    return variant is not None and dict(variant.overrides).get("likelihood") == "cb"
+
+
+def e_lik_rendering_rows(ablation: dict[str, dict]) -> list[list[str]]:
+    """CB 列兩種成像的對照：`superseded_lambda/` 的 λ 成像紀錄對矩陣裡同一格的均值成像（同一個生成與擬合種子）。"""
+    rows = []
+    for old in load_json_dir(SUPERSEDED_LAMBDA_DIR):
+        cell_id = old.get("cell_id")
+        parsed = parse_cell_id(cell_id)
+        new = ablation.get(cell_id)
+
+        def pair(path_: str, spec: str) -> str:
+            return f"{num(dig(old, path_), spec)} → {num(dig(new, path_), spec)}"
+
+        rows.append([
+            f"`{parsed.model}`", parsed.sampler, pair("tstr.accuracy", ".4f"), pair("trts.accuracy", ".4f"),
+            pair("features.fd", ".2f"), pair("features.prdc.density", ".3f"), pair("features.prdc.coverage", ".3f"),
+        ])
+    return rows
 
 
 def _metric_cells(data: dict | None) -> list[str]:
@@ -1727,11 +1756,25 @@ def write_ablation_tables(main_cells: list[dict]) -> tuple[Path, Path]:
         "",
         "每列合併似然 JSON（`vae_likelihood/`，變體用 k = 100 的檔）、訓練摘要（保險絲）與 τ = 1 的 prior 與 gmm 兩格。",
         "「abs(ℓ) 99 百分位」是測試集後驗均值重建的 logits 絕對值的 99 百分位，「每像素重建」是它的每像素對數似然；",
-        "連續似然超過 5 nats 或 200 就標 degenerate（plan.md §4.4）。",
+        "連續似然超過 5 nats 或 200 就標 degenerate（plan.md §4.4）。CB 列的影像是解碼器均值 μ(λ)，下一節附 λ 成像的對照。",
         "",
         *md_table(["變體", "似然／資料", "ELBO", "重建", "KL", "聚合後驗 KL", "abs(ℓ) 99 百分位", "每像素重建", "degenerate",
                    "prior τ=1 TSTR", "FD", "coverage", "gmm TSTR", "FD", "coverage"], e_lik_rows(main_cells, in_matrix)),
         "",
+    ]
+    rendering_rows = e_lik_rendering_rows(in_matrix)
+    if rendering_rows:
+        lines += [
+            "### CB 列的成像：λ（論文慣例）→ 解碼器均值 μ(λ)",
+            "",
+            "continuous Bernoulli 的均值不是 λ（Loaiza-Ganem & Cunningham 2019 Eq. 8；論文的圖展示的是 λ）。2026-09-14-26 以前",
+            "CB 三列存的是 λ，扭曲變體又對 λ 做 f_γ⁻¹，影像被夾成近乎二值；那六份紀錄搬到 `results/phase8/ablation/superseded_lambda/`，",
+            "矩陣裡現在是均值成像。每格是「λ → μ(λ)」，生成種子與擬合種子相同，只換成像。",
+            "",
+            *md_table(["變體", "取樣器", "TSTR", "TRTS", "FD", "density", "coverage"], rendering_rows),
+            "",
+        ]
+    lines += [
         "## 全部消融格位",
         "",
         *md_table(header, md_rows),
@@ -1743,6 +1786,7 @@ def write_ablation_tables(main_cells: list[dict]) -> tuple[Path, Path]:
             "",
             "這些 JSON 在 `results/phase8/ablation/cells/` 裡但不屬於 §6 的矩陣：2026-09-14 從主矩陣搬來的舊主設定 `cvae_cb_pixel`",
             "的其餘格位（τ 掃描與種子 1、2）與舊變體名的格位。依「不刪除、只搬移」保留；不進任何表與圖的統計。",
+            "CB 的這些紀錄都是 λ 成像（2026-09-14-26 以前），與矩陣裡均值成像的 CB 列不可直接比較。",
             "",
             *md_table(["cell_id", "原因", "valid", *[m[0] for m in ABLATION_METRICS]],
                       [[f"`{e['cell_id']}`", e["reason"], *_metric_cells(e["data"])] for e in extra]),

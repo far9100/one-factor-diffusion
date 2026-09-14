@@ -13,6 +13,7 @@ import math
 
 import pytest
 import torch
+from torch import nn
 
 from genlab.baselines.vae import (
     FUSE_LOGIT_P99,
@@ -25,6 +26,7 @@ from genlab.baselines.vae import (
     bernoulli_log_prob,
     class_marginal,
     continuous_bernoulli_log_prob,
+    continuous_bernoulli_mean,
     dynamic_binarise,
     elbo_terms,
     gaussian_kl,
@@ -501,15 +503,55 @@ def test_vae_config_pairs_are_validated() -> None:
     assert VAEConfig().likelihood == "bernoulli" and VAEConfig().data == "binarise"
 
 
-def test_decode_unwarps_for_the_warp_variant() -> None:
+def test_continuous_bernoulli_mean_known_answers() -> None:
+    """μ(λ) 對 Eq. 8 的封閉式、μ(0) = 1/2、對稱、單調、兩端的極限，以及級數與封閉式在分界兩側接得上。"""
+    lam = torch.tensor([0.01, 0.3, 0.7, 0.99], dtype=torch.float64)
+    closed = lam / (2 * lam - 1) + 1 / (2 * torch.atanh(1 - 2 * lam))
+    logits = torch.log(lam) - torch.log1p(-lam)
+    assert torch.allclose(continuous_bernoulli_mean(logits), closed, atol=1e-10)
+    assert float(continuous_bernoulli_mean(torch.tensor(0.0))) == 0.5
+    grid = torch.linspace(-30.0, 30.0, 2001, dtype=torch.float64)
+    mean = continuous_bernoulli_mean(grid)
+    assert torch.allclose(continuous_bernoulli_mean(-grid), 1 - mean, atol=1e-12)
+    assert bool((mean[1:] > mean[:-1]).all())
+    below = float(continuous_bernoulli_mean(torch.tensor(0.0999, dtype=torch.float64)))
+    above = float(continuous_bernoulli_mean(torch.tensor(0.1001, dtype=torch.float64)))
+    assert 0 < above - below < 1e-4
+    assert float(continuous_bernoulli_mean(torch.tensor(1e4, dtype=torch.float64))) == pytest.approx(1 - 1e-4, abs=1e-9)
+    assert float(continuous_bernoulli_mean(torch.tensor(-1e4, dtype=torch.float64))) == pytest.approx(1e-4, abs=1e-9)
+    # 扭曲變體的背景目標 0.1 對應 logits 約 −10.4：此時 λ ≈ 3 × 10⁻⁵，但均值是 0.096
+    assert float(torch.sigmoid(torch.tensor(-10.4))) < 1e-4
+    assert float(continuous_bernoulli_mean(torch.tensor(-10.4, dtype=torch.float64))) == pytest.approx(0.0961, abs=1e-3)
+
+
+class _ConstantLogits(nn.Module):
+    """把解碼器換成常數 logits，用來看 decode 在 logits 很大時做了什麼。"""
+
+    def __init__(self, value: float) -> None:
+        super().__init__()
+        self.value = value
+
+    def forward(self, z: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        return torch.full((z.shape[0], 1, 28, 28), self.value)
+
+
+def test_decode_returns_the_decoder_mean_for_every_likelihood() -> None:
     torch.manual_seed(0)
-    model = CVAE(_small_config(likelihood="cb", data="warp", warp_gamma=0.1)).eval()
     z, labels = torch.randn(5, 4), torch.arange(5)
-    lam = model.decode(z, labels)
-    expected = unwarp(torch.sigmoid(model.decode_logits(z, labels)), 0.1)
-    assert torch.allclose(lam, expected) and bool((lam >= 0).all()) and bool((lam <= 1).all())
-    plain = CVAE(_small_config(likelihood="cb", data="grey")).eval()
-    assert torch.allclose(plain.decode(z, labels), torch.sigmoid(plain.decode_logits(z, labels)))
+    bernoulli = CVAE(_small_config(likelihood="bernoulli", data="binarise")).eval()
+    assert torch.equal(bernoulli.decode(z, labels), torch.sigmoid(bernoulli.decode_logits(z, labels)))
+    gaussian = CVAE(_small_config(likelihood="gaussian", data="grey")).eval()
+    assert torch.equal(gaussian.decode(z, labels), torch.sigmoid(gaussian.decode_logits(z, labels)))
+    cb = CVAE(_small_config(likelihood="cb", data="grey")).eval()
+    assert torch.allclose(cb.decode(z, labels), continuous_bernoulli_mean(cb.decode_logits(z, labels)))
+    warped = CVAE(_small_config(likelihood="cb", data="warp", warp_gamma=0.1)).eval()
+    mean = continuous_bernoulli_mean(warped.decode_logits(z, labels))
+    assert torch.allclose(warped.decode(z, labels), (mean - 0.1) / 0.8)
+    # 均值在 (0, 1) 內，f_γ⁻¹ 可以把它映出 [0, 1]；decode 不夾，留給 §4.6 的 clamp 計數
+    warped.decoder = _ConstantLogits(50.0)
+    assert float(warped.decode(z, labels).max()) == pytest.approx((1 - 1 / 50 - 0.1) / 0.8, abs=1e-5)
+    warped.decoder = _ConstantLogits(-10.4)
+    assert float(warped.decode(z, labels).mean()) == pytest.approx((0.0961 - 0.1) / 0.8, abs=2e-3)
 
 
 class _FixedPosterior:

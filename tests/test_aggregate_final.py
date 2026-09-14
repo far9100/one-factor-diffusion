@@ -324,7 +324,7 @@ def test_ablation_records_separate_matrix_cells_from_kept_records(tmp_path, monk
         write_json(tmp_path / f"{cid}.json", {"cell_id": cid, "valid": True, "tstr": {"accuracy": 0.5}, "features": {"fd": 1.0, "prdc": {}}})
     records, extra = aggregate.ablation_records()
     assert set(records) == {in_matrix_id}
-    assert {e["cell_id"]: e["reason"] for e in extra} == {outside_id: "不在消融矩陣內", legacy_id: "舊模型名"}
+    assert {e["cell_id"]: e["reason"] for e in extra} == {outside_id: "不在消融矩陣內（λ 成像）", legacy_id: "舊模型名"}
 
 
 def test_ablation_tables_list_every_matrix_cell_with_base_reference_rows(tmp_path, monkeypatch) -> None:
@@ -333,6 +333,7 @@ def test_ablation_tables_list_every_matrix_cell_with_base_reference_rows(tmp_pat
     monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", tmp_path / "train")
     monkeypatch.setattr(aggregate, "VAE_LIKELIHOOD_DIR", tmp_path / "likelihood")
     monkeypatch.setattr(aggregate, "TABLES_DIR", tmp_path / "tables")
+    monkeypatch.setattr(aggregate, "SUPERSEDED_LAMBDA_DIR", tmp_path / "superseded")
     (tmp_path / "ablation").mkdir()
     done = _coverage_cell("cvae_bern_pixel_dz2", "prior", 1, "tau", 1.0, 0, 0.5)
     write_json(tmp_path / "ablation" / f"{done['cell_id']}.json", done)
@@ -348,6 +349,31 @@ def test_ablation_tables_list_every_matrix_cell_with_base_reference_rows(tmp_pat
     assert sum(r["is_reference"] == "0" for r in rows) == 47
     assert any(r["is_reference"] == "1" and r["model"] == "cvae_bern_pixel" for r in rows)
     assert {r["group"] for r in rows} == set(aggregate.ABLATION_GROUP_ORDER)
+
+
+def test_ablation_table_shows_the_lambda_rendering_next_to_the_decoder_mean(tmp_path, monkeypatch) -> None:
+    """CB 列的 λ 成像紀錄（superseded_lambda/）與矩陣裡同一格的均值成像並列；沒有舊紀錄時整節不出現。"""
+    for name in ("ABLATION_CELLS_DIR", "ABLATION_TRAIN_DIR", "TRAIN_RESULTS_DIR", "VAE_LIKELIHOOD_DIR", "TABLES_DIR"):
+        monkeypatch.setattr(aggregate, name, tmp_path / name.lower())
+    monkeypatch.setattr(aggregate, "SUPERSEDED_LAMBDA_DIR", tmp_path / "superseded")
+    md_path, _ = aggregate.write_ablation_tables([])
+    assert "CB 列的成像" not in md_path.read_text(encoding="utf-8")
+
+    cid = "cvae_bern_pixel_cbwarp-gmm1-tau1.0-s0"
+
+    def record(fd: float, coverage: float) -> dict:
+        return {"cell_id": cid, "valid": True, "tstr": {"accuracy": 0.97}, "trts": {"accuracy": 0.98},
+                "features": {"fd": fd, "prdc": {"density": 0.5, "coverage": coverage}}}
+
+    (tmp_path / "superseded").mkdir()
+    (tmp_path / "ablation_cells_dir").mkdir()
+    write_json(tmp_path / "superseded" / f"{cid}.json", record(43.87, 0.69))
+    write_json(tmp_path / "ablation_cells_dir" / f"{cid}.json", record(18.02, 0.914))
+    text = aggregate.write_ablation_tables([])[0].read_text(encoding="utf-8")
+    assert "### CB 列的成像：λ（論文慣例）→ 解碼器均值 μ(λ)" in text
+    assert "| `cvae_bern_pixel_cbwarp` | gmm |" in text
+    assert "43.87 → 18.02" in text and "0.690 → 0.914" in text
+    assert aggregate.is_continuous_bernoulli("cvae_cb_pixel") and not aggregate.is_continuous_bernoulli("cvae_bern_pixel_sigma")
 
 
 def test_vae_likelihood_table_handles_old_and_new_records(tmp_path, monkeypatch) -> None:

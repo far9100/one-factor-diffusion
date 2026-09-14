@@ -22,6 +22,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from genlab.baselines.vae import continuous_bernoulli_mean
 from genlab.config import VAEConfig
 from genlab.nn.blocks import normalization
 
@@ -151,16 +152,20 @@ class CVAE(nn.Module):
         return self.decoder(z, labels)
 
     def decode(self, z: Tensor, labels: Tensor) -> Tensor:
-        """解碼器參數 λ = σ(ℓ) ∈ (0, 1)：就是生成影像（§4.4），`to_pixels` 再映到 [-1, 1]。
+        """解碼器均值：生成影像與閘門的重建都用它（§4.4），`to_pixels` 再映到 [-1, 1]。
 
-        扭曲變體的似然在 f_γ(x) = γ + (1 − 2γ)x 的值域上打分，λ 也活在那裡；
-        這裡用 f_γ⁻¹ 映回原始的 [0, 1]，生成影像才與其他模型在同一個域。
+        Bernoulli 與高斯的均值是 σ(ℓ)；continuous Bernoulli 的均值不是 λ = σ(ℓ) 而是 μ(λ)
+        （Loaiza-Ganem & Cunningham 2019 Eq. 8；論文的圖展示的是 λ 本身）。2026-09-14-26 以前 CB 存的是 λ，
+        扭曲變體又對 λ 做 f_γ⁻¹，把影像夾成近乎二值。扭曲變體的似然在 f_γ(x) = γ + (1 − 2γ)x 上打分，
+        均值也活在那裡，這裡用 f_γ⁻¹ 映回原始的 [0, 1]；不在這裡夾，超出的部分交給 §4.6 唯一的 clamp，
+        `clip_fraction` 才看得到。
         """
-        lam = torch.sigmoid(self.decoder(z, labels))
+        logits = self.decoder(z, labels)
+        mean = continuous_bernoulli_mean(logits) if self.config.likelihood == "cb" else torch.sigmoid(logits)
         if self.config.data == "warp":
             gamma = self.config.warp_gamma
-            lam = ((lam - gamma) / (1.0 - 2.0 * gamma)).clamp(0.0, 1.0)
-        return lam
+            mean = (mean - gamma) / (1.0 - 2.0 * gamma)
+        return mean
 
     @staticmethod
     def reparameterise(mu: Tensor, logvar: Tensor, generator: torch.Generator | None = None) -> Tensor:

@@ -119,6 +119,25 @@ def log_c_from_lambda(lam: Tensor) -> Tensor:
     return torch.log(2.0 * torch.atanh(t) / t)
 
 
+CB_MEAN_SERIES_BOUND = 0.1
+
+
+def continuous_bernoulli_mean(logits: Tensor) -> Tensor:
+    """CB(σ(ℓ)) 的均值 μ(λ) = λ/(2λ − 1) + 1/(2 tanh⁻¹(1 − 2λ))（Loaiza-Ganem & Cunningham 2019 Eq. 8）。
+
+    CB 的均值不是 λ：論文 Prop. 5 說最大似然讓 μ(λ) 等於資料，所以解碼器對強度的預測是 μ(λ)。
+    以 logits 寫就是 [0, 1] 上截斷指數分布的均值 μ(ℓ) = 1/(1 − e^{−ℓ}) − 1/ℓ，且 μ(−ℓ) = 1 − μ(ℓ)；
+    |ℓ| < 0.1 時兩項各自發散、相減失去精度，改用級數 1/2 + ℓ/12 − ℓ³/720（誤差 O(ℓ⁵)）。
+    雙重 `where` 讓小 |ℓ| 的分支不會在另一支算出 inf。
+    """
+    small = logits.abs() < CB_MEAN_SERIES_BOUND
+    safe = torch.where(small, torch.ones_like(logits), logits.abs())
+    positive = -1.0 / torch.expm1(-safe) - 1.0 / safe
+    closed = torch.where(logits >= 0, positive, 1.0 - positive)
+    series = 0.5 + logits / 12.0 - logits.pow(3) / 720.0
+    return torch.where(small, series, closed)
+
+
 def continuous_bernoulli_log_prob(x: Tensor, logits: Tensor) -> Tensor:
     """log CB(x | σ(ℓ)) 逐張影像在像素上加總。x ∈ [0, 1]。
 
@@ -465,7 +484,9 @@ __all__ = [
     "aggregate_posterior_kl",
     "bernoulli_log_prob",
     "class_marginal",
+    "CB_MEAN_SERIES_BOUND",
     "continuous_bernoulli_log_prob",
+    "continuous_bernoulli_mean",
     "degenerate_likelihood_flag",
     "dequantise",
     "dynamic_binarise",

@@ -37,6 +37,8 @@ FIGURES_DIR = Path("figures")
 PHASE8_DIR = RESULTS_DIR / "phase8"
 ABLATION_CELLS_DIR = PHASE8_DIR / "ablation" / "cells"
 ABLATION_TRAIN_DIR = PHASE8_DIR / "ablation" / "train"
+# 2026-09-14-26 以前以 λ 成像的 CB 列格位（論文慣例，不是解碼器均值）；只搬不刪，消融表附對照。
+SUPERSEDED_LAMBDA_DIR = PHASE8_DIR / "ablation" / "superseded_lambda"
 VAE_LIKELIHOOD_DIR = PHASE8_DIR / "vae_likelihood"
 
 
@@ -395,6 +397,7 @@ __all__ = [
     "METADATA_KEYS",
     "PHASE8_DIR",
     "REFERENCE_DIR",
+    "SUPERSEDED_LAMBDA_DIR",
     "RESULTS_DIR",
     "SEED_KEYS",
     "TABLES_DIR",
