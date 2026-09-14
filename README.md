@@ -80,11 +80,11 @@ Python 3.12.13、torch 2.11.0+cu128、torchvision 0.26.0+cu128。
 uv run python scripts/env_check.py
 uv run python scripts/model_report.py --model ddpm_unet_pixel                 # → results/reference/unet_params.json
 uv run python scripts/model_report.py --model ddpm_dit_pixel --match-unet     # → results/reference/dit_matching.json
-uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --binarise | --all
+uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --binarise | --probe-null | --all
 uv run python scripts/train.py --model ddpm_unet_pixel --train-seed 0 [--resume]
 uv run python scripts/train_ae.py --train-seed 0
 uv run python scripts/train_vae.py --model cvae_bern_pixel --train-seed 0 [--resume] [--likelihood [--iwae-k K]]   # Phase 8，也接 §6 的變體
-uv run python scripts/train_gan.py --model cgan_sn_pixel --train-seed 0 [--resume]                     # Phase 8，也接 cgan_mlp2014_pixel 與消融變體
+uv run python scripts/train_gan.py --model cgan_sn_pixel --train-seed 0 [--resume] [--gate]            # Phase 8，也接 cgan_mlp2014_pixel 與消融變體；--gate 只重算 G-F(iii)
 uv run python scripts/sample.py --checkpoint checkpoints/ddpm_unet_pixel_s0.pt --sampler ddim --steps 50 --w 2.0 [--out PATH] [--model NAME]
 uv run python scripts/evaluate.py --cell ddpm_unet_pixel-ddim50-w2.0-s0 [--ablation]
 uv run python scripts/run_matrix.py --list | --dry-run | --run [--filter GLOB] | --missing [--ablation]

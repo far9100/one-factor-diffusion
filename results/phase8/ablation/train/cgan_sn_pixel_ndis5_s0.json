@@ -506,8 +506,20 @@
     "min": 6.070980769626658,
     "max": 6.9212460098315205,
     "mean": 6.443136807163046,
-    "ratio": 0.13196448649974263,
-    "threshold": 0.2,
+    "drift_b": 0.026070958030983214,
+    "threshold_b": 0.3495556734293204,
+    "base_threshold_b": 0.1,
+    "null_factor": 1.5,
+    "null_available": true,
+    "null_median_b": 0.08294422493414805,
+    "null_q95_b": 0.23303711561954696,
+    "ratio_a": 0.13196448649974263,
+    "null_median_a": 0.5668173219812869,
+    "null_q95_a": 0.9016740710737344,
+    "decides": "drift_b",
+    "informational": [
+      "ratio_a"
+    ],
     "passed": true
   },
   "metadata": {
@@ -846,5 +858,8 @@
     },
     "checkpoint": "checkpoints\\cgan_sn_pixel_ndis5_s0.pt",
     "generated_file": null
-  }
+  },
+  "probe_fd_floor": 5.994784973953756,
+  "probe_fd_last10_mean": 6.443136807163046,
+  "probe_uses_ema": true
 }

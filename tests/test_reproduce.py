@@ -58,6 +58,7 @@ def test_dry_run_lists_every_stage_in_order_with_an_eta() -> None:
     # Phase 8 的兩個階段：baselines 訓練三個家族並算 E 的似然，ablation 走登錄表的變體清單再跑消融矩陣。
     assert "train_gan.py --model cgan_sn_pixel" in result.stdout or "跳過 cgan_sn_pixel" in result.stdout
     assert "reference.py --binarise" in result.stdout
+    assert "reference.py --probe-null" in result.stdout
     assert "run_matrix.py --ablation --run" in result.stdout
     assert "cvae_bern_pixel_dz2" in result.stdout and "cgan_mlp2014_pixel_minimax" in result.stdout
 

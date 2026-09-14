@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -18,6 +19,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import torch
 
+from genlab.baselines.gan import (
+    FD_DRIFT_BASE_THRESHOLD,
+    FD_DRIFT_NULL_FACTOR,
+    FD_STABILITY_WINDOW,
+    PROBE_NULL_REPETITIONS,
+)
 from genlab.config import get_profile
 from genlab.data import load_split, per_class_subset
 from genlab.diffusion.latent import load_latent_wrapper
@@ -544,6 +551,108 @@ def build_binarise(profile, device: torch.device) -> int:
     return 0
 
 
+def probe_null_statistics(
+    reference_features: torch.Tensor,
+    pool_features: torch.Tensor,
+    *,
+    n_probe: int,
+    sequence_length: int,
+    repetitions: int,
+    ridge: float,
+    generator: torch.Generator,
+) -> dict:
+    """GAN 探針的 null 分布（§5 Phase 8 的 G-F(iii)；CHANGELOG 2026-09-14-20）。
+
+    參考集固定（與訓練時的探針相同：真實測試集的特徵），從 `pool_features`（其餘的真實影像）獨立抽
+    `sequence_length` 個 `n_probe` 張的子集、各算一次對參考集的 FD，得到一條「假 epoch 序列」——
+    一個完美的生成器在探針上也只能長這樣。對它算兩個統計量：A = (max − min)/mean（原門檻），
+    B = |mean(後半) − mean(前半)|/mean（漂移量）；重複 `repetitions` 次，回中位數與第 95 百分位。
+    實際的探針跨 epoch 共用同一批 z 與標籤，抖動比獨立抽樣小，所以這個 null 是保守的。
+    """
+    mu_ref, sigma_ref = feature_stats(reference_features, ridge=ridge)
+    n_pool = pool_features.shape[0]
+    half = sequence_length // 2
+    a_values: list[float] = []
+    b_values: list[float] = []
+    fd_values: list[float] = []
+    for _ in range(repetitions):
+        sequence = []
+        for _ in range(sequence_length):
+            index = torch.randperm(n_pool, generator=generator)[:n_probe].to(pool_features.device)
+            mu, sigma = feature_stats(pool_features[index], ridge=ridge)
+            sequence.append(frechet_distance(mu_ref, sigma_ref, mu, sigma))
+        mean = sum(sequence) / len(sequence)
+        a_values.append((max(sequence) - min(sequence)) / mean)
+        b_values.append(abs(sum(sequence[half:]) / (len(sequence) - half) - sum(sequence[:half]) / half) / mean)
+        fd_values.extend(sequence)
+
+    def quantile(values: list[float], p: float) -> float:
+        ordered = sorted(values)
+        k = min(len(ordered) - 1, max(0, int(math.ceil(p * len(ordered))) - 1))
+        return ordered[k]
+
+    fd_mean = sum(fd_values) / len(fd_values)
+    fd_std = (sum((v - fd_mean) ** 2 for v in fd_values) / max(len(fd_values) - 1, 1)) ** 0.5
+    return {
+        "n_probe": int(n_probe),
+        "sequence_length": int(sequence_length),
+        "repetitions": int(repetitions),
+        "fd_mean": fd_mean,
+        "fd_std": fd_std,
+        "statistic_a": {"median": quantile(a_values, 0.5), "q95": quantile(a_values, 0.95), "values": a_values},
+        "statistic_b": {"median": quantile(b_values, 0.5), "q95": quantile(b_values, 0.95), "values": b_values},
+    }
+
+
+def build_probe_null(profile, device: torch.device) -> int:
+    """`results/reference/probe_null.json`：GAN 探針（2,000 張對真實測試集）的 null 分布與 G-F(iii) 的門檻。
+
+    門檻 = max(0.10, 1.5 × q95_B)（作者 2026-09-14 的決定）：0.10 是看過三種子之後選的數字，
+    必須用 null 證明它在探針自己的雜訊之外，否則審稿人會問。
+    """
+    start = utc_timestamp()
+    cfg = profile.evaluation
+    n_probe = profile.gan.fd_probe_samples
+    train_split = load_split("train", device=device)
+    test_split = load_split("test", device=device)
+    judge = load_judge(profile.classifier, CHECKPOINT_DIR / "judge.pt", device)
+    with torch.no_grad():
+        reference = embed(judge, test_split.images)
+        pool = embed(judge, train_split.images)
+    seed_key = "probe_null"
+    stats = probe_null_statistics(
+        reference, pool, n_probe=n_probe, sequence_length=FD_STABILITY_WINDOW, repetitions=PROBE_NULL_REPETITIONS,
+        ridge=cfg.fd_ridge, generator=torch.Generator(device="cpu").manual_seed(derive_seed(seed_key)),
+    )
+    sanity_path = REFERENCE_DIR / "metric_sanity.json"
+    floor_2000 = (read_json(sanity_path).get("fd_floor") or {}).get("2000", {}).get("mean") if sanity_path.exists() else None
+    threshold_b = max(FD_DRIFT_BASE_THRESHOLD, FD_DRIFT_NULL_FACTOR * stats["statistic_b"]["q95"])
+    print(f"探針 null：{stats['repetitions']} 次 × {stats['sequence_length']} 個 {n_probe} 張子集對 {len(test_split)} 張測試集，"
+          f"FD {stats['fd_mean']:.3f} ± {stats['fd_std']:.3f}（2,000 對 2,000 的地板 {floor_2000}）")
+    print(f"  A = (max − min)/mean：中位數 {stats['statistic_a']['median']:.4f}，q95 {stats['statistic_a']['q95']:.4f}（資訊欄）")
+    print(f"  B = |mean(後 5) − mean(前 5)|/mean：中位數 {stats['statistic_b']['median']:.4f}，q95 {stats['statistic_b']['q95']:.4f}")
+    print(f"  G-F(iii) 的門檻 = max({FD_DRIFT_BASE_THRESHOLD}, {FD_DRIFT_NULL_FACTOR} × q95_B) = {threshold_b:.4f}")
+    payload = {
+        "kind": "probe_null",
+        **stats,
+        "reference": {"split": "test", "n": int(len(test_split)), "note": "與訓練時的 FDProbe 相同：judge 特徵、真實測試集全體"},
+        "pool": {"split": "train", "n": int(len(train_split))},
+        "fd_floor_2000_vs_2000": floor_2000,
+        "base_threshold_b": FD_DRIFT_BASE_THRESHOLD,
+        "null_factor": FD_DRIFT_NULL_FACTOR,
+        "threshold_b": threshold_b,
+        "seed_key": seed_key,
+        "seed": derive_seed(seed_key),
+        "metadata": metadata_block(start_timestamp=start, config=profile),
+    }
+    if profile.smoke:
+        print("\nsmoke 模式：不寫入 JSON")
+        return 0
+    write_json(REFERENCE_DIR / "probe_null.json", payload, overwrite=True)
+    print(f"已寫入 {REFERENCE_DIR / 'probe_null.json'}")
+    return 0
+
+
 def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="產生參考數值")
@@ -552,12 +661,13 @@ def main() -> int:
     parser.add_argument("--sanity", action="store_true")
     parser.add_argument("--floors", action="store_true")
     parser.add_argument("--binarise", action="store_true", help="E 家族的兩個參考數字（二值化的域偏移地板與 TSTR 天花板）")
+    parser.add_argument("--probe-null", action="store_true", help="GAN 探針的 null 分布與 G-F(iii) 的門檻")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
 
-    if not (args.judge or args.ceiling or args.sanity or args.floors or args.binarise or args.all):
-        parser.error("至少要指定 --judge、--ceiling、--sanity、--floors、--binarise 或 --all 其中之一")
+    if not (args.judge or args.ceiling or args.sanity or args.floors or args.binarise or args.probe_null or args.all):
+        parser.error("至少要指定 --judge、--ceiling、--sanity、--floors、--binarise、--probe-null 或 --all 其中之一")
 
     profile = get_profile(args.smoke)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -581,6 +691,8 @@ def main() -> int:
         steps.append(("sanity", build_sanity))
     if args.binarise or args.all:
         steps.append(("binarise", build_binarise))
+    if args.probe_null or args.all:
+        steps.append(("probe_null", build_probe_null))
 
     for name, build in steps:
         print(f"\n=== {name} ===")

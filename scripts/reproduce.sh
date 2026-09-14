@@ -172,6 +172,8 @@ stage_reference() {
   run uv run python scripts/reference.py --floors
   # Phase 8：E 家族的兩個參考數字（二值化的域偏移地板與 TSTR 天花板）
   run uv run python scripts/reference.py --binarise
+  # Phase 8：GAN 探針的 null 分布與閘門 G-F(iii) 的門檻（CPU 幾十秒；train_gan.py 讀它）
+  run uv run python scripts/reference.py --probe-null
 }
 
 # 依模型名挑訓練腳本：VAE 走 train_vae.py，GAN 走 train_gan.py（登錄表的家族）。

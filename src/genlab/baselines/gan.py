@@ -107,9 +107,68 @@ def momentum_at(config: GANConfig, step: int, total_steps: int) -> float:
     return config.momentum_start + (config.momentum_end - config.momentum_start) * fraction
 
 
+# --------------------------------------------------------------------------------------
+# 探針 FD 的收斂統計量（§5 Phase 8 的 G-F(iii)）
+# --------------------------------------------------------------------------------------
+
+FD_STABILITY_WINDOW = 10
+FD_DRIFT_BASE_THRESHOLD = 0.10
+FD_DRIFT_NULL_FACTOR = 1.5
+PROBE_NULL_REPETITIONS = 200
+
+
+def fd_stability_statistics(fd_curve, null: dict | None = None) -> dict | None:  # noqa: ANN001
+    """最後 `FD_STABILITY_WINDOW` 個 epoch 的探針 FD：判定用漂移量 B，原統計量 A 只作資訊欄。
+
+    B = |mean(後半) − mean(前半)| / mean(視窗)，門檻 max(0.10, 1.5 × q95_B)，q95_B 是同一個統計量在探針
+    null 分布（`results/reference/probe_null.json`，參考集固定、獨立抽的真實子集當假 epoch 序列）下的
+    第 95 百分位；沒有 null 時用 0.10 並標明。A = (max − min)/mean 與它的 q95 一起記，不判定。
+    2026-09-14 改定的理由：探針 FD 收斂後落在自己的有限樣本地板上，A 量到的是抽樣抖動，模型越好、
+    FD 越貼地板、相對抖動越大，原門檻等於懲罰好模型；收斂的意思是沒有趨勢，B 量的正是趨勢。
+    """
+    if not fd_curve or len(fd_curve) < FD_STABILITY_WINDOW:
+        return None
+    window = [float(v) for v in fd_curve[-FD_STABILITY_WINDOW:]]
+    mean = sum(window) / len(window)
+    half = len(window) // 2
+    if mean <= 0:
+        drift, ratio = float("inf"), float("inf")
+    else:
+        drift = abs(sum(window[half:]) / (len(window) - half) - sum(window[:half]) / half) / mean
+        ratio = (max(window) - min(window)) / mean
+    stat_b = (null or {}).get("statistic_b") or {}
+    stat_a = (null or {}).get("statistic_a") or {}
+    q95_b = stat_b.get("q95")
+    threshold = max(FD_DRIFT_BASE_THRESHOLD, FD_DRIFT_NULL_FACTOR * q95_b) if q95_b is not None else FD_DRIFT_BASE_THRESHOLD
+    return {
+        "window": FD_STABILITY_WINDOW,
+        "min": min(window),
+        "max": max(window),
+        "mean": mean,
+        "drift_b": drift,
+        "threshold_b": threshold,
+        "base_threshold_b": FD_DRIFT_BASE_THRESHOLD,
+        "null_factor": FD_DRIFT_NULL_FACTOR,
+        "null_available": q95_b is not None,
+        "null_median_b": stat_b.get("median"),
+        "null_q95_b": q95_b,
+        "ratio_a": ratio,
+        "null_median_a": stat_a.get("median"),
+        "null_q95_a": stat_a.get("q95"),
+        "decides": "drift_b",
+        "informational": ["ratio_a"],
+        "passed": bool(drift <= threshold),
+    }
+
+
 __all__ = [
     "DLoss",
+    "FD_DRIFT_BASE_THRESHOLD",
+    "FD_DRIFT_NULL_FACTOR",
+    "FD_STABILITY_WINDOW",
     "GLoss",
+    "PROBE_NULL_REPETITIONS",
+    "fd_stability_statistics",
     "hinge_d_loss",
     "hinge_g_loss",
     "learning_rate_at",

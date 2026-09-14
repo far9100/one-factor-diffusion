@@ -7,8 +7,11 @@ standing statistics。checkpoint 的 `ema` 是 G-EMA（F0 沒有 EMA 時就是�
 與 `figures.py` 讀 GAN 的方式與讀其他網路完全相同。
 
 探針需要 `checkpoints/judge.pt`；冒煙模式略過探針（`fd_curve` 為 null）。閘門 G-F（§5）看的是格位的
-TRTS、逐類 coverage 與 `fd_curve` 最後 10 個 epoch 的 (max − min)/mean，前兩項要等格位評估之後才有，
-所以這支只印出第三項，不下判定。
+TRTS、逐類 coverage 與 `fd_curve` 最後 10 個 epoch 的漂移量 B = |mean(後 5) − mean(前 5)|/mean，門檻
+max(0.10, 1.5 × q95_B)，q95_B 來自 `results/reference/probe_null.json`（`reference.py --probe-null`）；
+前兩項要等格位評估之後才有，所以這支只印出第三項與它的判定，原統計量 A = (max − min)/mean 一起印、
+只作資訊欄。`--gate` 不訓練，只用既有摘要裡的 `fd_curve` 重算第三項並寫回摘要（2026-09-14 改定門檻
+時補算先前訓練的網路用的就是它）。
 """
 
 from __future__ import annotations
@@ -22,22 +25,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import torch
 
 from genlab import registry
+from genlab.baselines.gan import FD_STABILITY_WINDOW, fd_stability_statistics
 from genlab.config import get_profile
 from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
 from genlab.eval.classifier_metrics import load_judge
 from genlab.matrix import VARIANTS, base_model, known_models
 from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR
 from genlab.training_gan import FDProbe, sample_z, to_pixels, train_gan
-from genlab.utils import derive_seed, metadata_block, save_image_grid, setup_runtime, utc_timestamp, write_json
+from genlab.utils import (
+    REFERENCE_DIR,
+    derive_seed,
+    metadata_block,
+    read_json,
+    save_image_grid,
+    setup_runtime,
+    utc_timestamp,
+    write_json,
+)
 
 # 這支能訓練的名字：兩個 GAN 基底模型與它們有訓練的變體（登錄表說家族是 gan 的都算）。
 GAN_MODELS = tuple(
     name for name in known_models()
     if registry.spec(name).family == "gan" and (name not in VARIANTS or VARIANTS[name].trained)
 )
-# 閘門 G-F(iii) 看的視窗（§5 Phase 8）：最後 10 個 epoch 的探針 FD 的 (max − min)/mean 不超過 0.20。
-FD_STABILITY_WINDOW = 10
-FD_STABILITY_MAX = 0.20
 
 
 def gan_config(model_name: str, profile):  # noqa: ANN001
@@ -45,15 +55,68 @@ def gan_config(model_name: str, profile):  # noqa: ANN001
     return profile.gan2014 if base_model(model_name) == "cgan_mlp2014_pixel" else profile.gan
 
 
-def fd_stability(fd_curve: list[float] | None) -> dict | None:
-    """最後 `FD_STABILITY_WINDOW` 個 epoch 的探針 FD 的 (max − min)/mean；不足視窗長度就回 None。"""
-    if not fd_curve or len(fd_curve) < FD_STABILITY_WINDOW:
-        return None
-    window = fd_curve[-FD_STABILITY_WINDOW:]
-    mean = sum(window) / len(window)
-    ratio = (max(window) - min(window)) / mean if mean > 0 else float("inf")
-    return {"window": FD_STABILITY_WINDOW, "min": min(window), "max": max(window), "mean": mean,
-            "ratio": ratio, "threshold": FD_STABILITY_MAX, "passed": bool(ratio <= FD_STABILITY_MAX)}
+def probe_references(reference_dir: Path = REFERENCE_DIR) -> tuple[dict | None, float | None]:
+    """G-F(iii) 的兩個參考：`probe_null.json`（null 分布與門檻；沒有就是 None）與 2,000 對 2,000 的 FD 地板。
+
+    地板先從 `probe_null.json` 讀（它抄了一份），沒有再退到 `metric_sanity.json` 的 `fd_floor["2000"]`。
+    """
+    null_path = reference_dir / "probe_null.json"
+    null = read_json(null_path) if null_path.exists() else None
+    floor = null.get("fd_floor_2000_vs_2000") if null is not None else None
+    if floor is None:
+        sanity_path = reference_dir / "metric_sanity.json"
+        if sanity_path.exists():
+            floor = ((read_json(sanity_path).get("fd_floor") or {}).get("2000") or {}).get("mean")
+    return null, floor
+
+
+def fd_stability(fd_curve: list[float] | None, null: dict | None = None) -> dict | None:
+    """`baselines.gan.fd_stability_statistics` 的別名：判定用 B（漂移量），A 只作資訊欄。"""
+    return fd_stability_statistics(fd_curve, null)
+
+
+def probe_fields(fd_curve: list[float] | None, cfg, *, null: dict | None, floor: float | None) -> dict:  # noqa: ANN001
+    """寫進訓練摘要的四個探針欄位（§4.5）：`fd_stability`、`probe_fd_floor`、`probe_fd_last10_mean`、`probe_uses_ema`。
+
+    `probe_uses_ema`：探針一律吃 `ema.shadow`；F 的 EMA 是 0.999，F0 的 `ema_decay = 0` 讓 shadow 每步等於
+    現行權重，所以 F0 記 False——欄位說的是探針量到的是不是平均過的生成器。
+    """
+    stability = fd_stability(fd_curve, null)
+    last = [float(v) for v in fd_curve[-FD_STABILITY_WINDOW:]] if fd_curve else []
+    return {
+        "fd_stability": stability,
+        "probe_fd_floor": floor,
+        "probe_fd_last10_mean": (sum(last) / len(last)) if len(last) == FD_STABILITY_WINDOW else None,
+        "probe_uses_ema": bool(cfg.ema_decay > 0),
+    }
+
+
+def print_stability(fields: dict) -> None:
+    """G-F(iii) 的三行：視窗均值對地板、判定用的 B 與門檻、資訊欄的 A。"""
+    stability = fields["fd_stability"]
+    if stability is None:
+        print(f"G-F(iii)     : fd_curve 不足 {FD_STABILITY_WINDOW} 個 epoch，不判定")
+        return
+    floor = fields["probe_fd_floor"]
+    floor_text = f"{floor:.2f}" if floor is not None else "未知"
+    q95_b = stability["null_q95_b"]
+    q95_a = stability["null_q95_a"]
+    null_text = f"q95_B {q95_b:.4f}" if q95_b is not None else "沒有 probe_null.json，門檻退到 0.10"
+    verdict = "通過" if stability["passed"] else "未通過"
+    print(
+        f"G-F(iii)     : 最後 {stability['window']} 個 epoch 的探針 FD 均值 {stability['mean']:.3f}"
+        f"（2,000 對 2,000 的地板 {floor_text}；探針 2,000 對 10,000，不與格位比較）"
+    )
+    print(
+        f"               B = |mean(後半) − mean(前半)|/mean = {stability['drift_b']:.4f}，"
+        f"門檻 max({stability['base_threshold_b']}, {stability['null_factor']} × q95_B) = {stability['threshold_b']:.4f}"
+        f"（{null_text}）：{verdict}"
+    )
+    print(
+        f"               A = (max − min)/mean = {stability['ratio_a']:.4f}"
+        + (f"（null 的 q95 {q95_a:.4f}）" if q95_a is not None else "")
+        + "：資訊欄，不判定"
+    )
 
 
 def main() -> int:
@@ -63,6 +126,7 @@ def main() -> int:
     parser.add_argument("--train-seed", type=int, required=True, choices=[0, 1, 2])
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--gate", action="store_true", help="只用既有摘要的 fd_curve 重算閘門 G-F(iii) 的統計量並寫回，不訓練")
     args = parser.parse_args()
 
     start = utc_timestamp()
@@ -70,6 +134,25 @@ def main() -> int:
     cfg = gan_config(args.model, profile)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     run_name = f"smoke_{args.model}" if args.smoke else args.model
+    summary_path = registry.train_summary_path(args.model, args.train_seed)
+
+    if args.gate:
+        # 同一條 fd_curve 的重新判定寫回既有的摘要（摘要本來就是可覆寫的紀錄）。
+        print("=== 閘門 G-F(iii) ===")
+        print(f"argv        : {' '.join(sys.argv)}")
+        print(f"model       : {args.model}，train_seed {args.train_seed}")
+        if args.smoke or summary_path is None or not summary_path.exists():
+            print(f"沒有摘要可以重算：{summary_path}")
+            return 1
+        summary = read_json(summary_path)
+        null, floor = probe_references()
+        fields = probe_fields(summary.get("fd_curve"), cfg, null=null, floor=floor)
+        print_stability(fields)
+        summary.update(fields)
+        write_json(summary_path, summary, overwrite=True)
+        print(f"已把 G-F(iii) 的統計量寫回 {summary_path}")
+        stability = fields["fd_stability"]
+        return 0 if stability is None or stability["passed"] else 1
 
     print("=== 設定 ===")
     print(f"argv        : {' '.join(sys.argv)}")
@@ -115,7 +198,6 @@ def main() -> int:
         images = from_uint8(to_uint8(to_pixels(ema_model(snapshot_z, snapshot_labels), ema_model)))
         save_image_grid(images, snapshot_dir / f"epoch_{epoch}.png", nrow=4)
 
-    summary_path = registry.train_summary_path(args.model, args.train_seed)
     print("\n=== 訓練 ===")
     summary = train_gan(
         config=cfg,
@@ -129,7 +211,8 @@ def main() -> int:
         snapshot_fn=snapshot_fn,
         probe=probe,
     )
-    stability = fd_stability(summary["fd_curve"])
+    null, floor = probe_references()
+    fields = probe_fields(summary["fd_curve"], cfg, null=null, floor=floor)
 
     print("\n=== 結果 ===")
     print(f"params G     : {summary['params']:,}")
@@ -142,11 +225,7 @@ def main() -> int:
         print(f"peak vram    : {summary['peak_vram_bytes'] / 2**30:.2f} GiB")
     if summary["fd_curve"]:
         print(f"fd probe     : 第 1 個 epoch {summary['fd_curve'][0]:.2f} → 最後 {summary['fd_curve'][-1]:.2f}（2,000 對 10,000，不與格位比較）")
-    if stability is not None:
-        print(
-            f"G-F(iii)     : 最後 {stability['window']} 個 epoch 的 (max − min)/mean = {stability['ratio']:.3f}"
-            f"（門檻 {stability['threshold']}）：{'通過' if stability['passed'] else '未通過'}"
-        )
+        print_stability(fields)
     print(f"standing     : {summary['standing_stats']}")
     print(f"snapshots    : epochs {list(summary['snapshot_epochs'])} → {snapshot_dir}")
     print(f"checkpoint   : {summary['checkpoint']}")
@@ -162,7 +241,7 @@ def main() -> int:
         "architecture": cfg.architecture,
         "loss": cfg.loss,
         "optimizer": cfg.optimizer,
-        "fd_stability": stability,
+        **fields,
         "metadata": metadata_block(
             start_timestamp=start,
             config=profile,
