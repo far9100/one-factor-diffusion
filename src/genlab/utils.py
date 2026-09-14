@@ -37,9 +37,15 @@ FIGURES_DIR = Path("figures")
 PHASE8_DIR = RESULTS_DIR / "phase8"
 ABLATION_CELLS_DIR = PHASE8_DIR / "ablation" / "cells"
 ABLATION_TRAIN_DIR = PHASE8_DIR / "ablation" / "train"
-# 2026-09-14-26 以前以 λ 成像的 CB 列格位（論文慣例，不是解碼器均值）；只搬不刪，消融表附對照。
+# 2026-09-14-26 以前以 λ 成像的 CB 列格位（論文慣例，不是解碼器均值），同一個 id 已經以均值成像重跑；只搬不刪，消融表附對照。
 SUPERSEDED_LAMBDA_DIR = PHASE8_DIR / "ablation" / "superseded_lambda"
 VAE_LIKELIHOOD_DIR = PHASE8_DIR / "vae_likelihood"
+# 不屬於任何矩陣的紀錄（plan.md §4.8，Phase 9 任務 1）：舊主設定 `cvae_cb_pixel` 在 E-lik 格位以外的 λ 成像格位，
+# 以及舊變體 `cvae_cb_pixel_bern` 的格位、訓練摘要與似然。依「不刪除、只搬移」保留；`aggregate.py` 列出、不進統計。
+ARCHIVE_DIR = PHASE8_DIR / "archive"
+ARCHIVE_CELLS_DIR = ARCHIVE_DIR / "cells"
+ARCHIVE_TRAIN_DIR = ARCHIVE_DIR / "train"
+ARCHIVE_LIKELIHOOD_DIR = ARCHIVE_DIR / "vae_likelihood"
 
 
 # --------------------------------------------------------------------------------------
@@ -391,6 +397,10 @@ def timed(label: str = "") -> Iterator[dict[str, float]]:
 __all__ = [
     "ABLATION_CELLS_DIR",
     "ABLATION_TRAIN_DIR",
+    "ARCHIVE_CELLS_DIR",
+    "ARCHIVE_DIR",
+    "ARCHIVE_LIKELIHOOD_DIR",
+    "ARCHIVE_TRAIN_DIR",
     "CELLS_DIR",
     "ClipStats",
     "FIGURES_DIR",

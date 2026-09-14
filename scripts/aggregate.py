@@ -52,6 +52,8 @@ from genlab.matrix import (
 from genlab.utils import (
     ABLATION_CELLS_DIR,
     ABLATION_TRAIN_DIR,
+    ARCHIVE_CELLS_DIR,
+    ARCHIVE_LIKELIHOOD_DIR,
     CELLS_DIR,
     FIGURES_DIR,
     REFERENCE_DIR,
@@ -1553,11 +1555,14 @@ def write_csv_table(path: Path, header: list[str], rows: list[list]) -> Path:
 
 
 def likelihood_rows() -> list[dict]:
-    """`results/phase8/vae_likelihood/*.json` 每份一列；Phase 8 前半寫出的檔沒有分項與聚合後驗 KL，用 None。"""
+    """`results/phase8/vae_likelihood/*.json` 每份一列，歸檔的 `results/phase8/archive/vae_likelihood/*.json` 也列並標 `archived`；
+    Phase 8 前半寫出的檔沒有分項與聚合後驗 KL，用 None。"""
     rows = []
-    for data in load_json_dir(VAE_LIKELIHOOD_DIR):
+    sources = [(data, False) for data in load_json_dir(VAE_LIKELIHOOD_DIR)]
+    sources += [(data, True) for data in load_json_dir(ARCHIVE_LIKELIHOOD_DIR)]
+    for data, archived in sources:
         rows.append({
-            "model": data.get("model"), "train_seed": data.get("train_seed"), "k": data.get("k"),
+            "model": data.get("model"), "train_seed": data.get("train_seed"), "k": data.get("k"), "archived": archived,
             "data": data.get("data") or ("binarise" if data.get("binarised") else "grey"),
             "likelihood": data.get("likelihood"),
             "elbo": data.get("elbo_true_label"), "reconstruction": data.get("reconstruction_true_label"),
@@ -1575,7 +1580,7 @@ def write_vae_likelihood_table(rows: list[dict]) -> Path:
     header = ["模型", "種子", "資料", "似然", "k", "ELBO", "重建", "KL", "IWAE", "IWAE 類別邊際", "NLL 類別邊際",
               "聚合後驗 KL（每類平均／合併）", "秒"]
     body = [[
-        f"`{r['model']}`", str(r["train_seed"]), str(r["data"]), str(r["likelihood"]), str(r["k"]),
+        f"`{r['model']}`" + ("（歸檔）" if r.get("archived") else ""), str(r["train_seed"]), str(r["data"]), str(r["likelihood"]), str(r["k"]),
         num(r["elbo"], ".2f"), num(r["reconstruction"], ".2f"), num(r["kl"], ".2f"), num(r["iwae"], ".2f"),
         num(r["iwae_class_marginal"], ".2f"), num(r["nll_class_marginal"], ".2f"),
         f"{num(r['aggregate_kl_mean'], '.2f')} / {num(r['aggregate_kl_pooled'], '.2f')}", num(r["seconds"], ".0f"),
@@ -1587,6 +1592,8 @@ def write_vae_likelihood_table(rows: list[dict]) -> Path:
         "聚合後驗 KL 是訓練集上每類以對角高斯近似的 q_agg(z | y) 對 N(0, I) 的 KL（每類平均／十類合併），",
         "它解釋「先驗取樣為什麼壞、事後密度取樣為什麼好」。**數字只在同一種資料表示法內可比**：Bernoulli 配動態二值化的",
         "NLL 可與文獻對照；continuous Bernoulli 在灰階資料上的值為正且沒有上界（plan.md §4.4）；去量化與扭曲各是另一個域。",
+        *(["標「歸檔」的列來自 `results/phase8/archive/vae_likelihood/`：不屬於任何矩陣的舊變體，依「不刪除、只搬移」保留（plan.md §4.8）。"]
+          if any(r.get("archived") for r in rows) else []),
         "",
         *(md_table(header, body) if body else ["（尚無似然紀錄。）"]),
     ]
@@ -1643,27 +1650,31 @@ def overrides_text(model: str) -> str:
 def ablation_records() -> tuple[dict[str, dict], list[dict]]:
     """回 (矩陣內格位的 {cell_id: JSON}, 矩陣外的紀錄)。
 
-    矩陣外的紀錄不刪、只列出（§2.4 第 3 條與 2026-09-14 的決定）：搬過來的舊主設定的其餘格位，
-    以及名字已經不在登錄表裡的舊變體（`cvae_cb_pixel_bern`）。
+    矩陣外的紀錄不刪、只列出（§2.4 第 3 條與 2026-09-14 的決定）。Phase 9 任務 1 把它們從 `ablation/cells/` 搬到
+    `results/phase8/archive/cells/`：舊主設定 `cvae_cb_pixel` 在 E-lik 格位以外的其餘格位，以及名字已經不在登錄表裡的
+    舊變體（`cvae_cb_pixel_bern`）。兩個目錄都讀：`ablation/cells/` 裡若又出現矩陣外的 JSON，照樣列出而不是默默略過。
     """
     matrix_ids = {c.cell_id for c in build_ablation_matrix()}
     in_matrix: dict[str, dict] = {}
     extra: list[dict] = []
-    for data in load_json_dir(ABLATION_CELLS_DIR):
+    sources = [(data, False) for data in load_json_dir(ABLATION_CELLS_DIR)]
+    sources += [(data, True) for data in load_json_dir(ARCHIVE_CELLS_DIR)]
+    for data, archived in sources:
         cell_id = data.get("cell_id")
+        prefix = "歸檔：" if archived else ""
         try:
             parse_cell_id(cell_id)
         except (ValueError, TypeError):
-            extra.append({"cell_id": cell_id, "reason": "舊模型名", "data": data})
+            extra.append({"cell_id": cell_id, "reason": prefix + "舊模型名", "data": data})
             continue
-        if cell_id in matrix_ids:
+        if cell_id in matrix_ids and not archived:
             in_matrix[cell_id] = data
-        else:
-            reason = "不在消融矩陣內"
-            if is_continuous_bernoulli(parse_cell_id(cell_id).model):
-                # 矩陣外的 CB 紀錄都產生於 2026-09-14-26 以前，影像是 λ 而不是解碼器均值
-                reason += "（λ 成像）"
-            extra.append({"cell_id": cell_id, "reason": reason, "data": data})
+            continue
+        reason = prefix + ("與矩陣格位同 id" if cell_id in matrix_ids else "不在消融矩陣內")
+        if is_continuous_bernoulli(parse_cell_id(cell_id).model):
+            # 矩陣外的 CB 紀錄都產生於 2026-09-14-26 以前，影像是 λ 而不是解碼器均值
+            reason += "（λ 成像）"
+        extra.append({"cell_id": cell_id, "reason": reason, "data": data})
     return in_matrix, extra
 
 
@@ -1685,7 +1696,7 @@ def e_lik_rendering_rows(ablation: dict[str, dict]) -> list[list[str]]:
             return f"{num(dig(old, path_), spec)} → {num(dig(new, path_), spec)}"
 
         rows.append([
-            f"`{parsed.model}`", parsed.sampler, pair("tstr.accuracy", ".4f"), pair("trts.accuracy", ".4f"),
+            f"`{parsed.model}`", parsed.sampler, str(parsed.train_seed), pair("tstr.accuracy", ".4f"), pair("trts.accuracy", ".4f"),
             pair("features.fd", ".2f"), pair("features.prdc.density", ".3f"), pair("features.prdc.coverage", ".3f"),
         ])
     return rows
@@ -1791,10 +1802,10 @@ def write_ablation_tables(main_cells: list[dict]) -> tuple[Path, Path]:
             "### CB 列的成像：λ（論文慣例）→ 解碼器均值 μ(λ)",
             "",
             "continuous Bernoulli 的均值不是 λ（Loaiza-Ganem & Cunningham 2019 Eq. 8；論文的圖展示的是 λ）。2026-09-14-26 以前",
-            "CB 三列存的是 λ，扭曲變體又對 λ 做 f_γ⁻¹，影像被夾成近乎二值；那六份紀錄搬到 `results/phase8/ablation/superseded_lambda/`，",
-            "矩陣裡現在是均值成像。每格是「λ → μ(λ)」，生成種子與擬合種子相同，只換成像。",
+            f"CB 三列存的是 λ，扭曲變體又對 λ 做 f_γ⁻¹，影像被夾成近乎二值；那 {len(rendering_rows)} 份紀錄搬到 `results/phase8/ablation/superseded_lambda/`，",
+            "矩陣裡現在是均值成像。每格是「λ → μ(λ)」，生成種子與擬合種子相同，只換成像；「→ —」表示同 id 的均值成像格位還沒有紀錄。",
             "",
-            *md_table(["變體", "取樣器", "TSTR", "TRTS", "FD", "density", "coverage"], rendering_rows),
+            *md_table(["變體", "取樣器", "種子", "TSTR", "TRTS", "FD", "density", "coverage"], rendering_rows),
             "",
         ]
     lines += [
@@ -1807,9 +1818,10 @@ def write_ablation_tables(main_cells: list[dict]) -> tuple[Path, Path]:
             "",
             "## 矩陣之外的紀錄",
             "",
-            "這些 JSON 在 `results/phase8/ablation/cells/` 裡但不屬於 §6 的矩陣：2026-09-14 從主矩陣搬來的舊主設定 `cvae_cb_pixel`",
-            "的其餘格位（τ 掃描與種子 1、2）與舊變體名的格位。依「不刪除、只搬移」保留；不進任何表與圖的統計。",
-            "CB 的這些紀錄都是 λ 成像（2026-09-14-26 以前），與矩陣裡均值成像的 CB 列不可直接比較。",
+            "這些 JSON 不屬於 §6 的矩陣，Phase 9 任務 1 把它們搬到 `results/phase8/archive/cells/`（原因欄標「歸檔」）：2026-09-14",
+            "從主矩陣搬來的舊主設定 `cvae_cb_pixel` 在 E-lik 格位以外的其餘格位（τ 掃描與 gauss）與舊變體名的格位。",
+            "依「不刪除、只搬移」保留；不進任何表與圖的統計。CB 的這些紀錄都是 λ 成像（2026-09-14-26 以前），",
+            "與矩陣裡均值成像的 CB 列不可直接比較；與 E-lik 格位同 id 的 λ 成像紀錄在 `superseded_lambda/`，見上面的成像對照。",
             "",
             *md_table(["cell_id", "原因", "valid", *[m[0] for m in ABLATION_METRICS]],
                       [[f"`{e['cell_id']}`", e["reason"], *_metric_cells(e["data"])] for e in extra]),

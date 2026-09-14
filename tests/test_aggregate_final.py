@@ -332,16 +332,25 @@ def test_ablation_group_covers_every_variant() -> None:
 
 
 def test_ablation_records_separate_matrix_cells_from_kept_records(tmp_path, monkeypatch) -> None:
-    """搬過來的舊主設定格位與舊變體名的格位都留著，但只有矩陣內的進表。"""
-    monkeypatch.setattr(aggregate, "ABLATION_CELLS_DIR", tmp_path)
+    """歸檔的舊主設定格位與舊變體名的格位都列出並標「歸檔」；ablation/cells/ 裡的矩陣外 JSON 也列出；只有矩陣內的進表。"""
+    monkeypatch.setattr(aggregate, "ABLATION_CELLS_DIR", tmp_path / "cells")
+    monkeypatch.setattr(aggregate, "ARCHIVE_CELLS_DIR", tmp_path / "archive")
     in_matrix_id = "cvae_cb_pixel-prior1-tau1.0-s0"
+    stray_id = "cvae_cb_pixel-prior1-tau0.5-s1"
     outside_id = "cvae_cb_pixel-prior1-tau0.5-s2"
     legacy_id = "cvae_cb_pixel_bern-prior1-tau1.0-s0"
-    for cid in (in_matrix_id, outside_id, legacy_id):
-        write_json(tmp_path / f"{cid}.json", {"cell_id": cid, "valid": True, "tstr": {"accuracy": 0.5}, "features": {"fd": 1.0, "prdc": {}}})
+    for directory, ids in (("cells", (in_matrix_id, stray_id)), ("archive", (outside_id, legacy_id))):
+        (tmp_path / directory).mkdir()
+        for cid in ids:
+            write_json(tmp_path / directory / f"{cid}.json",
+                       {"cell_id": cid, "valid": True, "tstr": {"accuracy": 0.5}, "features": {"fd": 1.0, "prdc": {}}})
     records, extra = aggregate.ablation_records()
     assert set(records) == {in_matrix_id}
-    assert {e["cell_id"]: e["reason"] for e in extra} == {outside_id: "不在消融矩陣內（λ 成像）", legacy_id: "舊模型名"}
+    assert {e["cell_id"]: e["reason"] for e in extra} == {
+        stray_id: "不在消融矩陣內（λ 成像）",
+        outside_id: "歸檔：不在消融矩陣內（λ 成像）",
+        legacy_id: "歸檔：舊模型名",
+    }
 
 
 def test_ablation_tables_list_every_matrix_cell_with_base_reference_rows(tmp_path, monkeypatch) -> None:
@@ -351,6 +360,7 @@ def test_ablation_tables_list_every_matrix_cell_with_base_reference_rows(tmp_pat
     monkeypatch.setattr(aggregate, "VAE_LIKELIHOOD_DIR", tmp_path / "likelihood")
     monkeypatch.setattr(aggregate, "TABLES_DIR", tmp_path / "tables")
     monkeypatch.setattr(aggregate, "SUPERSEDED_LAMBDA_DIR", tmp_path / "superseded")
+    monkeypatch.setattr(aggregate, "ARCHIVE_CELLS_DIR", tmp_path / "archive")
     (tmp_path / "ablation").mkdir()
     done = _coverage_cell("cvae_bern_pixel_dz2", "prior", 1, "tau", 1.0, 0, 0.5)
     write_json(tmp_path / "ablation" / f"{done['cell_id']}.json", done)
@@ -370,7 +380,7 @@ def test_ablation_tables_list_every_matrix_cell_with_base_reference_rows(tmp_pat
 
 def test_ablation_table_shows_the_lambda_rendering_next_to_the_decoder_mean(tmp_path, monkeypatch) -> None:
     """CB 列的 λ 成像紀錄（superseded_lambda/）與矩陣裡同一格的均值成像並列；沒有舊紀錄時整節不出現。"""
-    for name in ("ABLATION_CELLS_DIR", "ABLATION_TRAIN_DIR", "TRAIN_RESULTS_DIR", "VAE_LIKELIHOOD_DIR", "TABLES_DIR"):
+    for name in ("ABLATION_CELLS_DIR", "ABLATION_TRAIN_DIR", "TRAIN_RESULTS_DIR", "VAE_LIKELIHOOD_DIR", "TABLES_DIR", "ARCHIVE_CELLS_DIR"):
         monkeypatch.setattr(aggregate, name, tmp_path / name.lower())
     monkeypatch.setattr(aggregate, "SUPERSEDED_LAMBDA_DIR", tmp_path / "superseded")
     md_path, _ = aggregate.write_ablation_tables([])
@@ -390,13 +400,27 @@ def test_ablation_table_shows_the_lambda_rendering_next_to_the_decoder_mean(tmp_
     assert "### CB 列的成像：λ（論文慣例）→ 解碼器均值 μ(λ)" in text
     assert "| `cvae_bern_pixel_cbwarp` | gmm |" in text
     assert "43.87 → 18.02" in text and "0.690 → 0.914" in text
+    assert "那 1 份紀錄" in text
+
+    # 同 id 的均值成像格位還沒有紀錄時照樣列出，箭頭右邊是「—」
+    waiting = "cvae_cb_pixel-prior1-tau1.0-s1"
+    write_json(tmp_path / "superseded" / f"{waiting}.json", {**record(40.0, 0.7), "cell_id": waiting})
+    text = aggregate.write_ablation_tables([])[0].read_text(encoding="utf-8")
+    assert "| `cvae_cb_pixel` | prior | 1 | 0.9700 → — |" in text
+    assert "那 2 份紀錄" in text
     assert aggregate.is_continuous_bernoulli("cvae_cb_pixel") and not aggregate.is_continuous_bernoulli("cvae_bern_pixel_sigma")
 
 
 def test_vae_likelihood_table_handles_old_and_new_records(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(aggregate, "VAE_LIKELIHOOD_DIR", tmp_path / "likelihood")
+    monkeypatch.setattr(aggregate, "ARCHIVE_LIKELIHOOD_DIR", tmp_path / "archive")
     monkeypatch.setattr(aggregate, "TABLES_DIR", tmp_path / "tables")
     (tmp_path / "likelihood").mkdir()
+    (tmp_path / "archive").mkdir()
+    write_json(tmp_path / "archive" / "cvae_cb_pixel_bern_s0.json", {
+        "model": "cvae_cb_pixel_bern", "train_seed": 0, "k": 1000, "data": "binarise", "likelihood": "bernoulli",
+        "elbo_true_label": -84.48, "iwae_true_label": -79.93, "iwae_class_marginal": -82.16, "nll_class_marginal": 82.16, "seconds": 582,
+    })
     write_json(tmp_path / "likelihood" / "cvae_cb_pixel_s0.json", {
         "model": "cvae_cb_pixel", "train_seed": 0, "k": 1000, "binarised": False, "likelihood": "cb",
         "elbo_true_label": 6146.6, "iwae_true_label": 6233.2, "iwae_class_marginal": 6259.1, "nll_class_marginal": -6259.1, "seconds": 596,
@@ -407,10 +431,14 @@ def test_vae_likelihood_table_handles_old_and_new_records(tmp_path, monkeypatch)
         "iwae_class_marginal": -82.2, "nll_class_marginal": 82.2, "aggregate_posterior_kl": {"mean": 3.1, "pooled": 2.0}, "seconds": 580,
     })
     rows = aggregate.likelihood_rows()
-    assert [(r["model"], r["data"]) for r in rows] == [("cvae_bern_pixel", "binarise"), ("cvae_cb_pixel", "grey")]
+    assert [(r["model"], r["data"], r["archived"]) for r in rows] == [
+        ("cvae_bern_pixel", "binarise", False), ("cvae_cb_pixel", "grey", False), ("cvae_cb_pixel_bern", "binarise", True),
+    ]
     text = aggregate.write_vae_likelihood_table(rows).read_text(encoding="utf-8")
     assert "| `cvae_bern_pixel` | 0 | binarise | bernoulli | 1000 | -84.50 | -60.00 | 24.50 | -80.00 | -82.20 | 82.20 | 3.10 / 2.00 | 580 |" in text
     assert "| `cvae_cb_pixel` | 0 | grey | cb | 1000 | 6146.60 | — | — | 6233.20 | 6259.10 | -6259.10 | — / — | 596 |" in text
+    assert "| `cvae_cb_pixel_bern`（歸檔） | 0 | binarise | bernoulli | 1000 | -84.48 | — | — | -79.93 | -82.16 | 82.16 | — / — | 582 |" in text
+    assert "標「歸檔」的列來自" in text
 
 
 def test_md_to_html_fragment_renders_tables_code_and_bold() -> None:
