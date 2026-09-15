@@ -107,6 +107,7 @@ def test_slow_epoch_warning_fires_only_above_the_ratio(tmp_path, monkeypatch) ->
     write_json(train_dir / "slow_s0.json", {"model": "slow", "epoch_seconds": [10.0] * 9 + [20.0]})
     write_json(train_dir / "short_s0.json", {"model": "short", "epoch_seconds": [10.0]})
     monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", train_dir)
+    monkeypatch.setattr(aggregate, "ABLATION_TRAIN_DIR", tmp_path / "ablation_train")  # Phase 10 起兩個目錄都讀
     warnings = aggregate.slow_epoch_warnings()
     assert len(warnings) == 1
     assert "slow_s0.json" in warnings[0] and "2.00" in warnings[0]

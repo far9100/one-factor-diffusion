@@ -1676,9 +1676,9 @@ euler_sample    (model,           shape, labels, *, steps, w, generator, device,
 
 ---
 
-## 16. Phase 8 與 Phase 9 的增補
+## 16. Phase 8 到 Phase 10 的增補
 
-第 1 到 15 節描述 v1.0（Phase 7 定案）的程式。本節補上之後兩個 phase 加進來的模組與腳本，順序與前面相同：
+第 1 到 15 節描述 v1.0（Phase 7 定案）的程式。本節補上之後三個 phase 加進來的模組與腳本，順序與前面相同：
 先登錄表與網路，再訓練、取樣、矩陣、參考值、評估的延伸，最後是表與圖、歸檔與重現。這裡同樣只描述程式行為，
 量測值一律在 `results/` 與 CHANGELOG。
 
@@ -1746,7 +1746,8 @@ judge 的預測分組；`--check` 在容差之內才通過。
 Phase 8 加了主表的 E、F 列與未銳利化操作點表、等效 w 表、消融表（含 E-lik 的三種子摘要與 λ 對均值的成像對照、
 矩陣外的歸檔紀錄）、VAE 似然表、F9 與 F10。Phase 9 加了 `robustness.{md,csv}`：把一個空間的紀錄蓋在 cell JSON 上
 （TSTR 不動，TRTS 只有分類器空間有），用既有的列選擇函式算次序，對協定 judge 算 Kendall τ-b 並寫判定句。
-檢視頁補上主表、格位瀏覽器（連到 V2、V11、V12 的既有檔案）與無效格位清單。兩支腳本的 `--smoke` 改寫到
+檢視頁補上主表、格位瀏覽器（連到 V2、V11、V12 的既有檔案）與無效格位清單。Phase 10 加了 `train_cost.{md,csv}` 與
+它的檢視頁小節：每個配方的訓練 FLOPs、受控短跑的估計、記錄的秒數與比值；epoch 警告改讀兩個矩陣的訓練摘要，另加「整段變慢」的警告。兩支腳本的 `--smoke` 改寫到
 `figures/smoke/` 與 `results/tables/smoke/`，不再碰追蹤中的正式輸出。
 
 ### 16.9 歸檔：不刪除，只搬移
@@ -1757,9 +1758,21 @@ Phase 8 加了主表的 E、F 列與未銳利化操作點表、等效 w 表、�
 `generated/superseded_lambda/` 與 `generated/archive/`，沒有任何圖索引的舊圖在 `figures/archive/`。
 `aggregate.py` 列出這些紀錄並標上「歸檔」，不進任何統計。
 
-### 16.10 `scripts/reproduce.sh` 的十個階段
+### 16.10 `scripts/reproduce.sh` 的十一個階段
 
-`env → reference → ae → train → baselines → matrix → ablation → robustness → figures → aggregate`。`baselines`
+`env → reference → ae → train → baselines → matrix → ablation → robustness → train_cost → figures → aggregate`。`baselines`
 訓練 E、F、F0 的三個種子並算 E 的似然；`ablation` 的變體與種子清單由 `matrix.py` 列出（Python 對管線寫出的 CRLF
 先去掉，否則每行最後一個種子的存在檢查會落空）；`robustness` 訓練 `ae_s1`（重建閘門只記錄不擋）、跑
-`reference.py --robust-spaces`、兩個矩陣各重打分一次並 `--check`。
+`reference.py --robust-spaces`、兩個矩陣各重打分一次並 `--check`；`train_cost` 跑 `train_cost.py --run`，錨點沒過時
+只印一行、不中斷後面的階段。
+
+### 16.11 訓練成本：`registry.training_loss_fn`、`eval/efficiency.count_training_gflops`、`scripts/train_cost.py`
+
+記錄的 `total_seconds` 是 wall-clock，同一時段別的程式佔用機器也算在裡面。Phase 10 把擴散的訓練損失從 `train.py` 搬進
+`registry.training_loss_fn`（VAE 回負 ELBO，GAN 家族有自己的迴圈），量測與訓練用的是同一個損失；`registry.trained_recipes`
+是有自己訓練的模型名清單。`count_training_gflops` 是不關梯度的 `count_gflops`，數得到反向傳播。`train_cost.py` 對每個配方
+做兩件事：`FlopCounterMode` 包住 `training.train` 或 `training_gan.train_gan` 跑 2 步與 4 步，差的一半是一步的計算量；
+同一個函式在新的子行程裡跑 1 個暖身加 3 個計時 epoch，最快的計時 epoch × 40 是無干擾訓練秒數的估計。短跑的 checkpoint
+寫到暫存目錄（換掉 `training.CHECKPOINT_DIR` 這一個名字，兩個迴圈都經 `checkpoint_paths` 取路徑）。一批短跑前後各量一次
+`cvae_bern_pixel` 與 `ddpm_unet_pixel`，都落在它們記錄的中位數 epoch ±10 % 之內，暫存的紀錄才搬進 `results/train_cost/`。
+`aggregate.py` 把兩種量測與記錄值並列成 `train_cost.{md,csv}`，比值大於 1.15 的記錄標為整段變慢。

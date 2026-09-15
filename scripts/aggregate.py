@@ -21,6 +21,7 @@ import base64
 import csv
 import html
 import re
+import statistics
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -33,6 +34,7 @@ matplotlib.use("Agg")  # 無視窗環境；必須在 pyplot 之前設定
 import matplotlib.pyplot as plt
 import torch
 
+from genlab import registry
 from genlab.config import get_profile
 from genlab.eval.feature_spaces import (
     AGREEMENT_ABSOLUTE,
@@ -71,6 +73,9 @@ from genlab.utils import (
     ROBUSTNESS_REFERENCE_DIR,
     SUPERSEDED_LAMBDA_DIR,
     TABLES_DIR,
+    TRAIN_COST_BATCHES_DIR,
+    TRAIN_COST_FLOPS_DIR,
+    TRAIN_COST_TIMING_DIR,
     TRAIN_RESULTS_DIR,
     VAE_LIKELIHOOD_DIR,
     git_commit,
@@ -800,6 +805,11 @@ def measured_time_lines(cells: list[dict]) -> list[str]:
     lines.append(
         f"- 以上合計：**{hours(total)}**，只含上面列出的項目；消融矩陣、變體網路、似然、穩健性重打分、"
         "未計時的 reference 其餘部分與圖表另計，各 phase 的時數在 CHANGELOG 的 `audit` 條目"
+    )
+    # Phase 10（§4.7 第 5 項）：這些秒數是實際經過的時間，同一時段別的程式佔用機器也算在裡面。
+    lines.append(
+        "- 以上的秒數都是 wall-clock，含同一時段其他程式對 GPU 與 CPU 的佔用；各配方不受佔用影響的訓練 FLOPs "
+        "與受控短跑的估計在 `results/tables/train_cost.md`（Phase 10）"
     )
     return lines
 
@@ -2793,6 +2803,7 @@ def build_index(evaluation=None) -> str:
     parts += cell_section()
     parts += phase8_tables_section()
     parts += robustness_section()
+    parts += train_cost_section()
     parts += reference_section()
     parts += per_class_prdc_section(load_cells(), evaluation.w_main, evaluation)
     parts.append("</body></html>")
@@ -2842,14 +2853,21 @@ def write_portable_index(page: str) -> Path:
 EPOCH_TIME_WARNING_RATIO = 1.3
 
 
+def training_summary_paths() -> list[Path]:
+    """兩個矩陣的訓練摘要（`results/train/` 與 `results/phase8/ablation/train/`），依檔名排序；自編碼器的摘要沒有 `epoch_seconds`。"""
+    directories = [directory for directory in (TRAIN_RESULTS_DIR, ABLATION_TRAIN_DIR) if directory.exists()]
+    return sorted((path for directory in directories for path in directory.glob("*.json")), key=lambda path: path.name)
+
+
 def slow_epoch_warnings() -> list[str]:
-    """§4.10：最長的 epoch 超過中位數 1.3 倍的訓練紀錄，一筆一行；不畫圖。
+    """§4.10：最長的 epoch 超過中位數 1.3 倍的訓練紀錄，一筆一行；不畫圖。Phase 10 起兩個矩陣的訓練摘要都讀。
 
     一個慢很多的 epoch 幾乎都是同時段有別的負載，它會直接進 `train_seconds`（主表的
     訓練秒數欄）而且不會自己現形——曲線與損失都看不出來，只有逐 epoch 的秒數看得出來。
+    從頭慢到尾的訓練這條規則看不到（最長與中位數一起變大），那是 `slowed_throughout_warnings` 的事。
     """
     warnings: list[str] = []
-    for path in sorted(TRAIN_RESULTS_DIR.glob("*.json")) if TRAIN_RESULTS_DIR.exists() else []:
+    for path in training_summary_paths():
         epochs = read_json(path).get("epoch_seconds") or []
         if len(epochs) < 2:
             continue
@@ -2863,6 +2881,176 @@ def slow_epoch_warnings() -> list[str]:
                 f"{slowest / median:.2f} 倍（第 {epochs.index(slowest) + 1} 個 epoch）"
             )
     return warnings
+
+
+# --------------------------------------------------------------------------------------
+# Phase 10：訓練成本（§4.7 第 5 項、§4.10）
+# --------------------------------------------------------------------------------------
+
+SLOWED_THROUGHOUT_RATIO = 1.15
+
+
+def recorded_runs(recipe: str) -> list[dict]:
+    """一個配方的記錄訓練，每個種子一筆：`total_seconds`、中位數 epoch 與出處。主矩陣的模型在 `results/train/`，變體在消融目錄。"""
+    directory = ABLATION_TRAIN_DIR if recipe in VARIANTS else TRAIN_RESULTS_DIR
+    runs = []
+    for seed in TRAIN_SEEDS:
+        path = directory / f"{recipe}_s{seed}.json"
+        if not path.exists():
+            continue
+        data = read_json(path)
+        epochs = data.get("epoch_seconds") or []
+        runs.append({
+            "train_seed": seed,
+            "path": path,
+            "total_seconds": data.get("total_seconds"),
+            "median_epoch_seconds": statistics.median(epochs) if epochs else None,
+        })
+    return runs
+
+
+def train_cost_rows() -> list[dict]:
+    """訓練成本表的內容（§4.10）：每個配方一列，依 `registry.trained_recipes()` 的順序；FLOPs 與短跑紀錄缺了就是 None。
+
+    每個記錄種子的比值是它的中位數 epoch 除以短跑最快的計時 epoch。比值大於 1.15 就是那次訓練從頭到尾都比安靜的機器慢；
+    取中位數，所以偶發的一個慢 epoch 推不過門檻（那是 1.3 倍警告的事）。
+    """
+    rows = []
+    for recipe in registry.trained_recipes():
+        flops_file = TRAIN_COST_FLOPS_DIR / f"{recipe}.json"
+        timing_file = TRAIN_COST_TIMING_DIR / f"{recipe}.json"
+        timing = read_json(timing_file) if timing_file.exists() else None
+        fastest = (timing or {}).get("fastest_epoch_seconds")
+        runs = recorded_runs(recipe)
+        for run in runs:
+            median = run["median_epoch_seconds"]
+            run["ratio"] = median / fastest if median and fastest else None
+            run["slowed_throughout"] = run["ratio"] is not None and run["ratio"] > SLOWED_THROUGHOUT_RATIO
+        rows.append({
+            "recipe": recipe,
+            "family": registry.spec(recipe).family,
+            "flops": read_json(flops_file) if flops_file.exists() else None,
+            "timing": timing,
+            "runs": runs,
+        })
+    return rows
+
+
+def anchor_sentence(batch: dict) -> str:
+    """一批短跑的錨點，一句話：參考值與它的出處、批次前後最快的計時 epoch 與偏差、容差與 GPU。"""
+    parts = []
+    for name, entry in (batch.get("anchors") or {}).items():
+        reference = entry.get("reference") or {}
+        source = Path(reference["source"]).name if reference.get("source") else "—"
+        segments = [f"`{name}` 參考 {num(reference.get('reference_epoch_seconds'), '.2f')} 秒（`{source}` 的中位數 epoch）"]
+        for role, word in (("before", "批次前"), ("after", "批次後")):
+            item = entry.get(role) or {}
+            deviation = item.get("deviation")
+            segments.append(
+                f"{word} {num(item.get('fastest_epoch_seconds'), '.2f')} 秒" + ("" if deviation is None else f"（{deviation:+.1%}）")
+            )
+        parts.append("，".join(segments))
+    gpu = batch.get("gpu_before") or {}
+    gpu_text = f"GPU {gpu.get('name')}、驅動 {gpu.get('driver_version')}，開始前使用率 {gpu.get('utilization.gpu')} %。" if gpu else ""
+    tolerance = batch.get("tolerance")
+    return (
+        f"批次 `{batch.get('batch_id')}`（錨點{'通過' if batch.get('passed') else '未通過'}，"
+        f"容差 ±{num(None if tolerance is None else tolerance * 100, '.0f')} %）："
+        + "；".join(parts) + "。" + gpu_text
+    )
+
+
+def write_train_cost_tables() -> tuple[Path, Path]:
+    """`results/tables/train_cost.{md,csv}`（§4.10）：每個配方的訓練 FLOPs、受控短跑的估計、記錄的秒數與比值。"""
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    rows = train_cost_rows()
+    lines = [
+        "# 訓練成本（plan.md §4.7 第 5 項、§4.10，Phase 10）",
+        "",
+        "記錄的訓練秒數（訓練摘要的 `total_seconds`，也是主表的訓練秒數欄）是 wall-clock：同一時段別的程式佔用 GPU 或 CPU 都算在裡面，"
+        "事後扣不掉。這張表把它和兩個不受那種佔用影響的量擺在一起，記錄值本身不改。",
+        "**訓練 FLOPs**：真正的訓練函式跑 2 步與 4 步，FLOPs 差的一半是一步的計算量（前向、反向、GAN 的 n_dis 次 D 步；"
+        "優化器與 EMA 不計），乘預算的步數；PFLOPs 是 10^15 FLOPs。**受控短跑**：同一個函式在新的子行程裡跑 1 個暖身 epoch 加 3 個"
+        "計時 epoch，最快的計時 epoch × 預算的 epoch 數是無干擾訓練秒數的估計；一批短跑前後各量一次兩個錨點，都在容差內才寫紀錄。",
+        "FLOPs 不能換算成秒數：小網路的一步以主機送核心為主，注意力受記憶體頻寬限制，所以兩欄並列、互不換算。",
+        f"括號裡的比值是那次記錄的中位數 epoch 除以最快的計時 epoch；超過 {SLOWED_THROUGHOUT_RATIO:g} 標為「整段變慢」：那次訓練從頭到尾"
+        "都比安靜的機器慢，比較最長與中位數 epoch 的 1.3 倍警告看不到這種情形。",
+        "",
+    ]
+    batch_ids = sorted({row["timing"]["batch_id"] for row in rows if row["timing"] and row["timing"].get("batch_id")})
+    for batch_id in batch_ids:
+        path = TRAIN_COST_BATCHES_DIR / f"{batch_id}.json"
+        lines.append(anchor_sentence(read_json(path)) if path.exists() else f"批次 `{batch_id}` 的紀錄不在 `{path.as_posix()}`。")
+    if not batch_ids:
+        lines.append("還沒有受控短跑的紀錄（`scripts/train_cost.py --run`）；量測欄是「—」。")
+    lines.append("")
+
+    header = ["配方", "家族", "GFLOPs／步", "訓練 PFLOPs", "最快的計時 epoch（秒）", "計時 epoch 中位數（秒）", "估計訓練秒數",
+              "記錄的訓練秒數（比值）"]
+    body: list[list[str]] = []
+    csv_rows: list[list] = []
+    slowed: list[str] = []
+    for row in rows:
+        flops, timing = row["flops"] or {}, row["timing"] or {}
+        train_flops = flops.get("train_flops")
+        recorded = []
+        for run in row["runs"]:
+            note = "" if run["ratio"] is None else f"（{run['ratio']:.2f}" + ("，整段變慢" if run["slowed_throughout"] else "") + "）"
+            recorded.append(f"s{run['train_seed']} {num(run['total_seconds'], '.0f')}{note}")
+            if run["slowed_throughout"]:
+                slowed.append(f"`{row['recipe']}` s{run['train_seed']}")
+        body.append([
+            f"`{row['recipe']}`", row["family"], num(flops.get("gflops_per_step"), ".4g"),
+            num(None if train_flops is None else train_flops / 1e15, ".4g"),
+            num(timing.get("fastest_epoch_seconds"), ".2f"), num(timing.get("median_epoch_seconds"), ".2f"),
+            num(timing.get("estimated_train_seconds"), ".0f"), "、".join(recorded) or "—",
+        ])
+        recipe_values = [
+            row["recipe"], row["family"], flops.get("gflops_per_step"), train_flops, timing.get("fastest_epoch_seconds"),
+            timing.get("median_epoch_seconds"), timing.get("estimated_train_seconds"),
+        ]
+        for run in row["runs"] or [{}]:
+            csv_rows.append([
+                *recipe_values, run.get("train_seed"), run.get("total_seconds"), run.get("median_epoch_seconds"),
+                run.get("ratio"), run.get("slowed_throughout"),
+            ])
+    lines += md_table(header, body)
+    lines += [
+        "",
+        (f"整段變慢的記錄（比值 > {SLOWED_THROUGHOUT_RATIO:g}）：" + ("、".join(slowed) if slowed else "沒有") + "。")
+        if batch_ids else "整段變慢的判定要有受控短跑的紀錄。",
+    ]
+    md_path = TABLES_DIR / "train_cost.md"
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    csv_path = write_csv_table(
+        TABLES_DIR / "train_cost.csv",
+        ["recipe", "family", "gflops_per_step", "train_flops", "fastest_epoch_seconds", "median_epoch_seconds",
+         "estimated_train_seconds", "train_seed", "recorded_train_seconds", "recorded_median_epoch_seconds", "ratio",
+         "slowed_throughout"],
+        csv_rows,
+    )
+    return md_path, csv_path
+
+
+def train_cost_section() -> list[str]:
+    """檢視頁的 Phase 10 訓練成本表（§4.10）。"""
+    out = ["<h2>訓練成本（Phase 10）</h2>"]
+    path = TABLES_DIR / "train_cost.md"
+    if not path.exists():
+        out.append('<p class="empty">尚未產生 <code>train_cost.md</code>。</p>')
+        return out
+    return out + md_to_html_fragment(path.read_text(encoding="utf-8"))
+
+
+def slowed_throughout_warnings() -> list[str]:
+    """§4.10（Phase 10）：中位數 epoch 超過受控短跑最快 epoch 1.15 倍的記錄，一筆一行——從頭慢到尾，1.3 倍的規則看不到。"""
+    return [
+        f"警告：{run['path'].name} 的中位數 epoch {run['median_epoch_seconds']:.2f} 秒是受控短跑最快 epoch 的 "
+        f"{run['ratio']:.2f} 倍（整段變慢）"
+        for row in train_cost_rows()
+        for run in row["runs"]
+        if run["slowed_throughout"]
+    ]
 
 
 def main() -> int:
@@ -2882,7 +3070,7 @@ def main() -> int:
     cells = load_cells()
     valid_count = sum(1 for c in cells if c.get("valid", True))
     print(f"cells   : {len(cells)} 格（有效 {valid_count}）")
-    for warning in slow_epoch_warnings():
+    for warning in (*slow_epoch_warnings(), *slowed_throughout_warnings()):
         print(warning)
     f_records = build_f_series(cells)
     print(f"F 系列  : {len(f_records)} 張")
@@ -2896,7 +3084,7 @@ def main() -> int:
     print(f"已寫入 {table_csv}")
     # Phase 8 的三張表（§4.10）：都只讀 results/。
     for path in (*write_equivalent_w_tables(cells), *write_ablation_tables(cells), write_vae_likelihood_table(likelihood_rows()),
-                 write_unsharpened_csv(unsharpened_rows(cells)), *write_robustness_tables(cells)):
+                 write_unsharpened_csv(unsharpened_rows(cells)), *write_robustness_tables(cells), *write_train_cost_tables()):
         print(f"已寫入 {path}")
     # README 的主表與實測時間也是衍生物；冒煙模式不碰倉庫根目錄的 README。
     if not args.smoke:

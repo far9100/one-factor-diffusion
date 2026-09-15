@@ -43,7 +43,8 @@ Phase 8 另有兩個不進主表的診斷設定：F0（Goodfellow 與 Mirza 的 
   典型樣貌靠，而典型樣貌本來就坐在訓練集最密的地方，所以它的變化與抄襲無關。
 - **效率**：參數量、單次前向的 FLOPs、NFE、訓練秒數、生成秒數。軸向 C 的自編碼器另列；
   軸向 D 配的是參數量，FLOPs 與實測時間都在表裡；E 與 F 是各自家族的典型規模，不配平到
-  U-Net，參數量與 FLOPs 照記。
+  U-Net，參數量與 FLOPs 照記。訓練秒數是 wall-clock，含同一時段其他程式的佔用；Phase 10 另給每個有訓練的
+  配方不受佔用影響的訓練 FLOPs 與受控短跑的估計，並標出整段變慢的記錄（`results/tables/train_cost.md`），記錄值本身不改。
 - **VAE 的似然**（只在 E 家族內報，`results/tables/vae_likelihood.md`）：測試集的 ELBO 與
   IWAE（k = 1000）。數字只在同一種資料表示法內可比：Bernoulli 配動態二值化的 NLL 可與文獻對照，
   continuous Bernoulli 在灰階資料上的值沒有上界；不用 Parzen window。
@@ -98,6 +99,7 @@ uv run python scripts/sample.py --checkpoint checkpoints/ddpm_unet_pixel_s0.pt -
 uv run python scripts/evaluate.py --cell ddpm_unet_pixel-ddim50-w2.0-s0 [--ablation]
 uv run python scripts/run_matrix.py --list | --dry-run | --run [--filter GLOB] | --missing [--ablation]
 uv run python scripts/rescore.py --list | --dry-run | --run | --missing | --check [--space NAME | --all-spaces] [--filter GLOB] [--ablation]   # Phase 9：只讀已存的集合
+uv run python scripts/train_cost.py --list | --dry-run | --run | --missing [--filter GLOB]   # Phase 10：訓練 FLOPs 與前後有錨點的受控短跑
 uv run python scripts/figures.py [--only ID]                                  # V 系列圖，figures/figures_log.json
 uv run python scripts/aggregate.py                                            # results/tables/*、F 系列圖、figures/index.html、本檔的兩個區塊
 bash scripts/reproduce.sh [--dry-run] [--from STAGE]
@@ -191,24 +193,26 @@ F10：同一組序列，縱軸換成 density（`plan.md` §4.7 的 fidelity／di
 
 ## 復現
 
-一條指令、十個階段（Phase 8 加了 `baselines` 與 `ablation`，Phase 9 加了 `robustness`）：
+一條指令、十一個階段（Phase 8 加了 `baselines` 與 `ablation`，Phase 9 加了 `robustness`，Phase 10 加了 `train_cost`）：
 
 ```
 bash scripts/reproduce.sh --dry-run     # 列出各階段的指令與估時，不執行
-bash scripts/reproduce.sh               # env → reference → ae → train → baselines → matrix → ablation → robustness → figures → aggregate
+bash scripts/reproduce.sh               # env → reference → ae → train → baselines → matrix → ablation → robustness → train_cost → figures → aggregate
 bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 ```
 
 `baselines` 在 `train` 之後訓練 E、F、F0 的三個種子並算 E 的似然；`ablation` 在 `matrix` 之後
 訓練 `plan.md` §6 的變體網路、算 E-lik 變體的似然（k = 100）並跑消融矩陣；`robustness` 在 `ablation` 之後訓練
-`ae_s1`、兩個穩健性 judge 與像素 PCA，在五個特徵空間裡重打分兩個矩陣的集合，最後比對協定 judge 的紀錄與 cell JSON。
+`ae_s1`、兩個穩健性 judge 與像素 PCA，在五個特徵空間裡重打分兩個矩陣的集合，最後比對協定 judge 的紀錄與 cell JSON；
+`train_cost` 在 `robustness` 之後量每個有訓練的配方的訓練 FLOPs 與受控短跑（只量缺的紀錄；量測前關掉會用 GPU 的程式，
+錨點沒過就不寫量測紀錄，其餘階段照常）。
 
 續跑的語意沿用各腳本自己的：`run_matrix.py` 跳過已有 JSON 的格位（`plan.md` §2.4 第 3 條，
 結果 JSON 永不覆寫），`train.py`、`train_vae.py` 與 `train_gan.py` 在最終 checkpoint 與訓練摘要
 都在時跳過、只有 `_last.pt` 時以 `--resume` 續訓，E 的似然 JSON 已存在就跳過；reference、自編碼器
 與 model_report 每次重跑並覆寫自己的 JSON（它們是參考值，不是格位結果）。因此，**要從零重現矩陣，
 得先在一個說明理由的 commit 裡刪掉 `results/cells/`（消融則是 `results/phase8/ablation/cells/`）
-與 `generated/`**——fresh clone 裡這些 JSON 是版控的，不刪的話主矩陣 153 格與消融 72 格全部會被跳過；穩健性紀錄（`results/robustness/`）同樣永不覆寫。
+與 `generated/`**——fresh clone 裡這些 JSON 是版控的，不刪的話主矩陣 153 格與消融 72 格全部會被跳過；穩健性紀錄（`results/robustness/`）與訓練成本紀錄（`results/train_cost/`）同樣永不覆寫。
 單次超過 2 GPU-小時的執行（整個矩陣就是）依 `plan.md` §2.4 第 2 條要先跑 `run_matrix.py --dry-run`
 再取得成本許可。
 
@@ -226,6 +230,7 @@ bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 - 矩陣 153 格的生成：56.99 GPU-小時（各格 `generation.generation_seconds` 加總）
 - 矩陣 44 格的評估：0.10 GPU-小時（各格 end − start 減去生成秒數）；其餘 109 格的 JSON 在 CHANGELOG `-74` 修正前寫出、沒有評估時間，執行日誌的量測見 `-72`
 - 以上合計：**62.81 GPU-小時**，只含上面列出的項目；消融矩陣、變體網路、似然、穩健性重打分、未計時的 reference 其餘部分與圖表另計，各 phase 的時數在 CHANGELOG 的 `audit` 條目
+- 以上的秒數都是 wall-clock，含同一時段其他程式對 GPU 與 CPU 的佔用；各配方不受佔用影響的訓練 FLOPs 與受控短跑的估計在 `results/tables/train_cost.md`（Phase 10）
 <!-- /aggregate:measured-time -->
 
 在一台新機器上：
@@ -256,8 +261,10 @@ bash scripts/reproduce.sh --dry-run
 | 每格一列的完整紀錄 | `results/tables/all_cells.csv` |
 | Phase 8：等效 w、消融格位（含 E-lik 摘要）、VAE 似然 | `results/tables/equivalent_w.{md,csv}`、`ablation.{md,csv}`、`vae_likelihood.md` |
 | Phase 9：特徵空間的穩健性（各空間的參考列、五條主張的 τ-b 與判定句） | `results/tables/robustness.{md,csv}` |
+| Phase 10：訓練成本（訓練 FLOPs、受控短跑的估計、記錄的秒數與比值、錨點） | `results/tables/train_cost.{md,csv}` |
 | Phase 8 的原始紀錄：消融格位與變體的訓練摘要、VAE 的似然 | `results/phase8/ablation/cells/`、`results/phase8/ablation/train/`、`results/phase8/vae_likelihood/` |
 | Phase 9 的原始紀錄：每個空間每一格的重打分、各空間的參考列 | `results/robustness/{space}/`、`results/robustness/reference/` |
+| Phase 10 的原始紀錄：每個配方的 FLOPs 計數與短跑、每一批短跑的錨點 | `results/train_cost/flops/`、`results/train_cost/timing/`、`results/train_cost/batches/` |
 | 不屬於任何矩陣、依「不刪只搬」保留的舊紀錄 | `results/phase8/ablation/superseded_lambda/`、`results/phase8/archive/`、`figures/archive/` |
 | 單一格位的所有原始數字 | `results/cells/{cell_id}.json` |
 | 訓練摘要與損失曲線 | `results/train/*.json` |
