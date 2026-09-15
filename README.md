@@ -184,7 +184,7 @@ F10：同一組序列，縱軸換成 density（`plan.md` §4.7 的 fidelity／di
 
 ![F10 跨家族的 coverage 對 density](figures/density_coverage_all_families.png)
 
-全部的圖、它們的中文說明、主表、格位瀏覽器與無效格位清單、Phase 8 的三張表（等效 w、消融格位、VAE 似然）、Phase 9 的穩健性表、
+全部的圖、它們的中文說明、主表、格位瀏覽器與無效格位清單、Phase 8 的三張表（等效 w、消融格位、VAE 似然）、Phase 9 的穩健性表、Phase 10 的訓練成本表、
 參考數值與逐類的 PRDC 表都在一個本機頁面上：
 用瀏覽器開 `figures/index.html`（只用相對路徑、不連任何外部資源、不需要 JavaScript）。
 `aggregate.py` 另外寫一份 `figures/portable.html`，把所有圖內嵌成單一檔案，可以帶到別的裝置離線看
