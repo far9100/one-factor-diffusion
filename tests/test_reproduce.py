@@ -1,5 +1,5 @@
 # scripts/reproduce.sh 的骨架（plan.md §3.4、§5 Phase 7 任務 2）。
-"""重現腳本本身不含計算，要測的是它的骨架：十個階段的順序、每個階段都有估時、
+"""重現腳本本身不含計算，要測的是它的骨架：十一個階段的順序、每個階段都有估時、
 `--from` 從指定的階段接續、未知的階段被拒絕。用 subprocess 跑真正的 bash，因為要測的
 是 shell 的行為；找不到 bash 的機器跳過。Windows 上 PATH 裡可能先出現 WSL 的
 System32\bash.exe（另一個作業系統，沒有 uv），所以優先用 Git 自帶的 bash。
@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-STAGES = ["env", "reference", "ae", "train", "baselines", "matrix", "ablation", "robustness", "figures", "aggregate"]
+STAGES = ["env", "reference", "ae", "train", "baselines", "matrix", "ablation", "robustness", "train_cost", "figures", "aggregate"]
 
 
 def _find_bash() -> str | None:
@@ -70,6 +70,8 @@ def test_dry_run_lists_every_stage_in_order_with_an_eta() -> None:
     assert "reference.py --robust-spaces" in result.stdout
     assert "rescore.py --run --all-spaces --ablation" in result.stdout and "rescore.py --check --ablation" in result.stdout
     assert ("train_ae.py --train-seed 1" in result.stdout) or ("跳過 ae_s1" in result.stdout)
+    # Phase 10 的 train_cost 階段：訓練 FLOPs 與前後有錨點的短跑
+    assert "train_cost.py --run" in result.stdout
 
 
 def test_from_starts_at_the_named_stage_and_runs_to_the_end() -> None:

@@ -49,6 +49,11 @@ ARCHIVE_LIKELIHOOD_DIR = ARCHIVE_DIR / "vae_likelihood"
 # Phase 9（§4.7 第 6 項、§4.8）：穩健性重打分的紀錄，一個特徵空間一個子目錄；各空間的參考列在 reference/。
 ROBUSTNESS_DIR = RESULTS_DIR / "robustness"
 ROBUSTNESS_REFERENCE_DIR = ROBUSTNESS_DIR / "reference"
+# Phase 10（§4.7 第 5 項、§4.8）：每個有訓練的配方的訓練 FLOPs、受控短跑的量測，與每一批短跑的錨點紀錄。
+TRAIN_COST_DIR = RESULTS_DIR / "train_cost"
+TRAIN_COST_FLOPS_DIR = TRAIN_COST_DIR / "flops"
+TRAIN_COST_TIMING_DIR = TRAIN_COST_DIR / "timing"
+TRAIN_COST_BATCHES_DIR = TRAIN_COST_DIR / "batches"
 
 
 # --------------------------------------------------------------------------------------
@@ -416,6 +421,10 @@ __all__ = [
     "ROBUSTNESS_REFERENCE_DIR",
     "SEED_KEYS",
     "TABLES_DIR",
+    "TRAIN_COST_BATCHES_DIR",
+    "TRAIN_COST_DIR",
+    "TRAIN_COST_FLOPS_DIR",
+    "TRAIN_COST_TIMING_DIR",
     "TRAIN_RESULTS_DIR",
     "VAE_LIKELIHOOD_DIR",
     "clip_stats",

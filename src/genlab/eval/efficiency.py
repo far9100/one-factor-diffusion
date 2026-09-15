@@ -41,17 +41,36 @@ def count_gflops(forward: Callable[[], object]) -> float:
     return counter.get_total_flops() / 1e9
 
 
+class _GlobalOnlyTracker:
+    """`FlopCounterMode` 的模組追蹤器的替身：只回報 "Global"，不在模組上掛任何 hook。
+
+    `FlopCounterMode` 用 `torch.utils.module_tracker.ModuleTracker` 把計數分到各個模組，那個追蹤器在反向傳播上掛的 hook
+    與「對葉節點呼叫 `torch.autograd.grad`」不相容（torch 2.11 直接丟 RuntimeError）——F0 的 R1 項正是這樣算的。
+    總數只讀 "Global" 那一格，分到模組的細目這裡用不到，所以換掉追蹤器不改變總數。
+    """
+
+    parents = frozenset({"Global"})
+
+    def __enter__(self) -> "_GlobalOnlyTracker":
+        return self
+
+    def __exit__(self, *args: object) -> bool:
+        return False
+
+
 def count_training_gflops(run: Callable[[], object]) -> float:
     """一段含反向傳播的計算（例如幾個訓練步）的 GFLOPs：Phase 10 的訓練 FLOPs（§4.7 第 5 項）。
 
     與 `count_gflops` 同一個計數慣例，差別只在不關梯度：`FlopCounterMode` 也數反向傳播裡的矩陣乘法與卷積。
     所以一層 `Linear` 的一步是前向的 2 倍（權重的梯度；輸入不需要梯度時不算輸入的梯度），疊兩層時再加上
     第二層輸入的梯度——深的網路因此趨近前向的 3 倍。優化器、EMA 與梯度裁剪是逐元素運算，不在計數裡，
-    與 `gflops_forward` 不數 GroupNorm 與激活函數是同一條慣例。
+    與 `gflops_forward` 不數 GroupNorm 與激活函數是同一條慣例。模組追蹤器換成 `_GlobalOnlyTracker`（R1 的
+    `torch.autograd.grad` 與原本的追蹤器不相容），總數與 `FlopCounterMode` 原樣算出的相同。
     """
     from torch.utils.flop_counter import FlopCounterMode
 
     counter = FlopCounterMode(display=False)
+    counter.mod_tracker = _GlobalOnlyTracker()
     with counter:
         run()
     return counter.get_total_flops() / 1e9

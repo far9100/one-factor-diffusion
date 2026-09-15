@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 從乾淨的 clone 重現整個專案（plan.md §3.4、§5 Phase 7 任務 2）。
 #
-# 階段（依序）：env → reference → ae → train → baselines → matrix → ablation → robustness → figures → aggregate
+# 階段（依序）：env → reference → ae → train → baselines → matrix → ablation → robustness → train_cost → figures → aggregate
 #   bash scripts/reproduce.sh               # 從頭跑到尾
 #   bash scripts/reproduce.sh --dry-run     # 只列出各階段的指令與估時，不執行
 #   bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
@@ -16,13 +16,15 @@
 # ablation 在 matrix 之後訓練 §6 的變體網路、算 E-lik 的似然（k = 100）並跑消融矩陣。
 # Phase 9 加了 robustness（§4.7 第 6 項）：訓練 ae_s1、兩個穩健性 judge 與像素 PCA，在五個特徵空間裡重打分兩個矩陣的
 # 生成集合（只讀集合、不生成、不覆寫），最後比對協定 judge 的紀錄與 cell JSON。
+# Phase 10 加了 train_cost（§4.7 第 5 項）：每個有訓練的配方的訓練 FLOPs 與受控短跑，只量缺的紀錄；
+# 短跑前後各量一次錨點，錨點沒過就不寫量測紀錄。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Windows 上 Python 被導向管線時預設用 ANSI 代碼頁寫 stdout，中文會變成另一種編碼；
 # 統一成 UTF-8，本檔的估時輸出與各腳本的中文才會在同一條管線裡可讀。
 export PYTHONUTF8=1
 
-STAGES=(env reference ae train baselines matrix ablation robustness figures aggregate)
+STAGES=(env reference ae train baselines matrix ablation robustness train_cost figures aggregate)
 MODELS=(ddpm_unet_pixel fm_unet_pixel ddpm_unet_latent ddpm_dit_pixel)
 SEEDS=(0 1 2)
 # Phase 8 的主模型：訓練腳本與是否要算似然。
@@ -165,6 +167,21 @@ elif stage == "robustness":
         f"  估時：重打分紀錄 {done}/{needed} 份，每份約 1–3 秒（{fmt(2 * (needed - done))} 待跑）；"
         "另有 ae_s1 約 3 分、兩個 judge 各約 1 分、參考列約 1 分"
     )
+elif stage == "train_cost":
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("train_cost", "scripts/train_cost.py")
+    train_cost = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(train_cost)
+    from genlab.registry import trained_recipes
+
+    names = list(trained_recipes())
+    estimate = train_cost.estimate_seconds(names)
+    flops = len(names) - len(estimate["missing_flops"])
+    timing = len(names) - len(estimate["missing_timing"])
+    seconds = estimate["flops_seconds"] + estimate["timing_seconds"]
+    tail = f"約 {fmt(seconds)}（依記錄的每 epoch 秒數，含前後錨點；量測前關掉會用 GPU 的程式）" if seconds else "紀錄都在，不會跑任何東西"
+    print(f"  估時：FLOPs 紀錄 {flops}/{len(names)} 份、量測紀錄 {timing}/{len(names)} 份；{tail}")
 elif stage == "figures":
     log = load("figures/figures_log.json") or {}
     seconds = sum(r.get("seconds", 0) for records in log.get("figures", {}).values() for r in records)
@@ -306,6 +323,12 @@ stage_robustness() {
   run uv run python scripts/rescore.py --run --all-spaces --ablation
   run uv run python scripts/rescore.py --check
   run uv run python scripts/rescore.py --check --ablation
+}
+
+stage_train_cost() {
+  # 量測前關掉會用 GPU 的程式。錨點沒過（或某個配方失敗）時不寫量測紀錄、以非零結束，其餘階段照常，
+  # 之後在安靜的機器上用 --from train_cost 重跑；FLOPs 紀錄與負載無關，照寫。
+  run uv run python scripts/train_cost.py --run || echo "  訓練成本的量測沒有完成：量測紀錄沒有寫入，其餘階段照常"
 }
 
 stage_figures() {

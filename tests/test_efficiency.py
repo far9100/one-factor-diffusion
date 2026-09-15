@@ -70,6 +70,22 @@ def test_training_count_of_a_forward_alone_equals_the_forward_count() -> None:
     assert count_training_gflops(lambda: layer(x)) == pytest.approx(count_gflops(lambda: layer(x)))
 
 
+def test_training_count_survives_a_gradient_penalty_on_a_leaf() -> None:
+    """R1 對真實影像（葉節點）取梯度：`FlopCounterMode` 原本的模組追蹤器在這裡丟 RuntimeError（torch 2.11）。
+
+    一層 `Linear` 的懲罰項：前向 2·B·in·out、對輸入的梯度 2·B·out·in、懲罰項對權重的反向 2·B·out·in，合計 3 倍。
+    """
+    batch, in_features, out_features = 4, 16, 3
+    layer = nn.Linear(in_features, out_features, bias=False)
+
+    def penalty() -> None:
+        x = torch.zeros(batch, in_features, requires_grad=True)
+        (grad,) = torch.autograd.grad(layer(x).sum(), x, create_graph=True)
+        grad.pow(2).sum().backward()
+
+    assert count_training_gflops(penalty) * 1e9 == pytest.approx(3 * (2 * batch * in_features * out_features))
+
+
 def test_parameter_count_matches_a_hand_computation() -> None:
     layer = nn.Linear(5, 3)  # 5*3 權重 + 3 偏置
     assert parameter_count(layer) == 18

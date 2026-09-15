@@ -498,6 +498,15 @@ def flow_models() -> tuple[str, ...]:
     return tuple(name for name in MODELS if spec(name).objective == "velocity")
 
 
+def trained_recipes() -> tuple[str, ...]:
+    """§4.8 的配方：有自己訓練的模型名——主矩陣裡有網路的模型（C-link 沒有），加上 `trained = True` 的變體，順序照 `matrix.py`。
+
+    Phase 10 的 `scripts/train_cost.py` 量它們的訓練成本，`scripts/aggregate.py` 依它排訓練成本表的列；清單只在這裡算。
+    """
+    trained = tuple(name for name in MODELS if spec(name).family != "ae_prior")
+    return trained + tuple(name for name, variant in VARIANTS.items() if variant.trained)
+
+
 __all__ = [
     "DIFFUSION_SAMPLERS",
     "LoadedModel",
@@ -522,5 +531,6 @@ __all__ = [
     "sampling_params",
     "spec",
     "train_summary_path",
+    "trained_recipes",
     "training_loss_fn",
 ]
