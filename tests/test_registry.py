@@ -59,6 +59,62 @@ def test_unknown_model_is_rejected() -> None:
         registry.config_for("ddpm_vae_pixel", default_profile())
 
 
+def test_training_loss_is_the_former_construction_of_train_py() -> None:
+    """Phase 10 把擴散的訓練損失從 `scripts/train.py` 搬進 `registry.training_loss_fn`。
+
+    同一個 generator 狀態下，像素 ε、速度、潛空間三種擴散模型與 VAE 的損失，都與原本的寫法逐位元相同：
+    generator 的使用順序沒變，同一個種子的訓練軌跡就沒變，既有的 checkpoint 仍是這個程式訓練出來的。
+    """
+    from genlab.baselines.vae import negative_elbo_loss_fn
+    from genlab.diffusion.cfg import drop_labels
+    from genlab.diffusion.ddpm import ddpm_loss
+    from genlab.diffusion.flow import flow_loss
+    from genlab.diffusion.latent import latent_loss_fn
+    from genlab.diffusion.schedule import NoiseSchedule
+
+    profile = smoke_profile()
+    schedule = NoiseSchedule(profile.schedule)
+    p_uncond, null_index = profile.train.p_uncond, profile.unet.num_classes
+    images = torch.rand((6, 1, 28, 28), generator=torch.Generator().manual_seed(0)) * 2.0 - 1.0
+    labels = torch.arange(6)
+
+    def former_pixel(is_flow: bool):
+        def loss(net, x, y, generator):  # noqa: ANN001
+            dropped = drop_labels(y, p_uncond, null_index, generator)
+            if is_flow:
+                return flow_loss(net, x, dropped, generator)
+            return ddpm_loss(net, x, dropped, schedule, generator)
+
+        return loss
+
+    wrapper = LatentWrapper(Autoencoder(profile.ae), 1.5)
+    cases = {
+        "ddpm_unet_pixel": former_pixel(False),
+        "fm_unet_pixel": former_pixel(True),
+        "ddpm_unet_latent": latent_loss_fn(wrapper, schedule, ddpm_loss, p_uncond, null_index),
+        "cvae_bern_pixel": negative_elbo_loss_fn(profile.vae),
+    }
+    for name, former in cases.items():
+        cfg = registry.config_for(name, profile)
+        torch.manual_seed(1)
+        net = registry.build_network(name, cfg)
+        values = []
+        for loss_fn in (registry.training_loss_fn(name, cfg, schedule=schedule, wrapper=wrapper), former):
+            torch.manual_seed(2)
+            values.append(loss_fn(net, images, labels, torch.Generator().manual_seed(3)))
+        assert torch.equal(values[0], values[1]), name
+
+
+def test_training_loss_refuses_what_has_no_single_loss() -> None:
+    profile = smoke_profile()
+    with pytest.raises(ValueError, match="training_gan"):
+        registry.training_loss_fn("cgan_sn_pixel", profile)
+    with pytest.raises(ValueError, match="schedule"):
+        registry.training_loss_fn("ddpm_unet_pixel", profile)
+    with pytest.raises(ValueError, match="wrapper"):
+        registry.training_loss_fn("ddpm_unet_latent", profile)
+
+
 def test_spec_samplers_agree_with_the_axis_table() -> None:
     """spec 允許的取樣器集合就是 §4.8 axis 表裡那個模型的取樣器集合，一個不多一個不少。"""
     for name in MODELS:

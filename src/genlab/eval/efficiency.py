@@ -1,4 +1,4 @@
-# 效率統計：參數量、FLOPs、NFE 與各項秒數（plan.md §4.7 第 5 項）。
+# 效率統計：參數量、FLOPs（一次前向與 Phase 10 的訓練步）、NFE 與各項秒數（plan.md §4.7 第 5 項）。
 """品質不是唯一的比較維度——四個軸向的重點之一就是「這個技術要花多少計算換到那些品質」。
 
 三個量必須分開看，因為它們會往不同方向走：
@@ -38,6 +38,22 @@ def count_gflops(forward: Callable[[], object]) -> float:
     counter = FlopCounterMode(display=False)
     with counter, torch.no_grad():
         forward()
+    return counter.get_total_flops() / 1e9
+
+
+def count_training_gflops(run: Callable[[], object]) -> float:
+    """一段含反向傳播的計算（例如幾個訓練步）的 GFLOPs：Phase 10 的訓練 FLOPs（§4.7 第 5 項）。
+
+    與 `count_gflops` 同一個計數慣例，差別只在不關梯度：`FlopCounterMode` 也數反向傳播裡的矩陣乘法與卷積。
+    所以一層 `Linear` 的一步是前向的 2 倍（權重的梯度；輸入不需要梯度時不算輸入的梯度），疊兩層時再加上
+    第二層輸入的梯度——深的網路因此趨近前向的 3 倍。優化器、EMA 與梯度裁剪是逐元素運算，不在計數裡，
+    與 `gflops_forward` 不數 GroupNorm 與激活函數是同一條慣例。
+    """
+    from torch.utils.flop_counter import FlopCounterMode
+
+    counter = FlopCounterMode(display=False)
+    with counter:
+        run()
     return counter.get_total_flops() / 1e9
 
 
@@ -90,4 +106,4 @@ def efficiency_report(
     }
 
 
-__all__ = ["count_gflops", "efficiency_report", "forward_gflops", "parameter_count"]
+__all__ = ["count_gflops", "count_training_gflops", "efficiency_report", "forward_gflops", "parameter_count"]

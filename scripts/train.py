@@ -23,11 +23,8 @@ import torch
 from genlab import registry
 from genlab.config import get_profile
 from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
-from genlab.diffusion.cfg import drop_labels
 from genlab.diffusion.ddim import ddim_sample
-from genlab.diffusion.ddpm import ddpm_loss
-from genlab.diffusion.flow import euler_sample, flow_loss
-from genlab.diffusion.latent import latent_loss_fn
+from genlab.diffusion.flow import euler_sample
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.matrix import DIFFUSION_MODELS, TRAIN_SEEDS
 from genlab.training import SAMPLES_DIR, train
@@ -112,27 +109,10 @@ def main() -> int:
         # §4.5 要求模型在 train() 內部播種之後才建構，所以這裡只是工廠。
         return registry.build_network(args.model, profile)
 
-    p_uncond = profile.train.p_uncond
-    # null token 的索引只看設定，不需要先建一個模型出來問它——
-    # 模型必須在 train() 內部播種之後才建構，初始化才由訓練種子決定。
-    null_index = profile.unet.num_classes
-
-    def pixel_loss_fn(net, images, labels, generator):  # noqa: ANN001
-        # 標籤丟棄用的是同一個 generator，所以它也由訓練種子決定（§2.3 第 3 條）。
-        dropped = drop_labels(labels, p_uncond, null_index, generator)
-        # 軸向 B 換掉的就是這一個分支：路徑與被回歸的量不同，其餘（丟棄的機率、
-        # generator 的用法、抽樣的順序）完全相同。§1.2 的「單一變因」在程式上長這樣。
-        if is_flow:
-            return flow_loss(net, images, dropped, generator)
-        return ddpm_loss(net, images, dropped, schedule, generator)
-
-    # 潛空間的損失每一步都重新編碼一次（§4.4 的 on the fly）：先編碼好存起來的話，
+    # 損失問登錄表（Phase 10 從這裡搬過去，`scripts/train_cost.py` 量的是同一個損失）：軸向 B 只換掉
+    # 「路徑與被回歸的量」這一個分支；軸向 C 每一步重新編碼一次（§4.4 的 on the fly）——先編碼好存起來的話，
     # 每張影像只會有一個固定的後驗樣本，擴散看到的目標分布比真正的後驗窄。
-    loss_fn = (
-        latent_loss_fn(wrapper, schedule, ddpm_loss, p_uncond, null_index)
-        if is_latent
-        else pixel_loss_fn
-    )
+    loss_fn = registry.training_loss_fn(args.model, profile, schedule=schedule, wrapper=wrapper)
 
     # V9 的訓練途中快照。噪音只抽一次、每個 epoch 重複使用：每次換一批噪音的話，
     # 圖上看到的變化會混著「模型進步了」與「這批噪音本來就比較好畫」兩件事，

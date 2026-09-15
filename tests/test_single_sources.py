@@ -44,6 +44,12 @@ def test_training_scripts_take_their_seed_choices_from_the_matrix(name: str) -> 
     assert "choices=[0, 1, 2]" not in source and "choices=list(TRAIN_SEEDS)" in source
 
 
+def test_train_py_takes_its_loss_from_the_registry() -> None:
+    """Phase 10 任務 1：擴散的訓練損失只寫在 `registry.training_loss_fn`，`train.py` 不再自己組。"""
+    source = inspect.getsource(load_script("train"))
+    assert "registry.training_loss_fn(" in source and "def pixel_loss_fn" not in source
+
+
 def test_env_check_uses_the_shared_console_and_numerics_helpers() -> None:
     source = inspect.getsource(load_script("env_check"))
     assert "def _force_utf8_console" not in source and "setup_numerics()" in source

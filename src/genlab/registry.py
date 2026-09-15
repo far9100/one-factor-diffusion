@@ -25,13 +25,14 @@ from torch import Tensor, nn
 
 from genlab.baselines.density import fit_class_gaussian, fit_class_gmm, posterior_means
 from genlab.baselines.samplers import density_sampler, direct_sampler, prior_sampler, unit_to_signed
-from genlab.baselines.vae import prepare_inputs
+from genlab.baselines.vae import negative_elbo_loss_fn, prepare_inputs
 from genlab.config import Profile, replace
 from genlab.data import Split
+from genlab.diffusion.cfg import drop_labels
 from genlab.diffusion.ddim import ddim_sample
-from genlab.diffusion.ddpm import ancestral_sample
-from genlab.diffusion.flow import euler_sample
-from genlab.diffusion.latent import LatentWrapper, load_latent_wrapper
+from genlab.diffusion.ddpm import ancestral_sample, ddpm_loss
+from genlab.diffusion.flow import euler_sample, flow_loss
+from genlab.diffusion.latent import LatentWrapper, latent_loss_fn, load_latent_wrapper
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.eval.efficiency import count_gflops, forward_gflops, parameter_count
 from genlab.matrix import (
@@ -46,7 +47,7 @@ from genlab.matrix import (
 )
 from genlab.nn.dit import DiT
 from genlab.nn.unet import UNet
-from genlab.training import CHECKPOINT_DIR, load_ema_model
+from genlab.training import CHECKPOINT_DIR, LossFn, load_ema_model
 from genlab.utils import ABLATION_TRAIN_DIR, TRAIN_RESULTS_DIR, derive_seed
 
 
@@ -211,6 +212,48 @@ def build_network(name: str, profile: Profile) -> nn.Module:
 
         return gan_module.build_generator(gan_config_for(name, profile))
     raise ValueError(f"{name!r}（家族 {s.family}）沒有自己的網路；C-link 讀自編碼器")
+
+
+def training_loss_fn(
+    name: str, profile: Profile, *, schedule: NoiseSchedule | None = None, wrapper: LatentWrapper | None = None
+) -> LossFn:
+    """`training.train()` 用的損失，依模型的家族、訓練目標與操作空間組出（§4.4、§4.5）。`profile` 應是 `config_for` 的結果。
+
+    擴散網路：標籤先以 `p_uncond` 逐樣本換成 null token（CFG 的訓練端，§4.2），再依目標算損失——像素空間的 ε 模型走
+    `ddpm_loss`，速度模型走 `flow_loss`（沒有雜訊排程）。軸向 B 換掉的就是這一個分支：路徑與被回歸的量不同，其餘
+    （丟棄的機率、generator 的用法、抽樣的順序）完全相同，§1.2 的「單一變因」在程式上長這樣。潛空間模型每一步先把影像
+    編碼成後驗樣本再算 `ddpm_loss`（`latent_loss_fn`，§4.4 的 on the fly）。VAE 是負 ELBO。GAN 家族走自己的迴圈
+    （`training_gan.train_gan`），沒有單一的損失函式，這裡明白拒絕。
+
+    原本寫在 `scripts/train.py` 的 `main()` 裡；Phase 10 的 `scripts/train_cost.py` 要用同一個損失量訓練成本，
+    所以搬到登錄表，兩支腳本問同一個地方（§2.2 第 4 條）。generator 的使用順序與原本相同，同一個種子的軌跡不變。
+    """
+    s = spec(name)
+    if s.family == "vae":
+        return negative_elbo_loss_fn(profile.vae)
+    if s.family != "diffusion":
+        raise ValueError(f"{name!r}（家族 {s.family}）沒有給 training.train() 的單一損失；GAN 走 training_gan.train_gan")
+    p_uncond = profile.train.p_uncond
+    # null token 的索引只看設定，不需要先建一個模型出來問它：模型必須在 train() 內部播種之後才建構。
+    null_index = profile.unet.num_classes
+    if s.space == "latent":
+        if schedule is None or wrapper is None:
+            raise ValueError(f"{name!r} 在潛空間訓練，要傳 schedule 與自編碼器的 wrapper")
+        return latent_loss_fn(wrapper, schedule, ddpm_loss, p_uncond, null_index)
+    if s.objective == "velocity":
+
+        def velocity_loss(net: nn.Module, images: Tensor, labels: Tensor, generator: torch.Generator) -> Tensor:
+            # 標籤丟棄用的是同一個 generator，所以它也由訓練種子決定（§2.3 第 3 條）。
+            return flow_loss(net, images, drop_labels(labels, p_uncond, null_index, generator), generator)
+
+        return velocity_loss
+    if schedule is None:
+        raise ValueError(f"{name!r} 是 ε 模型，要傳 schedule")
+
+    def epsilon_loss(net: nn.Module, images: Tensor, labels: Tensor, generator: torch.Generator) -> Tensor:
+        return ddpm_loss(net, images, drop_labels(labels, p_uncond, null_index, generator), schedule, generator)
+
+    return epsilon_loss
 
 
 @dataclass
@@ -479,4 +522,5 @@ __all__ = [
     "sampling_params",
     "spec",
     "train_summary_path",
+    "training_loss_fn",
 ]

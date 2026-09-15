@@ -14,6 +14,7 @@ from torch import nn
 
 from genlab.eval.efficiency import (
     count_gflops,
+    count_training_gflops,
     efficiency_report,
     forward_gflops,
     parameter_count,
@@ -34,6 +35,39 @@ def test_flop_count_scales_with_batch() -> None:
     one = count_gflops(lambda: layer(torch.zeros(1, 16)))
     ten = count_gflops(lambda: layer(torch.zeros(10, 16)))
     assert ten == pytest.approx(10 * one)
+
+
+def test_training_count_includes_the_backward_pass() -> None:
+    """一層 `Linear` 的一步：前向 2·B·in·out，反向只算權重的梯度（輸入不要梯度）再 2·B·in·out，合計前向的 2 倍。
+
+    疊兩層時第二層還要算輸入的梯度，梯度才傳得回第一層：再多 2·B·h·out。AdamW 與梯度裁剪是逐元素運算，不在計數裡——
+    Phase 10 的訓練 FLOPs 就是這樣包住整個訓練步數的。
+    """
+    batch, in_features, hidden, out_features = 4, 16, 8, 3
+    x = torch.zeros(batch, in_features)
+    layer = nn.Linear(in_features, out_features, bias=False)
+    one = count_training_gflops(lambda: layer(x).sum().backward())
+    assert one * 1e9 == pytest.approx(2 * (2 * batch * in_features * out_features))
+
+    first = nn.Linear(in_features, hidden, bias=False)
+    second = nn.Linear(hidden, out_features, bias=False)
+    parameters = [*first.parameters(), *second.parameters()]
+    optimizer = torch.optim.AdamW(parameters, lr=1e-3)
+
+    def step() -> None:
+        optimizer.zero_grad(set_to_none=True)
+        second(first(x)).sum().backward()
+        torch.nn.utils.clip_grad_norm_(parameters, 1.0)
+        optimizer.step()
+
+    forward = 2 * batch * (in_features * hidden + hidden * out_features)
+    assert count_training_gflops(step) * 1e9 == pytest.approx(2 * forward + 2 * batch * hidden * out_features)
+
+
+def test_training_count_of_a_forward_alone_equals_the_forward_count() -> None:
+    layer = nn.Linear(16, 8, bias=False)
+    x = torch.zeros(2, 16)
+    assert count_training_gflops(lambda: layer(x)) == pytest.approx(count_gflops(lambda: layer(x)))
 
 
 def test_parameter_count_matches_a_hand_computation() -> None:
