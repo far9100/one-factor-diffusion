@@ -36,9 +36,11 @@ from genlab.diffusion.latent import LatentWrapper, latent_loss_fn, load_latent_w
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.eval.efficiency import count_gflops, forward_gflops, parameter_count
 from genlab.matrix import (
+    ALL_VARIANTS,
     DIFFUSION_SAMPLERS,
     MODELS,
     ONE_SHOT_SAMPLERS,
+    PILOT_VARIANTS,
     VARIANTS,
     Cell,
     base_model,
@@ -95,11 +97,11 @@ _BASE_SPECS: dict[str, ModelSpec] = {
         "euler", "fm_unet_pixel", None, "identity", "w", "Flow Matching",
     ),
     "ddpm_unet_latent": ModelSpec(
-        "ddpm_unet_latent", "diffusion", "eps", "latent", ("ancestral",), ("ancestral", 1000),
+        "ddpm_unet_latent", "diffusion", "eps", "latent", ("ancestral", "ddim"), ("ancestral", 1000),
         "ddim", "ddpm_unet_latent", None, "decode_latent", "w", "latent DDPM",
     ),
     "ddpm_dit_pixel": ModelSpec(
-        "ddpm_dit_pixel", "diffusion", "eps", "pixel", ("ancestral",), ("ancestral", 1000),
+        "ddpm_dit_pixel", "diffusion", "eps", "pixel", ("ancestral", "ddim"), ("ancestral", 1000),
         "ddim", "ddpm_dit_pixel", None, "identity", "w", "DiT",
     ),
     "cvae_bern_pixel": ModelSpec(
@@ -125,20 +127,20 @@ def spec(name: str) -> ModelSpec:
     """模型或變體的描述。變體沿用基底的一切，只換名字與 checkpoint 的檔名（有訓練的變體）。"""
     if name in _BASE_SPECS:
         return _BASE_SPECS[name]
-    if name in VARIANTS:
-        variant = VARIANTS[name]
+    if name in ALL_VARIANTS:
+        variant = ALL_VARIANTS[name]
         base = _BASE_SPECS[variant.base]
         stem = name if variant.trained else base.checkpoint_stem
         return replace(base, name=name, checkpoint_stem=stem)
-    raise ValueError(f"未知模型 {name!r}；登錄的是 {tuple(_BASE_SPECS)} 與變體 {tuple(VARIANTS)}")
+    raise ValueError(f"未知模型 {name!r}；登錄的是 {tuple(_BASE_SPECS)} 與變體 {tuple(ALL_VARIANTS)}")
 
 
 def config_for(name: str, profile: Profile) -> Profile:
     """變體的 profile：把它覆寫的欄位套進對應的設定區塊；基底模型原樣回傳。"""
-    if name not in VARIANTS:
+    if name not in ALL_VARIANTS:
         base_model(name)  # 未知名字在這裡就報錯
         return profile
-    variant = VARIANTS[name]
+    variant = ALL_VARIANTS[name]
     block = getattr(profile, variant.profile_field)
     return replace(profile, **{variant.profile_field: replace(block, **dict(variant.overrides))})
 
@@ -165,10 +167,13 @@ def load_autoencoder(profile: Profile, smoke: bool, device: torch.device | str) 
 
 def train_summary_path(name: str, train_seed: int) -> Path | None:
     """訓練摘要 JSON：主矩陣的模型在 `results/train/`，有訓練的變體在 `results/phase8/ablation/train/`，
-    C-link 沒有自己的訓練（回 None；它的自編碼器欄位另從 `ae_s0.json` 讀）。"""
+    C-link 沒有自己的訓練（回 None；它的自編碼器欄位另從 `ae_s0.json` 讀）。
+    Phase 11 的預算探針是先導矩陣的主格位，摘要與主模型一起在 `results/train/`。"""
     s = spec(name)
     if s.family == "ae_prior":
         return None
+    if name in PILOT_VARIANTS:
+        return TRAIN_RESULTS_DIR / f"{name}_s{train_seed}.json"
     if name in VARIANTS:
         if not VARIANTS[name].trained:
             return TRAIN_RESULTS_DIR / f"{s.checkpoint_stem}_s{train_seed}.json"

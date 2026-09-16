@@ -152,6 +152,12 @@ def main() -> int:
         raise SystemExit(f"{cell.cell_id} 不在 §6 的主矩陣裡{hint}")
     out_dir = ABLATION_CELLS_DIR if args.ablation else CELLS_DIR
 
+    if base_profile.evaluation.mem_hist_max is None:
+        # Phase 11：記憶化直方圖的上界要在第一格之前依規則固定（plan.md §4.7 第 7 項）；分箱一旦用過就不能再換。
+        raise SystemExit(
+            "mem_hist_max 還沒訂：先跑 reference.py --sanity，把 metric_sanity.json 的 mem_hist_max_rule.value "
+            "寫進 config.CIFAR10_MEM_HIST_MAX（一個 commit），再評估格位"
+        )
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     profile = registry.config_for(cell.model, base_profile)
     schedule = NoiseSchedule(profile.schedule, device=device)

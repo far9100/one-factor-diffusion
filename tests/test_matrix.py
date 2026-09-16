@@ -142,8 +142,11 @@ def test_axis_assignment() -> None:
     # 變體繼承基底的 axis
     assert axis_of("cvae_bern_pixel_dz2", "prior") == "E"
     assert axis_of("cgan_sn_pixel_noema", "direct") == "F"
+    # Phase 11 的先導讓潛空間與 DiT 的權重也走 DDIM，軸向仍由換掉的東西決定（plan.md §4.8）
+    assert axis_of("ddpm_unet_latent", "ddim") == "C"
+    assert axis_of("ddpm_dit_pixel", "ddim") == "D"
     with pytest.raises(ValueError):
-        axis_of("ddpm_dit_pixel", "ddim")  # 不在矩陣裡的組合
+        axis_of("fm_unet_pixel", "ddim")  # 不在任何矩陣裡的組合：速度模型沒有 DDIM
     with pytest.raises(ValueError):
         axis_of("cgan_sn_pixel", "prior")  # GAN 沒有先驗取樣器
 

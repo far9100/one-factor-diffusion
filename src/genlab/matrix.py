@@ -18,7 +18,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from genlab.config import EvalConfig, default_profile
+from genlab.config import EvalConfig, dataset_name, default_profile, get_profile
 from genlab.utils import derive_seed
 
 
@@ -73,6 +73,9 @@ AXIS_BY_MODEL_SAMPLER = {
     ("ae_prior_latent", "prior"): "C-link",
     ("ae_prior_latent", "gauss"): "C-link",
     ("ae_prior_latent", "gmm"): "C-link",
+    # Phase 11（§4.8）：先導的四個擴散列共用 50 步——潛空間與 DiT 的權重也走 DDIM。軸向仍由「換了什麼」決定。
+    ("ddpm_unet_latent", "ddim"): "C",
+    ("ddpm_dit_pixel", "ddim"): "D",
 }
 
 
@@ -95,6 +98,8 @@ class Variant:
     profile_field: str
     overrides: tuple[tuple[str, object], ...]
     trained: bool = True
+    # Phase 11 的預算探針（§4.5）：從這個模型的 `_last.pt` 接著訓練，而不是從頭開始
+    resume_from: str | None = None
 
 
 def _v(base: str, field_name: str, *pairs: tuple[str, object], trained: bool = True) -> Variant:
@@ -148,6 +153,18 @@ VARIANTS: dict[str, Variant] = {
 }
 
 
+# Phase 11 的預算探針（plan.md §4.5、§4.8）：同一個網路訓練得更久。每一個都從前一個的 `_last.pt` 接著訓練，
+# 所以 2 倍預算的網路在第 48 個 epoch 之前就是協定的那一個；epoch 數是 CIFAR-10 的 48 的兩倍與四倍。
+# 放在自己的表裡而不是 `VARIANTS`：MNIST 的變體清單、配方清單與消融矩陣都讀 `VARIANTS`，一個都不能多。
+PILOT_VARIANTS: dict[str, Variant] = {
+    "ddpm_unet_pixel_b2": Variant("ddpm_unet_pixel", "train", (("epochs", 96),), resume_from="ddpm_unet_pixel"),
+    "ddpm_unet_pixel_b4": Variant("ddpm_unet_pixel", "train", (("epochs", 192),), resume_from="ddpm_unet_pixel_b2"),
+    "ddpm_dit_pixel_b2": Variant("ddpm_dit_pixel", "train", (("epochs", 96),), resume_from="ddpm_dit_pixel"),
+}
+# 名字的解析讀兩張表；會「列舉」變體的地方（消融矩陣、配方清單、reproduce.sh）只讀 `VARIANTS`。
+ALL_VARIANTS: dict[str, Variant] = {**VARIANTS, **PILOT_VARIANTS}
+
+
 # E-lik 的五列（§6）：每列報 τ = 1 的 prior 與 gmm 取樣器、三個種子，同一個解碼器換先驗，不掃銳利化點。
 E_LIK_VARIANTS = (
     "cvae_cb_pixel", "cvae_bern_pixel_cbdeq", "cvae_bern_pixel_cbwarp", "cvae_bern_pixel_cbwarp001", "cvae_bern_pixel_sigma",
@@ -155,17 +172,17 @@ E_LIK_VARIANTS = (
 
 
 def known_models() -> tuple[str, ...]:
-    """§4.8 的模型名加上全部的變體名。"""
-    return MODELS + tuple(VARIANTS)
+    """§4.8 的模型名加上全部的變體名（消融的與 Phase 11 預算探針的）。"""
+    return MODELS + tuple(ALL_VARIANTS)
 
 
 def base_model(model: str) -> str:
     """變體回到它的基底模型；非變體回傳自己。未知名字丟 ValueError。"""
     if model in MODELS:
         return model
-    if model in VARIANTS:
-        return VARIANTS[model].base
-    raise ValueError(f"未知模型 {model!r}；§4.8 定義的是 {MODELS}，變體是 {tuple(VARIANTS)}")
+    if model in ALL_VARIANTS:
+        return ALL_VARIANTS[model].base
+    raise ValueError(f"未知模型 {model!r}；§4.8 定義的是 {MODELS}，變體是 {tuple(ALL_VARIANTS)}")
 
 
 # --------------------------------------------------------------------------------------
@@ -208,7 +225,7 @@ format_w = format_knob_value
 
 def _validate(model: str, sampler: str, steps: int, knob: str, value: float) -> None:
     if model not in known_models():
-        raise ValueError(f"未知模型 {model!r}；§4.8 定義的是 {MODELS}，變體是 {tuple(VARIANTS)}")
+        raise ValueError(f"未知模型 {model!r}；§4.8 定義的是 {MODELS}，變體是 {tuple(ALL_VARIANTS)}")
     if sampler not in SAMPLERS:
         raise ValueError(f"未知取樣器 {sampler!r}；§4.8 定義的是 {SAMPLERS}")
     if steps <= 0:
@@ -422,7 +439,10 @@ def build_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
     """回傳 §6 的全部格位，順序固定：Phase 8 之前的七族 108 格在前，Phase 8 的五族接在後面，Phase 9 的 C-link 種子 1、2 在最後。
 
     前 147 個位置永遠不變（測試釘住它們的 id），新的格位只能往後附加。
+    在標記為 CIFAR-10 的目錄裡（plan.md §3.2），主矩陣就是 Phase 11 的先導矩陣（`build_pilot_matrix`）。
     """
+    if dataset_name() == "cifar10":
+        return build_pilot_matrix(evaluation)
     cfg = evaluation if evaluation is not None else default_profile().evaluation
     w_grid = cfg.w_grid
     w_main = cfg.w_main
@@ -470,7 +490,10 @@ def build_ablation_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
     """§6 的 72 個消融格位：每個變體在旋鈕主值與一個銳利化點各一格；E-lik 的五列改為 τ = 1 的 prior 與 gmm、三個種子各一格，C-cov 三個種子，F0 系只在主值。
 
     它們寫到 `results/phase8/ablation/`，不進主表、F1 到 F10 與等效 w 表。
+    CIFAR-10 的先導沒有消融格位（plan.md §6），在那個目錄裡回傳空清單。
     """
+    if dataset_name() == "cifar10":
+        return []
     cfg = evaluation if evaluation is not None else default_profile().evaluation
     taus = (cfg.tau_main, cfg.ablation_tau)
     psis = (cfg.psi_main, cfg.ablation_psi)
@@ -509,7 +532,40 @@ def build_ablation_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
     return cells
 
 
+# Phase 11 的先導（plan.md §6）：四個擴散設定共用的步數與兩個 guidance 權重（恆等值與主值）。
+PILOT_STEPS = 50
+
+
+def build_pilot_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
+    """Phase 11 的 20 個先導格位（plan.md §6），訓練種子 0，順序固定。
+
+    四個擴散設定都用 50 步的確定性取樣器（基準、潛空間、DiT 的權重走 DDIM，Flow Matching 走 Euler），在 w = 1 與 w_main；
+    E 是高斯似然的 `cvae_bern_pixel_sigma`（prior 與 gmm，τ_main）；F 在 ψ_main；C-link 三個先驗；最後是預算探針的三個網路。
+    """
+    cfg = evaluation if evaluation is not None else get_profile(False).evaluation
+    w_values = (1.0, cfg.w_main)
+    cells: list[Cell] = []
+    for model, sampler in (
+        ("ddpm_unet_pixel", "ddim"),
+        ("fm_unet_pixel", "euler"),
+        ("ddpm_unet_latent", "ddim"),
+        ("ddpm_dit_pixel", "ddim"),
+    ):
+        for w in w_values:
+            cells.append(Cell(model, sampler, PILOT_STEPS, w, 0))
+    cells.append(Cell.of("cvae_bern_pixel_sigma", "prior", 1, "tau", cfg.tau_main, 0))
+    cells.append(Cell.of("cvae_bern_pixel_sigma", "gmm", 1, "tau", cfg.tau_main, 0))
+    cells.append(Cell.of("cgan_sn_pixel", "direct", 1, "psi", cfg.psi_main, 0))
+    for sampler in ("prior", "gauss", "gmm"):
+        cells.append(Cell.of("ae_prior_latent", sampler, 1, "tau", cfg.tau_main, 0))
+    for model in PILOT_VARIANTS:
+        for w in w_values:
+            cells.append(Cell(model, "ddim", PILOT_STEPS, w, 0))
+    return cells
+
+
 __all__ = [
+    "ALL_VARIANTS",
     "AXIS_BY_MODEL_SAMPLER",
     "DIFFUSION_MODELS",
     "DIFFUSION_SAMPLERS",
@@ -519,6 +575,8 @@ __all__ = [
     "MODELS",
     "ONE_SHOT_SAMPLERS",
     "PHASE8_MODELS",
+    "PILOT_STEPS",
+    "PILOT_VARIANTS",
     "SAMPLERS",
     "TRAIN_SEEDS",
     "VARIANTS",
@@ -529,6 +587,7 @@ __all__ = [
     "base_model",
     "build_ablation_matrix",
     "build_matrix",
+    "build_pilot_matrix",
     "cell_knob",
     "fit_seed",
     "format_knob_value",

@@ -241,11 +241,16 @@ class TrainConfig:
 
 @dataclass(frozen=True)
 class AETrainConfig:
-    """自編碼器的訓練配方。不用 EMA；訓練時間單獨計入軸向 C。"""
+    """自編碼器的訓練配方。不用 EMA；訓練時間單獨計入軸向 C。
+
+    `enforce_gate`：重建閘門（§5 Phase 3 任務 2）沒過時腳本以非零結束。Phase 11 的先導把它關掉，
+    閘門的數字照樣寫進訓練摘要，由作者判定（plan.md §4.7 第 7 項）。
+    """
 
     batch_size: int = 128
     epochs: int = 30
     lr: float = 1e-3
+    enforce_gate: bool = True
 
 
 @dataclass(frozen=True)
@@ -639,14 +644,41 @@ def with_dataset_shapes(profile: Profile, data: DataConfig) -> Profile:
     )
 
 
+# CIFAR-10 的 `mem_hist_max`（plan.md §4.7 第 7 項）：第一格評估之前依作者 2026-09-16 訂的規則決定——
+# 真實測試集到訓練集最近鄰距離的第 99.9 百分位，無條件進位到整數。`reference.py --sanity` 量出來之後在一個
+# commit 裡寫進這裡；在那之前是 None，`evaluate.py` 拒絕評估任何格位（分箱一旦用過就不能再換）。
+CIFAR10_MEM_HIST_MAX: float | None = None
+
+# 協定預算的 epoch 數（plan.md §4.5 的 Phase 11 段落，作者 2026-09-16 的決定）：預算維持 18,720 步，
+# 50,000 張、batch 128、drop_last 時一個 epoch 是 390 步，恰好 48 個 epoch。
+CIFAR10_EPOCHS = 48
+
+
 def cifar10_profile() -> Profile:
-    """Phase 11 的 CIFAR-10 先導（plan.md §4.1、§4.4、§4.5、§4.9）。"""
-    return replace(with_dataset_shapes(default_profile(), CIFAR10_DATA), name="cifar10")
+    """Phase 11 的 CIFAR-10 先導（plan.md §4.1、§4.4、§4.5、§4.7 第 7 項、§4.9）。
+
+    與 MNIST 的協定只差四件事：形狀（`with_dataset_shapes`）；預算以步數計仍是 18,720 步，換成 48 個 epoch
+    （GAN 的 18,720 次 G 更新同樣分成 48 個 epoch、每個 390 次）；閘門只記錄不擋（judge 的 99 % 與自編碼器的
+    重建閘門是 MNIST 的值）；`mem_hist_max` 依規則在第一格之前固定。其餘每一個常數照舊。
+    """
+    base = with_dataset_shapes(default_profile(), CIFAR10_DATA)
+    return replace(
+        base,
+        name="cifar10",
+        train=replace(base.train, epochs=CIFAR10_EPOCHS),
+        vae_train=replace(base.vae_train, epochs=CIFAR10_EPOCHS),
+        gan=replace(base.gan, epochs=CIFAR10_EPOCHS),
+        gan2014=replace(base.gan2014, epochs=CIFAR10_EPOCHS),
+        judge=replace(base.judge, enforce_min_accuracy=False),
+        ae_train=replace(base.ae_train, enforce_gate=False),
+        evaluation=replace(base.evaluation, mem_hist_max=CIFAR10_MEM_HIST_MAX),
+    )
 
 
 def cifar10_smoke_profile() -> Profile:
-    """CIFAR-10 形狀的冒煙設定：smoke profile 的每一個縮小規則照舊，只換形狀。"""
-    return replace(with_dataset_shapes(smoke_profile(), CIFAR10_DATA), name="cifar10_smoke")
+    """CIFAR-10 形狀的冒煙設定：smoke profile 的每一個縮小規則照舊，只換形狀並關掉自編碼器的閘門（冒煙打不到）。"""
+    base = with_dataset_shapes(smoke_profile(), CIFAR10_DATA)
+    return replace(base, name="cifar10_smoke", ae_train=replace(base.ae_train, enforce_gate=False))
 
 
 def get_profile(smoke: bool) -> Profile:
@@ -660,6 +692,8 @@ __all__ = [
     "AEConfig",
     "AETrainConfig",
     "CIFAR10_DATA",
+    "CIFAR10_EPOCHS",
+    "CIFAR10_MEM_HIST_MAX",
     "ClassifierConfig",
     "DATASETS",
     "DATASET_ENV",

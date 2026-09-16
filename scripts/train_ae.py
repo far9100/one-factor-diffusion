@@ -122,7 +122,7 @@ def reconstruct(model: Autoencoder, images, *, generator, batch_size: int = 512)
     return torch.cat(out)
 
 
-def run_gate(model: Autoencoder, profile, device, train_seed: int) -> int:
+def run_gate(model: Autoencoder, profile, device, train_seed: int) -> tuple[int, dict | None]:
     """§5 Phase 3 任務 2 的重建閘門。
 
     兩個條件：重建後的真實影像拿去跑 TSTR，要落在真實天花板 1.0 pp 以內；
@@ -140,7 +140,7 @@ def run_gate(model: Autoencoder, profile, device, train_seed: int) -> int:
     judge_path = REFERENCE_DIR / "judge.json"
     if not (ceiling_path.exists() and judge_path.exists()):
         print("缺少 real_ceiling.json 或 judge.json，請先跑 scripts/reference.py --judge --ceiling")
-        return 1
+        return 1, None
 
     ceiling = read_json(ceiling_path)
     judge_reference = read_json(judge_path)["test_accuracy"]
@@ -172,12 +172,25 @@ def run_gate(model: Autoencoder, profile, device, train_seed: int) -> int:
     print(f"judge 讀重建影像: {judge_accuracy:.4f}   讀真實影像 {judge_reference:.4f}   差 {judge_gap:+.2f} pp（門檻 0.5）")
 
     passed = tstr_gap <= 1.0 and judge_gap <= 0.5
-    print(f"閘門：{'通過' if passed else '未通過'}")
-    if not passed:
+    enforced = profile.ae_train.enforce_gate
+    print(f"閘門：{'通過' if passed else '未通過'}" + ("" if enforced else "（只記錄、不擋：plan.md §4.7 第 7 項）"))
+    stats = {
+        "reconstruction_tstr": gate_tstr,
+        "real_ceiling": ceiling["accuracy_mean"],
+        "tstr_gap_pp": tstr_gap,
+        "judge_accuracy_on_reconstructions": judge_accuracy,
+        "judge_accuracy_on_real": judge_reference,
+        "judge_gap_pp": judge_gap,
+        "thresholds_pp": {"tstr": 1.0, "judge": 0.5},
+        "passed": bool(passed),
+        "enforced": bool(enforced),
+        "seed_key": f"ae_gate|s{train_seed}",
+    }
+    if not passed and enforced:
         print()
         print("§5 Phase 3 任務 2：閘門未通過就停下來，把數字連同建議的 β_kl 或 epoch 數回報作者。")
         print(f"目前 β_kl = {profile.ae.beta_kl}、epochs = {profile.ae_train.epochs}，兩者都是 protocol constant，只有作者能改。")
-    return 0 if passed else 1
+    return (0 if passed or not enforced else 1), stats
 
 
 def main() -> int:
@@ -212,7 +225,15 @@ def main() -> int:
         model.load_state_dict(payload["model"])
         model.eval()
         print(f"\n=== 重建閘門（{path}）===")
-        return run_gate(model, profile, device, args.train_seed)
+        code, stats = run_gate(model, profile, device, args.train_seed)
+        summary_path = TRAIN_RESULTS_DIR / f"{run_name}.json"
+        if stats is not None and not args.smoke and summary_path.exists():
+            # 同一個 checkpoint 的重新量測寫回既有的摘要（摘要本來就是可覆寫的紀錄）
+            summary = read_json(summary_path)
+            summary["gate"] = stats
+            write_json(summary_path, summary, overwrite=True)
+            print(f"已把閘門的數字寫回 {summary_path}")
+        return code
 
     train_split = load_split("train", device=device)
     test_split = load_split("test", device=device)
@@ -301,8 +322,14 @@ def main() -> int:
 
     # 訓練完就跑閘門，並用回傳碼把結果帶出去（與 reference.py --judge 的 99% 門檻同一個作法）：
     # 閘門沒過就不該有人接著訓練潛空間擴散，因為那樣量到的差距分不清是誰造成的。
+    # 閘門的數字另外寫回訓練摘要的 `gate`：先導只記錄、不擋，作者要從紀錄讀它（plan.md §4.7 第 7 項）。
     print("\n=== 重建閘門（§5 Phase 3 任務 2）===")
-    return run_gate(model, profile, device, args.train_seed)
+    code, stats = run_gate(model, profile, device, args.train_seed)
+    if stats is not None:
+        payload["gate"] = stats
+        write_json(out, payload, overwrite=True)
+        print(f"已把閘門的數字寫進 {out}")
+    return code
 
 
 if __name__ == "__main__":

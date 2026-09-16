@@ -26,12 +26,13 @@ from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.flow import euler_sample
 from genlab.diffusion.schedule import NoiseSchedule
-from genlab.matrix import DIFFUSION_MODELS, TRAIN_SEEDS
-from genlab.training import SAMPLES_DIR, train
+from genlab.matrix import DIFFUSION_MODELS, PILOT_VARIANTS, TRAIN_SEEDS
+from genlab.training import SAMPLES_DIR, prepare_continuation, train
 from genlab.utils import (
     TRAIN_RESULTS_DIR,
     derive_seed,
     metadata_block,
+    read_json,
     save_image_grid,
     setup_runtime,
     utc_timestamp,
@@ -44,14 +45,16 @@ def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="訓練一個擴散網路")
     # 這支只訓練四個擴散網路；Phase 8 的 VAE 與 GAN 各有自己的腳本（train_vae.py、train_gan.py）。
-    parser.add_argument("--model", required=True, choices=list(DIFFUSION_MODELS))
+    # Phase 11 另接受預算探針（`matrix.PILOT_VARIANTS`）：同一個擴散網路從前一個的 `_last.pt` 接著訓練得更久。
+    parser.add_argument("--model", required=True, choices=list(DIFFUSION_MODELS) + list(PILOT_VARIANTS))
     parser.add_argument("--train-seed", type=int, required=True, choices=list(TRAIN_SEEDS))
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
 
     start = utc_timestamp()
-    profile = get_profile(args.smoke)
+    # 變體的覆寫（預算探針的 epoch 數）在這裡套上；四個基底模型原樣回傳。
+    profile = registry.config_for(args.model, get_profile(args.smoke))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     # smoke 的 checkpoint 必須與正式訓練分開：兩者的網路大小完全不同，
@@ -156,6 +159,17 @@ def main() -> int:
         # 走與生成集合相同的量化路徑，快照看到的才是評估實際會用到的那種影像。
         save_image_grid(from_uint8(to_uint8(images)), snapshot_dir / f"epoch_{epoch}.png", nrow=4)
 
+    # 預算探針：自己還沒有續跑點時，從 origin 的 `_last.pt` 接著訓練（plan.md §4.5 的 Phase 11 段落）。
+    resumed_from = None
+    resume = args.resume
+    variant = PILOT_VARIANTS.get(args.model)
+    if variant is not None and variant.resume_from is not None:
+        origin_run = f"smoke_{variant.resume_from}" if args.smoke else variant.resume_from
+        resumed_from = prepare_continuation(run_name, origin_run, args.train_seed)
+        if resumed_from is not None:
+            resume = True
+            print(f"continue   : 從 {resumed_from['checkpoint']}（epoch {resumed_from['epoch']}）接著訓練到 {profile.train.epochs} 個 epoch")
+
     print("\n=== 訓練 ===")
     summary = train(
         snapshot_epochs=profile.figures.snapshot_epochs,
@@ -167,7 +181,7 @@ def main() -> int:
         loss_fn=loss_fn,
         config=profile.train,
         device=device,
-        resume=args.resume,
+        resume=resume,
         # 冒煙模式的逐步日誌放進 smoke/ 子目錄，不與正式網路的日誌混在一起（Phase 9 任務 8）
         log_path=(TRAIN_RESULTS_DIR / "smoke" if args.smoke else TRAIN_RESULTS_DIR) / f"{run_name}_s{args.train_seed}.csv",
     )
@@ -199,7 +213,14 @@ def main() -> int:
             checkpoint=summary["checkpoint"],
         ),
     }
-    out = TRAIN_RESULTS_DIR / f"{args.model}_s{args.train_seed}.json"
+    if variant is not None:
+        # 接續續訓的出處：`total_seconds` 含 origin 的 epoch，`epoch_seconds` 只含這次執行的（plan.md §4.5）。
+        # 中斷後以 --resume 接著跑的那一次，沿用上一次摘要記下的出處。
+        previous = registry.train_summary_path(args.model, args.train_seed)
+        if resumed_from is None and previous.exists():
+            resumed_from = read_json(previous).get("resumed_from")
+        payload["resumed_from"] = resumed_from
+    out = registry.train_summary_path(args.model, args.train_seed)
     write_json(out, payload, overwrite=True)
     print(f"已寫入 {out}")
     return 0

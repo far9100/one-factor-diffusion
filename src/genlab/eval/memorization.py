@@ -85,12 +85,15 @@ def calibrate(
     split_fraction: float,
     seed: int,
     bins: int,
-    hist_max: float,
+    hist_max: float | None,
     chunk_size: int = 512,
+    distance_quantiles: tuple[float, ...] = (0.5, 0.99, 0.999),
 ) -> dict:
     """用真實測試影像校準 τ_mem，並在**另一半**上量 null rate。
 
-    回傳 `tau`、`null_rate`、`null_hist`（量測那半的分布，供 F7 當背景）與兩半的大小。
+    回傳 `tau`、`null_rate`、`null_hist`（量測那半的分布，供 F7 當背景）與兩半的大小，
+    加上兩半合併的最近鄰距離分位數 `distance_quantiles`——Phase 11 訂 `mem_hist_max` 的規則讀它（plan.md §4.7 第 7 項）。
+    `hist_max` 是 None（CIFAR-10 的上界還沒訂）時 `null_hist` 記 None：分箱還不存在，不能先用一個猜的上界分。
     """
     test = to_unit_scale(test_images)
     train = to_unit_scale(train_images)
@@ -105,13 +108,20 @@ def calibrate(
     tau = float(torch.quantile(cal_dist, percentile / 100.0))
 
     meas_dist, _ = nearest_neighbour(measurement, train, chunk_size=chunk_size)
+    both = torch.cat([cal_dist, meas_dist]).to(torch.float64)
     return {
         "tau": tau,
         "percentile": percentile,
         "null_rate": float((meas_dist < tau).double().mean()),
-        "null_hist": distance_histogram(meas_dist, bins, hist_max),
+        "null_hist": distance_histogram(meas_dist, bins, hist_max) if hist_max is not None else None,
         "calibration_count": int(calibration.shape[0]),
         "measurement_count": int(measurement.shape[0]),
+        # 鍵是分位數本身的字串（"0.999"），規則直接用 `PilotConfig.mem_hist_quantile` 去查，不另寫一張對照表
+        "distance_quantiles": {
+            **{str(q): float(torch.quantile(both, q)) for q in distance_quantiles},
+            "max": float(both.max()),
+            "n": int(both.shape[0]),
+        },
     }
 
 

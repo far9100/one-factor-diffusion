@@ -13,6 +13,7 @@ from genlab.config import default_profile
 from genlab.matrix import (
     E_LIK_VARIANTS,
     MODELS,
+    PILOT_VARIANTS,
     VARIANTS,
     base_model,
     build_ablation_matrix,
@@ -106,7 +107,8 @@ def test_variant_networks_are_the_seeds_the_ablation_matrix_needs() -> None:
     runs = {(c.model, c.train_seed) for c in build_ablation_matrix() if c.model in trained}
     assert len(runs) == 35 and len(runs - {("cvae_cb_pixel", 1), ("cvae_cb_pixel", 2)}) == 33
     assert {name for name, _ in runs} == set(trained)
-    assert set(known_models()) == set(MODELS) | set(VARIANTS)
+    # Phase 11 的預算探針在自己的表裡，名字的解析也認得它們（plan.md §4.8）
+    assert set(known_models()) == set(MODELS) | set(VARIANTS) | set(PILOT_VARIANTS)
 
 
 def test_c_cov_control_is_an_untrained_variant_of_c_link() -> None:

@@ -274,11 +274,23 @@ def build_sanity(profile, device: torch.device) -> int:
     )
 
     # --- 記憶化：τ_mem 的校準與另一半上的 null rate ---
+    # Phase 11：`mem_hist_max` 的規則讀兩半合併的最近鄰距離的某個分位數（plan.md §4.7 第 7 項）；每次都算、都記，
+    # 只有 CIFAR-10 的 profile 用它訂上界。上界還沒訂（None）時 `null_hist` 記 None。
+    rule_quantile = profile.pilot.mem_hist_quantile
     memorization = calibrate(
         test_split.images, train_split.images,
         percentile=cfg.mem_percentile, split_fraction=cfg.mem_calibration_split,
         seed=memorization_split_seed(), bins=cfg.mem_hist_bins, hist_max=cfg.mem_hist_max,
+        distance_quantiles=tuple(dict.fromkeys((0.5, 0.99, rule_quantile))),
     )
+    rule_distance = memorization["distance_quantiles"][str(rule_quantile)]
+    mem_hist_max_rule = {
+        "quantile": rule_quantile,
+        "distance": rule_distance,
+        "value": float(math.ceil(rule_distance)),
+        "profile_value": cfg.mem_hist_max,
+        "definition": "nearest-neighbour L2 distance ([0, 1] scale) from all real test images to the training set; quantile rounded up to an integer",
+    }
 
     # --- FD 的有限樣本地板：互斥子集，每個 n 取三次種子平均 ---
     fd_floor = {}
@@ -298,6 +310,16 @@ def build_sanity(profile, device: torch.device) -> int:
     print(f"PRDC 真實對真實    : density {prdc_real['density']:.4f}，coverage {prdc_real['coverage']:.4f}（應接近 1）")
     print(f"τ_mem              : {memorization['tau']:.4f}")
     print(f"null rate          : {memorization['null_rate'] * 100:.3f} %（應接近 1%）")
+    quantiles = memorization["distance_quantiles"]
+    print(
+        "最近鄰距離         : "
+        + "、".join(f"q{key} {value:.3f}" for key, value in quantiles.items() if key not in ("max", "n"))
+        + f"、max {quantiles['max']:.3f}（{quantiles['n']} 張真實測試影像）"
+    )
+    print(
+        f"mem_hist_max 規則  : 第 {rule_quantile * 100:g} 百分位 {rule_distance:.3f} 無條件進位 → {mem_hist_max_rule['value']:g}"
+        f"（profile 目前是 {cfg.mem_hist_max}）"
+    )
 
     payload = {
         "kind": "metric_sanity",
@@ -307,8 +329,12 @@ def build_sanity(profile, device: torch.device) -> int:
         "tau": memorization["tau"],
         "null_rate": memorization["null_rate"],
         "null_hist": memorization["null_hist"],
+        "mem_hist_bins": cfg.mem_hist_bins,
+        "mem_hist_max": cfg.mem_hist_max,
         "calibration_count": memorization["calibration_count"],
         "measurement_count": memorization["measurement_count"],
+        "nn_distance_quantiles": memorization["distance_quantiles"],
+        "mem_hist_max_rule": mem_hist_max_rule,
         "fd_floor": fd_floor,
         "metadata": metadata_block(start_timestamp=start, config=profile),
     }

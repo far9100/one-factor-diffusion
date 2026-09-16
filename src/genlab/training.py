@@ -171,6 +171,40 @@ def checkpoint_paths(model_name: str, train_seed: int) -> tuple[Path, Path]:
     )
 
 
+def prepare_continuation(run_name: str, origin_run_name: str, train_seed: int) -> dict | None:
+    """Phase 11 的預算探針（plan.md §4.5）：把 `origin` 的 `_last.pt` 複製成這次執行的續跑點。
+
+    這次執行自己已經有 `_last.pt` 時什麼都不做、回 None（那是一般的中斷續跑，照 `--resume` 的語意）。
+    否則 `origin` 必須已經跑完它的預算（最終 checkpoint 存在）：從一個半途的 `_last.pt` 接著訓練，
+    得到的不是「同一個網路訓練得更久」，而是一條沒有人記錄過的軌跡。
+
+    為什麼複製就等於同一個網路訓練得更久：訓練迴圈沒有依總步數而定的學習率排程或 warm-up，
+    `_last.pt` 帶著模型、EMA、optimizer 與資料順序、雜訊兩個 generator 的狀態，`train()` 從它續跑時
+    接著的是 origin 的那一條軌跡——變體自己的種子鍵只在建構時用到，隨即被 checkpoint 的狀態蓋掉。
+    回傳的出處（origin、檔案、epoch、step）寫進訓練摘要的 `resumed_from`。
+    """
+    own_last, _ = checkpoint_paths(run_name, train_seed)
+    if own_last.exists():
+        return None
+    origin_last, origin_final = checkpoint_paths(origin_run_name, train_seed)
+    if not origin_final.exists() or not origin_last.exists():
+        raise FileNotFoundError(
+            f"{run_name} 要從 {origin_run_name} 接著訓練，但 {origin_final} 或 {origin_last} 不存在；請先跑完 {origin_run_name}"
+        )
+    import shutil
+
+    payload = torch.load(origin_last, map_location="cpu", weights_only=False)
+    CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(origin_last, own_last)
+    return {
+        "model": origin_run_name,
+        "checkpoint": str(origin_last),
+        "epoch": int(payload["epoch"]),
+        "step": int(payload["step"]),
+        "total_seconds": float(payload.get("total_seconds", 0.0)),
+    }
+
+
 def train(
     *,
     model_factory: Callable[[], nn.Module],
@@ -386,5 +420,6 @@ __all__ = [
     "data_generator_seed",
     "load_ema_model",
     "noise_generator_seed",
+    "prepare_continuation",
     "train",
 ]
