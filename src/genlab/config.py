@@ -9,8 +9,65 @@
 
 from __future__ import annotations
 
+import json
 import math
+import os
 from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+
+# --------------------------------------------------------------------------------------
+# 資料集（§4.1；Phase 11 加 CIFAR-10）
+# --------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DataConfig:
+    """資料集的名字、形狀與切分大小（§4.1）。
+
+    網路各自的設定仍然帶自己的通道數與邊長（它們只看自己的設定就能建出來）；這一份是資料集的定義，
+    `cifar10_profile()` 讓兩邊一致，測試檢查它們沒有分岔。寫進每份紀錄的 `metadata.config`，
+    所以一個數字屬於哪個資料集可以從它自己的 JSON 讀出來。
+    """
+
+    name: str = "mnist"
+    channels: int = 1
+    image_size: int = 28
+    train_size: int = 60_000
+    test_size: int = 10_000
+    num_classes: int = 10
+
+    @property
+    def image_shape(self) -> tuple[int, int, int]:
+        return (self.channels, self.image_size, self.image_size)
+
+
+# 工作目錄裡的這個檔案決定資料集（plan.md §3.2）。倉庫根目錄沒有它，就是 MNIST。
+# 程式的輸出路徑（results/、checkpoints/、generated/、figures/、data/）全都相對於工作目錄，
+# 所以「在標記了 CIFAR-10 的目錄裡執行」本身就把兩個資料集的紀錄分開，而不必改任何一個目錄常數。
+DATASET_MARKER = "dataset.json"
+# 設了這個環境變數時，它必須與工作目錄的資料集相同：在錯的目錄裡跑 CIFAR-10 的指令會直接失敗，
+# 而不是靜默地讀 MNIST、覆寫 MNIST 的訓練摘要與參考值。
+DATASET_ENV = "GENLAB_DATASET"
+DATASETS = ("mnist", "cifar10")
+
+
+def dataset_name() -> str:
+    """工作目錄的資料集：有 `dataset.json` 就讀它，沒有就是 MNIST；`GENLAB_DATASET` 設了就必須相符。"""
+    name = "mnist"
+    marker = Path(DATASET_MARKER)
+    if marker.exists():
+        name = json.loads(marker.read_text(encoding="utf-8"))["dataset"]
+        if name not in DATASETS:
+            raise ValueError(f"{marker.resolve()} 指定的資料集 {name!r} 不在 {DATASETS} 之內")
+    expected = os.environ.get(DATASET_ENV)
+    if expected is not None and expected != name:
+        raise RuntimeError(
+            f"環境變數 {DATASET_ENV}={expected!r}，但工作目錄 {Path.cwd()} 的資料集是 {name!r}"
+            f"（{'依 ' + DATASET_MARKER if marker.exists() else '沒有 ' + DATASET_MARKER + '，所以是 MNIST'}）；"
+            "請切換到該資料集的執行目錄（plan.md §3.2）"
+        )
+    return name
 
 
 # --------------------------------------------------------------------------------------
@@ -416,6 +473,23 @@ class FigureConfig:
     snapshot_epochs: tuple[int, ...] = (1, 2, 5, 10, 20, 40)
 
 
+@dataclass(frozen=True)
+class PilotConfig:
+    """Phase 11 先導的協定常數（plan.md §4.7 第 7 項、§4.9；作者 2026-09-16 的決定）。
+
+    繼續到三種子研究的第一條件：四個擴散設定的 TSTR 全距（在 w = 1 或 w = 2）至少 `tstr_range_pp` 個百分點，
+    而且至少是真實天花板 std 的 `tstr_range_ceiling_std_multiple` 倍——後者防的是「全距看起來夠大，其實只是
+    分類器的雜訊」。`mem_hist_quantile` 是訂 `mem_hist_max` 的規則：真實測試集到訓練集最近鄰距離的這個分位數，
+    無條件進位到整數。`budget_multipliers` 是預算探針量的倍數（1 是協定預算本身）。
+    MNIST 的 profile 也帶著這一塊（預設值），只是沒有任何東西讀它。
+    """
+
+    tstr_range_pp: float = 2.0
+    tstr_range_ceiling_std_multiple: float = 5.0
+    mem_hist_quantile: float = 0.999
+    budget_multipliers: tuple[int, ...] = (1, 2, 4)
+
+
 # --------------------------------------------------------------------------------------
 # Profile：把上面全部綁在一起，並提供 smoke 版本
 # --------------------------------------------------------------------------------------
@@ -427,6 +501,9 @@ class Profile:
 
     name: str = "default"
     smoke: bool = False
+    # Phase 11：資料集與先導的常數；MNIST 的預設值讓既有的每一個設定欄位原封不動
+    data: DataConfig = field(default_factory=DataConfig)
+    pilot: PilotConfig = field(default_factory=PilotConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     unet: UNetConfig = field(default_factory=UNetConfig)
     dit: DiTConfig = field(default_factory=DiTConfig)
@@ -529,30 +606,70 @@ def smoke_profile() -> Profile:
     )
 
 
+CIFAR10_DATA = DataConfig(name="cifar10", channels=3, image_size=32, train_size=50_000, test_size=10_000)
+
+
+def with_dataset_shapes(profile: Profile, data: DataConfig) -> Profile:
+    """把資料集的通道數與邊長套到每一個會看影像的網路設定上（plan.md §4.4 的 Phase 11 段落）。
+
+    只換形狀，不換寬度、深度與任何配方：先導要問的是「換資料集之後」，不是「換一組調過的網路之後」。
+    """
+    c, size = data.channels, data.image_size
+    return replace(
+        profile,
+        data=data,
+        unet=replace(profile.unet, in_channels=c, out_channels=c),
+        dit=replace(profile.dit, image_size=size, in_channels=c),
+        ae=replace(profile.ae, in_channels=c),
+    )
+
+
+def cifar10_profile() -> Profile:
+    """Phase 11 的 CIFAR-10 先導（plan.md §4.1、§4.4、§4.5、§4.9）。"""
+    return replace(with_dataset_shapes(default_profile(), CIFAR10_DATA), name="cifar10")
+
+
+def cifar10_smoke_profile() -> Profile:
+    """CIFAR-10 形狀的冒煙設定：smoke profile 的每一個縮小規則照舊，只換形狀。"""
+    return replace(with_dataset_shapes(smoke_profile(), CIFAR10_DATA), name="cifar10_smoke")
+
+
 def get_profile(smoke: bool) -> Profile:
-    """所有腳本的統一入口：`--smoke` 直接轉成這裡的布林值。"""
+    """所有腳本的統一入口：`--smoke` 直接轉成這裡的布林值，資料集由工作目錄決定（`dataset_name`）。"""
+    if dataset_name() == "cifar10":
+        return cifar10_smoke_profile() if smoke else cifar10_profile()
     return smoke_profile() if smoke else default_profile()
 
 
 __all__ = [
     "AEConfig",
     "AETrainConfig",
+    "CIFAR10_DATA",
     "ClassifierConfig",
+    "DATASETS",
+    "DATASET_ENV",
+    "DATASET_MARKER",
+    "DataConfig",
     "DiTConfig",
     "EvalConfig",
     "GANConfig",
     "GMMConfig",
     "JudgeConfig",
     "LikelihoodConfig",
+    "PilotConfig",
     "Profile",
     "ScheduleConfig",
     "TrainConfig",
     "UNetConfig",
     "VAEConfig",
+    "cifar10_profile",
+    "cifar10_smoke_profile",
+    "dataset_name",
     "default_profile",
     "gan2014_config",
     "get_profile",
     "replace",
     "smoke_profile",
     "vae_train_config",
+    "with_dataset_shapes",
 ]

@@ -23,3 +23,13 @@ results/phase8/ablation/train/smoke/
 # 可攜版的檢視頁：每次都能從 figures/ 重新產生，而且每跑一次就變一次；
 # 追蹤它等於每個 commit 塞進一份幾 MB 的重複資料（§3.3 只追蹤 index.html）。
 figures/portable.html
+
+# Phase 11：資料集綁定的執行目錄（plan.md §3.2）。checkpoints/、data/、samples/、generated/ 與 *.pt 的規則本來就對任何深度生效；
+# 下面這幾條在根目錄是錨定的，要為 runs/*/ 另外寫一次。
+runs/*/results/train/*.csv
+runs/*/results/phase8/ablation/train/*.csv
+runs/*/figures/smoke/
+runs/*/results/tables/smoke/
+runs/*/results/train/smoke/
+runs/*/results/phase8/ablation/train/smoke/
+runs/*/figures/portable.html
