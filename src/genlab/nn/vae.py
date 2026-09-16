@@ -3,7 +3,7 @@
 p(y) = 1/10、p(z) = N(0, I)、解碼器 p(x | y, z)、編碼器 q(z | x, y)。
 
 網路只負責形狀：編碼器把影像與 10 個 one-hot 常數通道一起卷成 (μ, log σ²)，
-解碼器把 [z ⊕ Embedding(y)] 放大回 28×28 的 **logits** ℓ。似然（Bernoulli、continuous Bernoulli、
+解碼器把 [z ⊕ Embedding(y)] 放大回影像大小（MNIST 28×28、Phase 11 的 CIFAR-10 3×32×32）的 **logits** ℓ。似然（Bernoulli、continuous Bernoulli、
 高斯）與資料表示法（動態二值化、灰階、去量化、扭曲）全在 `baselines/vae.py`，因為它們是
 「怎麼給這些 logits 打分」，不是網路的一部分——主設定與 E-lik 的消融變體共用同一個網路、
 只換似然與資料那一對，正是這個分工的用意。
@@ -35,7 +35,13 @@ ALLOWED_PAIRS = {
     "cb": ("grey", "dequantise", "warp"),
     "gaussian": ("grey", "dequantise", "warp"),
 }
-SPATIAL = 7  # 兩次 stride-2 之後的邊長：28 → 14 → 7
+
+
+def spatial_size(config: VAEConfig) -> int:
+    """兩次 stride-2 之後的邊長：28 → 14 → 7、32 → 16 → 8。邊長必須是 4 的倍數，否則解碼器放大不回原尺寸。"""
+    if config.image_size % 4 != 0:
+        raise ValueError(f"VAE 的 image_size 必須是 4 的倍數，收到 {config.image_size}")
+    return config.image_size // 4
 
 
 def validate_vae_config(config: VAEConfig) -> None:
@@ -58,17 +64,18 @@ def one_hot_channels(labels: Tensor, num_classes: int, height: int, width: int, 
 class CVAEEncoder(nn.Module):
     """影像 ⊕ one-hot 通道 → conv 4×4 s2 → conv 4×4 s2 → conv 3×3 → FC → (μ, log σ²)。
 
-    前兩層 stride 2 把 28 壓到 7，之後的卷積維持 7×7；每層卷積後接 GroupNorm 與 SiLU
+    前兩層 stride 2 把邊長壓到四分之一（28 → 7、32 → 8），之後的卷積維持那個邊長；每層卷積後接 GroupNorm 與 SiLU
     （沿用 `nn/blocks.py` 的慣例）。通道數由 `encoder_channels` 給，主設定是 (32, 64, 128)。
     """
 
     def __init__(self, config: VAEConfig) -> None:
         super().__init__()
         if len(config.encoder_channels) < 2:
-            raise ValueError("編碼器至少要兩層 stride-2 卷積才能把 28 壓到 7")
+            raise ValueError("編碼器至少要兩層 stride-2 卷積才能把邊長壓到四分之一")
         self.config = config
+        spatial = spatial_size(config)
         layers: list[nn.Module] = []
-        in_ch = 1 + config.num_classes
+        in_ch = config.in_channels + config.num_classes
         for index, out_ch in enumerate(config.encoder_channels):
             if index < 2:
                 layers.append(nn.Conv2d(in_ch, out_ch, kernel_size=4, stride=2, padding=1))
@@ -77,7 +84,7 @@ class CVAEEncoder(nn.Module):
             layers += [normalization(out_ch, config.num_groups), nn.SiLU()]
             in_ch = out_ch
         self.convs = nn.Sequential(*layers)
-        self.fc = nn.Linear(in_ch * SPATIAL * SPATIAL, config.fc_dim)
+        self.fc = nn.Linear(in_ch * spatial * spatial, config.fc_dim)
         # 一個線性層同時吐出 μ 與 log σ²（與自編碼器的 `to_moments` 同一個作法）。
         self.to_moments = nn.Linear(config.fc_dim, 2 * config.d_z)
 
@@ -90,23 +97,28 @@ class CVAEEncoder(nn.Module):
 
 
 class CVAEDecoder(nn.Module):
-    """[z ⊕ Embedding(10 → 10)(y)] → FC → FC (C·7·7) → convT 4×4 s2 → convT 4×4 s2 → conv 3×3 → logits。
+    """[z ⊕ Embedding(10 → 10)(y)] → FC → FC (C·s·s) → convT 4×4 s2 → convT 4×4 s2 → conv 3×3 → logits。
 
-    瓶頸的通道數沿用編碼器最後一層（主設定 128），所以 FC 的輸出是 128·7·7；
-    兩個轉置卷積各把邊長加倍（7 → 14 → 28），通道由 `decoder_channels` 給（主設定 (64, 32)）。
+    s 是影像邊長的四分之一（MNIST 7、CIFAR-10 8）。瓶頸的通道數沿用編碼器最後一層（主設定 128），所以 FC 的輸出是 128·s·s；
+    兩個轉置卷積各把邊長加倍（7 → 14 → 28、8 → 16 → 32），通道由 `decoder_channels` 給（主設定 (64, 32)），
+    最後一層輸出影像的通道數。
     轉置卷積是 §2.1 為 Phase 8 放行的基本層；棋盤格紋路是它的已知缺點，
     但這是 DCGAN／VAE 時代的典型寫法，複刻的就是它。
     """
 
     def __init__(self, config: VAEConfig) -> None:
         super().__init__()
-        if SPATIAL * 2 ** len(config.decoder_channels) != 28:
-            raise ValueError(f"decoder_channels 要恰好兩層才能從 7 放大到 28，收到 {config.decoder_channels}")
+        spatial = spatial_size(config)
+        if spatial * 2 ** len(config.decoder_channels) != config.image_size:
+            raise ValueError(
+                f"decoder_channels 要恰好兩層才能從 {spatial} 放大到 {config.image_size}，收到 {config.decoder_channels}"
+            )
         self.config = config
+        self.spatial = spatial
         self.bottleneck = config.encoder_channels[-1]
         self.label_embedding = nn.Embedding(config.num_classes, config.num_classes)
         self.fc1 = nn.Linear(config.d_z + config.num_classes, config.fc_dim)
-        self.fc2 = nn.Linear(config.fc_dim, self.bottleneck * SPATIAL * SPATIAL)
+        self.fc2 = nn.Linear(config.fc_dim, self.bottleneck * spatial * spatial)
         layers: list[nn.Module] = []
         in_ch = self.bottleneck
         for out_ch in config.decoder_channels:
@@ -117,12 +129,12 @@ class CVAEDecoder(nn.Module):
             ]
             in_ch = out_ch
         self.deconvs = nn.Sequential(*layers)
-        self.to_logits = nn.Conv2d(in_ch, 1, kernel_size=3, padding=1)
+        self.to_logits = nn.Conv2d(in_ch, config.in_channels, kernel_size=3, padding=1)
 
     def forward(self, z: Tensor, labels: Tensor) -> Tensor:
         h = torch.cat([z, self.label_embedding(labels)], dim=1)
         h = F.silu(self.fc1(h))
-        h = F.silu(self.fc2(h)).view(-1, self.bottleneck, SPATIAL, SPATIAL)
+        h = F.silu(self.fc2(h)).view(-1, self.bottleneck, self.spatial, self.spatial)
         return self.to_logits(self.deconvs(h))
 
 
@@ -192,5 +204,6 @@ __all__ = [
     "DATA_MODES",
     "LIKELIHOODS",
     "one_hot_channels",
+    "spatial_size",
     "validate_vae_config",
 ]

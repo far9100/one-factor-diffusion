@@ -40,7 +40,7 @@ import torch
 import genlab.training as training_module
 from genlab import registry
 from genlab.config import Profile, get_profile, replace
-from genlab.data import EXPECTED_SIZES, Split, load_split, steps_per_epoch
+from genlab.data import Split, load_split, steps_per_epoch
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.eval.efficiency import count_training_gflops
 from genlab.matrix import TRAIN_SEEDS
@@ -154,7 +154,7 @@ def build_recipe(name: str, base_profile: Profile, device: torch.device, *, smok
         schedule = NoiseSchedule(profile.schedule, device=device)
         wrapper = registry.load_autoencoder(profile, smoke, device) if s.space == "latent" else None
         loss_fn = registry.training_loss_fn(name, profile, schedule=schedule, wrapper=wrapper)
-    images = cfg.train_images if cfg.train_images is not None else EXPECTED_SIZES["train"]
+    images = cfg.train_images if cfg.train_images is not None else profile.data.train_size
     budget_steps = cfg.epochs * steps_per_epoch(images, cfg.batch_size, cfg.drop_last)
     return Recipe(name, s.family, profile, cfg, loss_fn, cfg.epochs, budget_steps)
 

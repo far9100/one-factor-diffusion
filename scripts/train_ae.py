@@ -81,6 +81,8 @@ def reconstruction_metrics(model: Autoencoder, split, *, batch_size: int) -> dic
     model.eval()
     mse_sum = kl_sum = 0.0
     count = 0
+    # 每張影像的像素數（MNIST 784、CIFAR-10 3,072）：MSE 是對所有像素加總的，要除回每像素才有 PSNR。
+    pixels = int(split.images[0].numel())
     for images, _ in iter_batches(
         split, batch_size, generator=torch.Generator(device="cpu").manual_seed(0),
         shuffle=False, drop_last=False,
@@ -92,7 +94,6 @@ def reconstruction_metrics(model: Autoencoder, split, *, batch_size: int) -> dic
         kl_sum += float(((mu.pow(2) + logvar.exp() - 1.0 - logvar) * 0.5).flatten(1).sum(dim=1).sum())
         count += images.shape[0]
 
-    pixels = 28 * 28
     mse_per_pixel_unit = (mse_sum / count) / pixels / 4.0  # [-1,1] 的平方誤差除以 4 → [0,1] 尺度
     import math
 
@@ -198,7 +199,8 @@ def main() -> int:
     print(f"train_seed : {args.train_seed}")
     print(f"profile    : {profile.name}")
     print(f"device     : {device}")
-    print(f"latent     : z_ch {profile.ae.z_channels} @ 7x7，channels {profile.ae.channels}")
+    side = profile.ae.image_size // 4
+    print(f"latent     : z_ch {profile.ae.z_channels} @ {side}x{side}，channels {profile.ae.channels}")
     print(f"budget     : {cfg.epochs} epochs, batch {cfg.batch_size}, lr {cfg.lr}, beta_kl {profile.ae.beta_kl}")
 
     if args.gate:

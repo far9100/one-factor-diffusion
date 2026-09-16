@@ -42,6 +42,9 @@ class DataConfig:
         return (self.channels, self.image_size, self.image_size)
 
 
+CIFAR10_DATA = DataConfig(name="cifar10", channels=3, image_size=32, train_size=50_000, test_size=10_000)
+
+
 # 工作目錄裡的這個檔案決定資料集（plan.md §3.2）。倉庫根目錄沒有它，就是 MNIST。
 # 程式的輸出路徑（results/、checkpoints/、generated/、figures/、data/）全都相對於工作目錄，
 # 所以「在標記了 CIFAR-10 的目錄裡執行」本身就把兩個資料集的紀錄分開，而不必改任何一個目錄常數。
@@ -68,6 +71,11 @@ def dataset_name() -> str:
             "請切換到該資料集的執行目錄（plan.md §3.2）"
         )
     return name
+
+
+def data_config() -> DataConfig:
+    """工作目錄的資料集定義。`data.Split` 的形狀檢查與 `data.load_split` 問它，不必建一整份 profile。"""
+    return CIFAR10_DATA if dataset_name() == "cifar10" else DataConfig()
 
 
 # --------------------------------------------------------------------------------------
@@ -176,6 +184,7 @@ class AEConfig:
     """
 
     in_channels: int = 1
+    image_size: int = 28  # 兩次 stride-2：潛碼的邊長是它的四分之一（28 → 7、32 → 8）
     channels: tuple[int, ...] = (32, 64, 128)
     z_channels: int = 4
     beta_kl: float = 1e-4
@@ -192,6 +201,7 @@ class ClassifierConfig:
     FD 與 PRDC 都活在這個空間裡。
     """
 
+    in_channels: int = 1
     channels: tuple[int, ...] = (32, 64, 128)
     pool_after: tuple[bool, ...] = (True, True, False)
     adaptive_size: int = 4
@@ -269,6 +279,8 @@ class VAEConfig:
     `gaussian` 配 `grey`（一個全域可學的 σ，Rybkin et al. 2021）。每個變體只換這一對。
     """
 
+    in_channels: int = 1
+    image_size: int = 28  # 編碼器兩次 stride-2、解碼器從四分之一邊長放大回來（Phase 11 的 CIFAR-10 是 32）
     d_z: int = 20
     encoder_channels: tuple[int, ...] = (32, 64, 128)
     fc_dim: int = 256
@@ -298,6 +310,8 @@ class GANConfig:
     """
 
     architecture: str = "dcgan"
+    in_channels: int = 1
+    image_size: int = 28  # 生成器從四分之一邊長起、判別器兩次 stride-2（Phase 11 的 CIFAR-10 是 32）
     z_dim: int = 128
     z_distribution: str = "normal"  # normal | uniform（F0 的 U[-1, 1]）
     generator_channels: tuple[int, ...] = (256, 128, 64)
@@ -606,9 +620,6 @@ def smoke_profile() -> Profile:
     )
 
 
-CIFAR10_DATA = DataConfig(name="cifar10", channels=3, image_size=32, train_size=50_000, test_size=10_000)
-
-
 def with_dataset_shapes(profile: Profile, data: DataConfig) -> Profile:
     """把資料集的通道數與邊長套到每一個會看影像的網路設定上（plan.md §4.4 的 Phase 11 段落）。
 
@@ -620,7 +631,11 @@ def with_dataset_shapes(profile: Profile, data: DataConfig) -> Profile:
         data=data,
         unet=replace(profile.unet, in_channels=c, out_channels=c),
         dit=replace(profile.dit, image_size=size, in_channels=c),
-        ae=replace(profile.ae, in_channels=c),
+        ae=replace(profile.ae, in_channels=c, image_size=size),
+        classifier=replace(profile.classifier, in_channels=c),
+        vae=replace(profile.vae, in_channels=c, image_size=size),
+        gan=replace(profile.gan, in_channels=c, image_size=size),
+        gan2014=replace(profile.gan2014, in_channels=c, image_size=size),
     )
 
 
@@ -664,6 +679,7 @@ __all__ = [
     "VAEConfig",
     "cifar10_profile",
     "cifar10_smoke_profile",
+    "data_config",
     "dataset_name",
     "default_profile",
     "gan2014_config",

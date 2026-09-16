@@ -66,7 +66,7 @@ def main() -> int:
     model = load_ema_model(registry.build_network(args.model, profile), args.checkpoint, device)
     # 潛空間模型的取樣器輸出是潛碼，要先解碼回像素（§4.6）。
     wrapper = registry.load_autoencoder(profile, args.smoke, device) if spec.space == "latent" else None
-    sample_shape = wrapper.latent_shape if wrapper is not None else (profile.unet.in_channels, 28, 28)
+    sample_shape = wrapper.latent_shape if wrapper is not None else profile.data.image_shape
 
     # 每列一個類別：labels 依類別排序，網格的 nrow 設為每類張數。
     labels = torch.arange(10, dtype=torch.int64, device=device).repeat_interleave(PER_CLASS)

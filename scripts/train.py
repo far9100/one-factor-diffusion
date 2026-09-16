@@ -122,7 +122,7 @@ def main() -> int:
     snapshot_shape = (
         (snapshot_labels.shape[0], *wrapper.latent_shape)
         if is_latent
-        else (snapshot_labels.shape[0], profile.unet.in_channels, 28, 28)
+        else (snapshot_labels.shape[0], *profile.data.image_shape)
     )
     snapshot_noise = torch.randn(
         snapshot_shape,

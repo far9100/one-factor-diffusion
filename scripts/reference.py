@@ -260,7 +260,7 @@ def build_sanity(profile, device: torch.device) -> int:
     # --- 雜訊對真實 ---
     noise_generator = torch.Generator(device=device).manual_seed(derive_seed("sanity|noise"))
     noise = torch.rand(
-        (len(test_split), 1, 28, 28), generator=noise_generator, device=device
+        (len(test_split), *profile.data.image_shape), generator=noise_generator, device=device
     ) * 2.0 - 1.0
     with torch.no_grad():
         noise_features = embed(judge, noise)
@@ -693,16 +693,22 @@ BINARISE_SHIFT_KEY = "reference|binarize|test"
 
 
 def gaussian_blur(images: torch.Tensor, sigma: float) -> torch.Tensor:
-    """[-1, 1] 的影像在 [0, 1] 上做高斯模糊（半徑 ⌈3σ⌉、邊界補 0，也就是背景色），再回到 [-1, 1]；σ = 0 原樣回傳。"""
+    """[-1, 1] 的影像在 [0, 1] 上做高斯模糊（半徑 ⌈3σ⌉、邊界補 0，也就是背景色），再回到 [-1, 1]；σ = 0 原樣回傳。
+
+    每個通道各自模糊（`groups` = 通道數）：CIFAR-10 的三個顏色通道不能被同一個核混在一起（Phase 11）。
+    """
     if sigma <= 0:
         return images
     radius = int(math.ceil(3.0 * sigma))
     t = torch.arange(-radius, radius + 1, device=images.device, dtype=images.dtype)
     weights = torch.exp(-t.pow(2) / (2.0 * sigma * sigma))
     weights = weights / weights.sum()
-    kernel = (weights[:, None] * weights[None, :])[None, None]
+    channels = images.shape[1]
+    kernel = (weights[:, None] * weights[None, :])[None, None].expand(channels, 1, -1, -1).contiguous()
     unit = (images + 1.0) * 0.5
-    blurred = torch.nn.functional.conv2d(torch.nn.functional.pad(unit, (radius, radius, radius, radius)), kernel)
+    blurred = torch.nn.functional.conv2d(
+        torch.nn.functional.pad(unit, (radius, radius, radius, radius)), kernel, groups=channels
+    )
     return blurred * 2.0 - 1.0
 
 

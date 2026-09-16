@@ -31,15 +31,20 @@ from genlab.utils import REFERENCE_DIR, metadata_block, read_json, setup_runtime
 
 # 哪個模型用哪個骨幹、在哪個空間跑，由登錄表決定。潛空間的 U-Net 用同一份 UNetConfig，
 # 只把輸入與輸出通道換成 z_ch——這正是軸向 C「只改變操作空間」的意思。
-PIXEL_SHAPE = (1, 28, 28)
+# 形狀由工作目錄的資料集決定（MNIST (1, 28, 28)、Phase 11 的 CIFAR-10 (3, 32, 32)）。
+
+
+def pixel_shape(profile) -> tuple[int, int, int]:
+    return profile.data.image_shape
 
 
 def build_model(model_name: str, profile) -> tuple[torch.nn.Module, tuple[int, int, int]]:
-    """建網路並回它的輸入形狀：像素是 (1, 28, 28)，潛空間是 (z_ch, 7, 7)。"""
+    """建網路並回它的輸入形狀：像素是資料集的 (C, H, W)，潛空間是 (z_ch, H/4, W/4)。"""
     spec = registry.spec(model_name)
     if not spec.is_diffusion:
         raise ValueError(f"{model_name!r} 不是擴散模型；這支只量 {DIFFUSION_MODELS}")
-    shape = (profile.ae.z_channels, 7, 7) if spec.space == "latent" else PIXEL_SHAPE
+    side = profile.data.image_size // 4
+    shape = (profile.ae.z_channels, side, side) if spec.space == "latent" else pixel_shape(profile)
     return registry.build_network(model_name, profile), shape
 
 
@@ -70,7 +75,7 @@ def match_dit(profile, target: int) -> dict:
             "params": params,
             "deviation": deviation,
             "within_tolerance": abs(deviation) <= DIT_TOLERANCE,
-            "gflops_forward": forward_gflops(model, PIXEL_SHAPE),
+            "gflops_forward": forward_gflops(model, pixel_shape(profile)),
         })
 
     inside = [c for c in candidates if c["within_tolerance"]]

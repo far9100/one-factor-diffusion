@@ -296,10 +296,11 @@ def load_trained(
 
 
 def sample_shape(loaded: LoadedModel) -> tuple[int, ...]:
-    """取樣器工作的單張形狀：像素擴散 (C, 28, 28)、潛空間 (z, 7, 7)、VAE (d_z,)、GAN (z_dim,)。"""
+    """取樣器工作的單張形狀：像素擴散是資料集的 (C, H, W)（MNIST (1, 28, 28)、CIFAR-10 (3, 32, 32)）、
+    潛空間是自編碼器的潛碼（MNIST (4, 7, 7)）、VAE (d_z,)、GAN (z_dim,)。"""
     s, p = loaded.spec, loaded.profile
     if s.family == "diffusion":
-        return loaded.wrapper.latent_shape if s.space == "latent" else (p.unet.in_channels, 28, 28)
+        return loaded.wrapper.latent_shape if s.space == "latent" else p.data.image_shape
     if s.family == "vae":
         return (p.vae.d_z,)
     if s.family == "gan":
@@ -466,7 +467,7 @@ def sampling_params(loaded: LoadedModel) -> int:
 def probe_gflops(loaded: LoadedModel, device: torch.device | str) -> float:
     """單次網路呼叫在 batch 1 的 GFLOPs。
 
-    擴散網路照 `forward_gflops`（在它實際跑的形狀上量：像素 (1, 28, 28)、潛空間 (4, 7, 7)）；
+    擴散網路照 `forward_gflops`（在它實際跑的形狀上量：像素是資料集的形狀、潛空間是潛碼的形狀）；
     一次前向的模型直接量它的解碼器／生成器：`FlopCounterMode` 本來就支援 ConvTranspose2d，
     不需要另寫解析公式。
     """

@@ -26,10 +26,13 @@ from typing import Iterator, Literal
 import torch
 from torch import Tensor
 
+from genlab.config import DataConfig, data_config
+
 
 SplitName = Literal["train", "test"]
 
-# §4.1：訓練 60,000、測試 10,000。載入後直接斷言，避免 torchvision 換了介面而沒人發現。
+# §4.1：MNIST 訓練 60,000、測試 10,000。載入後直接斷言，避免 torchvision 換了介面而沒人發現。
+# 其他資料集（Phase 11 的 CIFAR-10）的大小在 `config.DataConfig`，`load_split` 依工作目錄的資料集斷言。
 EXPECTED_SIZES: dict[str, int] = {"train": 60_000, "test": 10_000}
 
 DEFAULT_ROOT = Path("data")
@@ -39,15 +42,17 @@ DEFAULT_ROOT = Path("data")
 class Split:
     """一個資料切分：影像與標籤。
 
-    影像 (N, 1, 28, 28) float32 落在 [-1, 1]；標籤 (N,) int64 落在 0..9。
+    影像 (N, C, H, W) float32 落在 [-1, 1]，形狀是工作目錄資料集的（MNIST (1, 28, 28)、CIFAR-10 (3, 32, 32)）；
+    標籤 (N,) int64 落在 0..9。
     """
 
     images: Tensor
     labels: Tensor
 
     def __post_init__(self) -> None:
-        if self.images.ndim != 4 or self.images.shape[1:] != (1, 28, 28):
-            raise ValueError(f"影像形狀應為 (N, 1, 28, 28)，收到 {tuple(self.images.shape)}")
+        expected = data_config().image_shape
+        if self.images.ndim != 4 or tuple(self.images.shape[1:]) != expected:
+            raise ValueError(f"影像形狀應為 (N, {', '.join(map(str, expected))})，收到 {tuple(self.images.shape)}")
         if self.labels.ndim != 1 or self.labels.shape[0] != self.images.shape[0]:
             raise ValueError("影像與標籤的數量不一致")
         if self.labels.dtype != torch.int64:
@@ -101,7 +106,9 @@ def load_split(
     download: bool = True,
     device: torch.device | str | None = None,
 ) -> Split:
-    """載入 MNIST 的一個切分。
+    """載入工作目錄資料集的一個切分：倉庫根目錄是 MNIST，`runs/cifar10/` 是 CIFAR-10（plan.md §3.2、§4.1）。
+
+    以下說明 MNIST 的作法；CIFAR-10 見 `_load_cifar10`。
 
     直接用 `torchvision.datasets.MNIST`，不自己實作鏡像回退：現行 torchvision 的
     `MNIST.mirrors` 已經把可靠的 ossci 鏡像排在第一、yann.lecun.com 排第二，
@@ -111,6 +118,10 @@ def load_split(
     這裡用 `.data` / `.targets` 取整批 uint8 張量，而不是逐項走 PIL：
     60,000 次 PIL 轉換既慢又沒有必要。
     """
+    data = data_config()
+    if data.name == "cifar10":
+        return _load_cifar10(split, root=Path(root), download=download, device=device, data=data)
+
     from torchvision.datasets import MNIST
 
     root = Path(root)
@@ -134,6 +145,38 @@ def load_split(
 
     images = from_uint8(raw_images.unsqueeze(1))
     result = Split(images=images, labels=labels)
+    return result.to(device) if device is not None else result
+
+
+def _load_cifar10(
+    split: SplitName, *, root: Path, download: bool, device: torch.device | str | None, data: DataConfig
+) -> Split:
+    """CIFAR-10 的一個切分（Phase 11）。
+
+    torchvision 的 `CIFAR10` 下載時驗證 md5；`.data` 是 (N, 32, 32, 3) 的 uint8 numpy 陣列（通道在最後），
+    `.targets` 是 Python list。這裡轉成 (N, 3, 32, 32) 的張量，再走與 MNIST、與生成集合相同的 `from_uint8`。
+    不做任何資料增強（作者 2026-09-16 的決定）：翻轉與裁切會同時改變天花板與每一格。
+    """
+    from torchvision.datasets import CIFAR10
+
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        dataset = CIFAR10(root=str(root), train=(split == "train"), download=download)
+    except Exception as exc:  # noqa: BLE001 - 下載失敗要給出可行動的訊息
+        raise RuntimeError(
+            f"無法取得 CIFAR-10 的 {split} 切分（root={root}）。torchvision 從 {CIFAR10.url} 下載並驗證 md5；"
+            f"若網路不通，請手動把 {CIFAR10.filename} 放進 {root} 後以 download=False 重跑。"
+            f"原始錯誤：{type(exc).__name__}: {exc}"
+        ) from exc
+
+    raw_images = torch.from_numpy(dataset.data).permute(0, 3, 1, 2).contiguous()  # (N, 3, 32, 32) uint8
+    labels = torch.tensor(dataset.targets, dtype=torch.int64)
+
+    expected = data.train_size if split == "train" else data.test_size
+    if raw_images.shape[0] != expected:
+        raise RuntimeError(f"{split} 切分應有 {expected} 筆，實際 {raw_images.shape[0]} 筆")
+
+    result = Split(images=from_uint8(raw_images), labels=labels)
     return result.to(device) if device is not None else result
 
 

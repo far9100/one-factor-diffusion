@@ -45,8 +45,10 @@ class LatentWrapper:
 
     @property
     def latent_shape(self) -> tuple[int, int, int]:
-        """單張樣本的潛碼形狀，供 `generate_set` 的 `sample_shape` 使用。"""
-        return (self.autoencoder.config.z_channels, 7, 7)
+        """單張樣本的潛碼形狀，供 `generate_set` 的 `sample_shape` 使用：兩次 stride-2，邊長是影像的四分之一（MNIST 7、CIFAR-10 8）。"""
+        cfg = self.autoencoder.config
+        side = cfg.image_size // 4
+        return (cfg.z_channels, side, side)
 
     @torch.no_grad()
     def encode(

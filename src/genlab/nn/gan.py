@@ -29,8 +29,18 @@ from genlab.config import GANConfig
 from genlab.nn.vae import one_hot_channels
 
 SN_EPS = 1e-12
-SPATIAL = 7
-IMAGE_DIM = 28 * 28
+
+
+def spatial_size(config: GANConfig) -> int:
+    """生成器起始的邊長、判別器兩次 stride-2 之後的邊長：影像邊長的四分之一（28 → 7、32 → 8）。"""
+    if config.image_size % 4 != 0:
+        raise ValueError(f"GAN 的 image_size 必須是 4 的倍數，收到 {config.image_size}")
+    return config.image_size // 4
+
+
+def image_dim(config: GANConfig) -> int:
+    """F0 的 MLP 看的攤平維度：通道 × 邊長²（MNIST 784、CIFAR-10 3,072）。"""
+    return config.in_channels * config.image_size * config.image_size
 
 
 def _l2_normalise(vector: Tensor) -> Tensor:
@@ -191,7 +201,7 @@ def init_weights(module: nn.Module, std: float | None) -> None:
 
 
 class Generator(nn.Module):
-    """z → FC C₀·7·7 → [CBN → ReLU → convT 4×4 s2]… → conv 3×3 → tanh。
+    """z → FC C₀·s·s → [CBN → ReLU → convT 4×4 s2]… → conv 3×3 → tanh；s 是影像邊長的四分之一。
 
     `conditioning = "projection"`（主設定）：標籤只經由條件 BN 進來。
     `conditioning = "concat"`（F-cond 消融）：z ⊕ Embedding(10 → 10)(y) 進 FC，BN 改為一般的仿射 BN（Mirza 式）。
@@ -203,15 +213,20 @@ class Generator(nn.Module):
     def __init__(self, config: GANConfig) -> None:
         super().__init__()
         c0, *ups = config.generator_channels
-        if SPATIAL * 2 ** len(ups) != 28:
-            raise ValueError(f"generator_channels 要有一個瓶頸加兩個上採樣層才能到 28，收到 {config.generator_channels}")
+        spatial = spatial_size(config)
+        if spatial * 2 ** len(ups) != config.image_size:
+            raise ValueError(
+                f"generator_channels 要有一個瓶頸加兩個上採樣層才能從 {spatial} 到 {config.image_size}，"
+                f"收到 {config.generator_channels}"
+            )
         self.config = config
+        self.spatial = spatial
         self.projection = config.conditioning == "projection"
         self.bottleneck = c0
         in_dim = config.z_dim + (0 if self.projection else config.num_classes)
         if not self.projection:
             self.label_embedding = nn.Embedding(config.num_classes, config.num_classes)
-        self.fc = nn.Linear(in_dim, c0 * SPATIAL * SPATIAL)
+        self.fc = nn.Linear(in_dim, c0 * spatial * spatial)
         self.norms = nn.ModuleList([self._norm(c0)])
         self.convs = nn.ModuleList()
         in_ch = c0
@@ -219,7 +234,7 @@ class Generator(nn.Module):
             self.convs.append(nn.ConvTranspose2d(in_ch, out_ch, kernel_size=4, stride=2, padding=1))
             self.norms.append(self._norm(out_ch))
             in_ch = out_ch
-        self.to_image = nn.Conv2d(in_ch, 1, kernel_size=3, padding=1)
+        self.to_image = nn.Conv2d(in_ch, config.in_channels, kernel_size=3, padding=1)
         init_weights(self, config.init_std)
 
     def _norm(self, channels: int) -> nn.Module:
@@ -233,7 +248,7 @@ class Generator(nn.Module):
 
     def forward(self, z: Tensor, labels: Tensor) -> Tensor:
         h = z if self.projection else torch.cat([z, self.label_embedding(labels)], dim=1)
-        h = self.fc(h).view(-1, self.bottleneck, SPATIAL, SPATIAL)
+        h = self.fc(h).view(-1, self.bottleneck, self.spatial, self.spatial)
         h = F.relu(self._apply_norm(self.norms[0], h, labels))
         for conv, norm in zip(self.convs, self.norms[1:]):
             h = F.relu(self._apply_norm(norm, conv(h), labels))
@@ -253,7 +268,7 @@ class ProjectionDiscriminator(nn.Module):
         self.projection = config.conditioning == "projection"
         sn = config.spectral_norm
         layers: list[nn.Module] = []
-        in_ch = 1 + (0 if self.projection else config.num_classes)
+        in_ch = config.in_channels + (0 if self.projection else config.num_classes)
         for index, out_ch in enumerate(config.discriminator_channels):
             if index < 2:
                 layers.append(_conv(in_ch, out_ch, 4, 2, 1, sn))
@@ -296,7 +311,7 @@ class Maxout(nn.Module):
 
 
 class MLPGenerator2014(nn.Module):
-    """z → 200 ReLU、y → 1000 ReLU、合併 → 1200 ReLU → 784 sigmoid，隱藏層後 dropout。輸出在 (0, 1)。"""
+    """z → 200 ReLU、y → 1000 ReLU、合併 → 1200 ReLU → 影像維度（MNIST 784）sigmoid，隱藏層後 dropout。輸出在 (0, 1)。"""
 
     output_range = "unit"
 
@@ -306,7 +321,7 @@ class MLPGenerator2014(nn.Module):
         self.z_layer = nn.Linear(config.z_dim, config.mlp_hidden_z)
         self.y_layer = nn.Linear(config.num_classes, config.mlp_hidden_y)
         self.joint = nn.Linear(config.mlp_hidden_z + config.mlp_hidden_y, config.mlp_hidden_joint)
-        self.out = nn.Linear(config.mlp_hidden_joint, IMAGE_DIM)
+        self.out = nn.Linear(config.mlp_hidden_joint, image_dim(config))
         self.dropout = nn.Dropout(config.dropout)
         init_weights(self, config.init_std)
 
@@ -315,7 +330,8 @@ class MLPGenerator2014(nn.Module):
         hz = self.dropout(F.relu(self.z_layer(z)))
         hy = self.dropout(F.relu(self.y_layer(y)))
         h = self.dropout(F.relu(self.joint(torch.cat([hz, hy], dim=1))))
-        return torch.sigmoid(self.out(h)).view(-1, 1, 28, 28)
+        c, size = self.config.in_channels, self.config.image_size
+        return torch.sigmoid(self.out(h)).view(-1, c, size, size)
 
 
 class MaxoutDiscriminator2014(nn.Module):
@@ -324,7 +340,7 @@ class MaxoutDiscriminator2014(nn.Module):
     def __init__(self, config: GANConfig) -> None:
         super().__init__()
         self.config = config
-        self.x_layer = Maxout(IMAGE_DIM, *config.maxout_x)
+        self.x_layer = Maxout(image_dim(config), *config.maxout_x)
         self.y_layer = Maxout(config.num_classes, *config.maxout_y)
         self.joint = Maxout(config.maxout_x[0] + config.maxout_y[0], *config.maxout_joint)
         self.out = nn.Linear(config.maxout_joint[0], 1)

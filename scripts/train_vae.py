@@ -114,9 +114,10 @@ def gate_statistics(model, profile, device, *, model_name: str) -> dict:  # noqa
         mu, _ = model.encode(encoder_input[start : start + 512], chunk_labels)
         logits_chunks.append(model.decode_logits(mu, chunk_labels))
     logits = torch.cat(logits_chunks)
+    # 每像素：除以一張影像的像素值個數（MNIST 784、CIFAR-10 3,072），保險絲的 5 nats 門檻才與影像大小無關。
     per_pixel = float(
         reconstruction_log_prob(target, logits, model.config.likelihood, model.log_sigma).mean()
-    ) / (28 * 28)
+    ) / int(target[0].numel())
     p99 = logit_percentile(logits)
     degenerate = degenerate_likelihood_flag(model.config.likelihood, per_pixel, p99)
     return {

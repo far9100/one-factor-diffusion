@@ -34,7 +34,7 @@ class Classifier(nn.Module):
         self.config = cfg
 
         layers: list[nn.Module] = []
-        in_ch = 1
+        in_ch = cfg.in_channels  # MNIST 1、CIFAR-10 3（Phase 11）；兩次池化後都在 1/4 邊長上接 adaptive pool
         for ch, pool in zip(cfg.channels, cfg.pool_after):
             layers += [
                 nn.Conv2d(in_ch, ch, kernel_size=3, padding=1),
