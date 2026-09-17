@@ -290,7 +290,8 @@ def train_gan(
 
     state = GANState()
     if resume and last_path.exists():
-        payload = torch.load(last_path, map_location=device, weights_only=False)
+        # 讀到 CPU，理由同 `training.train`：generator 與全域 RNG 的狀態只收 CPU 的 ByteTensor（CHANGELOG 2026-09-17-04）
+        payload = torch.load(last_path, map_location="cpu", weights_only=False)
         generator.load_state_dict(payload["model"])
         ema.load_state_dict(payload["ema"])
         discriminator.load_state_dict(payload["discriminator"])
@@ -303,8 +304,7 @@ def train_gan(
         curve_g.load_state_dict(payload["loss_curve_state"])
         curve_d.load_state_dict(payload["loss_curve_d_state"])
         data_gen.set_state(payload["data_generator_state"])
-        noise_state = payload["noise_generator_state"]
-        noise_gen.set_state(noise_state.to("cpu") if noise_state.device.type != "cpu" else noise_state)
+        noise_gen.set_state(payload["noise_generator_state"])
         cycler.load_state_dict(payload["cycler_state"])
         _restore_global_rng(payload["global_rng_state"])
         print(f"從 {last_path} 續跑：epoch {state.epoch}、step {state.step}")

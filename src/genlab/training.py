@@ -186,16 +186,27 @@ def prepare_continuation(run_name: str, origin_run_name: str, train_seed: int) -
     own_last, _ = checkpoint_paths(run_name, train_seed)
     if own_last.exists():
         return None
+    provenance = continuation_provenance(origin_run_name, train_seed, run_name=run_name)
+    import shutil
+
+    CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(provenance["checkpoint"], own_last)
+    return provenance
+
+
+def continuation_provenance(origin_run_name: str, train_seed: int, *, run_name: str | None = None) -> dict:
+    """預算探針的出處：`origin` 跑完預算之後的 `_last.pt`（origin、檔案、epoch、step、秒數）。
+
+    與複製分開，是因為第一次接續就被中斷、之後以 `--resume` 接著跑的那一次，自己已經有 `_last.pt`（不再複製），
+    也還沒有摘要可以沿用；`origin` 跑完之後它的 `_last.pt` 不再改變，出處從那裡重建，摘要的 `resumed_from` 才不會是空的。
+    """
     origin_last, origin_final = checkpoint_paths(origin_run_name, train_seed)
     if not origin_final.exists() or not origin_last.exists():
         raise FileNotFoundError(
-            f"{run_name} 要從 {origin_run_name} 接著訓練，但 {origin_final} 或 {origin_last} 不存在；請先跑完 {origin_run_name}"
+            f"{run_name or '預算探針'} 要從 {origin_run_name} 接著訓練，但 {origin_final} 或 {origin_last} 不存在；"
+            f"請先跑完 {origin_run_name}"
         )
-    import shutil
-
     payload = torch.load(origin_last, map_location="cpu", weights_only=False)
-    CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(origin_last, own_last)
     return {
         "model": origin_run_name,
         "checkpoint": str(origin_last),
@@ -256,7 +267,10 @@ def train(
 
     state = TrainState()
     if resume and last_path.exists():
-        payload = torch.load(last_path, map_location=device, weights_only=False)
+        # 讀到 CPU：`map_location=device` 在 CUDA 上會把資料 generator 的 ByteTensor 狀態也搬到 GPU，
+        # `Generator.set_state` 只收 CPU 的 ByteTensor（CHANGELOG 2026-09-17-04）。模型與 EMA 的 `load_state_dict`
+        # 會複製到參數所在的裝置，optimizer 的狀態也由 `load_state_dict` 搬到參數的裝置。
+        payload = torch.load(last_path, map_location="cpu", weights_only=False)
         model.load_state_dict(payload["model"])
         ema.load_state_dict(payload["ema"])
         optimizer.load_state_dict(payload["optimizer"])
@@ -269,7 +283,7 @@ def train(
         if "loss_curve_state" in payload:
             curve.load_state_dict(payload["loss_curve_state"])
         data_gen.set_state(payload["data_generator_state"])
-        noise_gen.set_state(payload["noise_generator_state"].to("cpu") if payload["noise_generator_state"].device.type != "cpu" else payload["noise_generator_state"])
+        noise_gen.set_state(payload["noise_generator_state"])
         print(f"從 {last_path} 續跑：epoch {state.epoch}、step {state.step}")
 
     per_epoch = steps_per_epoch(len(split), config.batch_size, config.drop_last)
@@ -416,6 +430,7 @@ __all__ = [
     "SAMPLES_DIR",
     "TrainState",
     "checkpoint_paths",
+    "continuation_provenance",
     "run_snapshot",
     "data_generator_seed",
     "load_ema_model",

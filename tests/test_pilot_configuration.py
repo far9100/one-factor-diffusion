@@ -159,6 +159,46 @@ def test_continuation_equals_one_longer_run(tmp_path, monkeypatch, fake_train) -
     assert continued["loss_curve"] == straight["loss_curve"]
 
 
+def test_resume_reads_the_checkpoint_on_the_cpu(tmp_path, monkeypatch, fake_train) -> None:
+    """GPU 上的續跑（CHANGELOG 2026-09-17-04）：`torch.load(map_location=cuda)` 會把資料 generator 的 ByteTensor 狀態搬到 GPU，
+    `Generator.set_state` 只收 CPU 的，於是 `ddpm_unet_pixel_b2` 一開始接續就失敗。CPU 上跑的測試碰不到那個裝置，
+    所以這裡釘住讀檔的位置：兩個訓練迴圈續跑時都把 `_last.pt` 讀到 CPU，狀態再由各自的 `load_state_dict` 搬到參數的裝置。"""
+    import genlab.training_gan as training_gan_module
+
+    real_load = torch.load
+    seen: list[object] = []
+
+    def recording_load(path, *args, **kwargs):  # noqa: ANN001, ANN202
+        if str(path).endswith("_last.pt"):
+            seen.append(kwargs.get("map_location"))
+        return real_load(path, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "load", recording_load)
+    monkeypatch.setattr(training_module, "CHECKPOINT_DIR", tmp_path)
+    split = Split(images=fake_train.images, labels=fake_train.labels)
+    _train("m", 1, split)
+    _train("m", 2, split, resume=True)
+    gan = smoke_profile().gan
+    for epochs in (1, 2):
+        training_gan_module.train_gan(
+            config=replace(gan, epochs=epochs, budget_updates=2 * epochs), model_name="g", train_seed=0,
+            split=split, device="cpu", resume=epochs == 2,
+        )
+    assert seen == ["cpu", "cpu"]
+
+
+def test_an_interrupted_continuation_still_knows_its_origin(tmp_path, monkeypatch, fake_train) -> None:
+    """第一次接續就被中斷時，自己已經有 `_last.pt`、也還沒有摘要：出處從 origin 重建，`train.py` 的摘要才不會少了 `resumed_from`。"""
+    import inspect
+
+    monkeypatch.setattr(training_module, "CHECKPOINT_DIR", tmp_path)
+    _train("m", 1, Split(images=fake_train.images, labels=fake_train.labels))
+    first = training_module.prepare_continuation("m_b2", "m", 0)
+    assert training_module.prepare_continuation("m_b2", "m", 0) is None  # 不再複製
+    assert training_module.continuation_provenance("m", 0) == first
+    assert "continuation_provenance(origin_run" in inspect.getsource(load_script("train"))
+
+
 def test_continuation_requires_a_finished_origin(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(training_module, "CHECKPOINT_DIR", tmp_path)
     with pytest.raises(FileNotFoundError, match="origin|m_origin"):

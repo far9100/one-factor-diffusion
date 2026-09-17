@@ -27,7 +27,7 @@ from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.flow import euler_sample
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.matrix import DIFFUSION_MODELS, PILOT_VARIANTS, TRAIN_SEEDS
-from genlab.training import SAMPLES_DIR, prepare_continuation, train
+from genlab.training import SAMPLES_DIR, continuation_provenance, prepare_continuation, train
 from genlab.utils import (
     TRAIN_RESULTS_DIR,
     derive_seed,
@@ -215,10 +215,14 @@ def main() -> int:
     }
     if variant is not None:
         # 接續續訓的出處：`total_seconds` 含 origin 的 epoch，`epoch_seconds` 只含這次執行的（plan.md §4.5）。
-        # 中斷後以 --resume 接著跑的那一次，沿用上一次摘要記下的出處。
+        # 中斷後以 --resume 接著跑的那一次，沿用上一次摘要記下的出處；第一次接續就被中斷時還沒有摘要，
+        # 出處從 origin 跑完之後不再改變的 `_last.pt` 重建（CHANGELOG 2026-09-17-04）。
         previous = registry.train_summary_path(args.model, args.train_seed)
         if resumed_from is None and previous.exists():
             resumed_from = read_json(previous).get("resumed_from")
+        if resumed_from is None and variant.resume_from is not None:
+            origin_run = f"smoke_{variant.resume_from}" if args.smoke else variant.resume_from
+            resumed_from = continuation_provenance(origin_run, args.train_seed, run_name=run_name)
         payload["resumed_from"] = resumed_from
     out = registry.train_summary_path(args.model, args.train_seed)
     write_json(out, payload, overwrite=True)
