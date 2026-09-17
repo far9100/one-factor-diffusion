@@ -646,8 +646,10 @@ def with_dataset_shapes(profile: Profile, data: DataConfig) -> Profile:
 
 # CIFAR-10 的 `mem_hist_max`（plan.md §4.7 第 7 項）：第一格評估之前依作者 2026-09-16 訂的規則決定——
 # 真實測試集到訓練集最近鄰距離的第 99.9 百分位，無條件進位到整數。`reference.py --sanity` 量出來之後在一個
-# commit 裡寫進這裡；在那之前是 None，`evaluate.py` 拒絕評估任何格位（分箱一旦用過就不能再換）。
-CIFAR10_MEM_HIST_MAX: float | None = None
+# commit 裡寫進這裡；是 None 的時候 `evaluate.py` 拒絕評估任何格位（分箱一旦用過就不能再換）。
+# 16.0 來自 Phase 11 任務 6 第一次 `--sanity`（`runs/cifar10/results/reference/metric_sanity.json` 的
+# `mem_hist_max_rule`）：第 99.9 百分位 15.897，無條件進位是 16（CHANGELOG 2026-09-17-02）。
+CIFAR10_MEM_HIST_MAX: float | None = 16.0
 
 # 協定預算的 epoch 數（plan.md §4.5 的 Phase 11 段落，作者 2026-09-16 的決定）：預算維持 18,720 步，
 # 50,000 張、batch 128、drop_last 時一個 epoch 是 390 步，恰好 48 個 epoch。
