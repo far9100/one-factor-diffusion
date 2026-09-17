@@ -135,7 +135,7 @@ packages = ["src/genlab"]
 .
 ├── plan.md  CLAUDE.md  CHANGELOG.md  README.md
 ├── plan-vae-gan.md        # the Phase 8 proposal, a dated record with its interpretation; this file stays normative
-├── IMPLEMENTATION.md      # code walkthrough as of v1.0 (Phase 7), with an addendum for Phases 8 to 10
+├── IMPLEMENTATION.md      # code walkthrough as of v1.0 (Phase 7), with addenda for Phases 8 to 10 and for Phase 11
 ├── pyproject.toml  uv.lock  .python-version  .gitignore
 ├── src/genlab/
 │   ├── config.py          # dataclasses (UNetConfig, DiTConfig, AEConfig, ClassifierConfig, TrainConfig, EvalConfig, VAEConfig, GANConfig, ...), smoke profile

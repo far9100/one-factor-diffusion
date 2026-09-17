@@ -5,7 +5,9 @@ MNIST 上的生成模型實作：一個 DDPM 基準，加四個單一變因軸�
 只列為閱讀的兩個歷史基準——類別條件 VAE 與條件 GAN——用同一套流程評估，讓 VAE → GAN → 擴散
 這條譜系的數字落在同一張表上（它們是不同的家族、不是單一變因，表格會這樣標）。完整設計、實驗協定
 與階段規劃是 `plan.md`（它是規範文件）；Phase 8 的提案、查證與作者的決定是 `plan-vae-gan.md`；
-每個數字怎麼來、當時怎麼解讀，全部在 `CHANGELOG.md`。
+每個數字怎麼來、當時怎麼解讀，全部在 `CHANGELOG.md`。Phase 11 在分支 `cifar10-pilot` 上用一個訓練種子
+在 CIFAR-10 上跑先導，問這套研究值不值得在自然影像上重做；它的輸出全部在 `runs/cifar10/`，繼續條件事先訂在
+`plan.md` §4.7 第 7 項，MNIST 的紀錄一份都不動。
 
 ## 設計：一個基準、四個軸向、一次只換一個變因；Phase 8 另加兩個家族
 
@@ -102,9 +104,21 @@ uv run python scripts/rescore.py --list | --dry-run | --run | --missing | --chec
 uv run python scripts/train_cost.py --list | --dry-run | --run | --missing [--filter GLOB]   # Phase 10：訓練 FLOPs 與前後有錨點的受控短跑
 uv run python scripts/figures.py [--only ID]                                  # V 系列圖，figures/figures_log.json
 uv run python scripts/aggregate.py                                            # results/tables/*、F 系列圖、figures/index.html、本檔的兩個區塊
-bash scripts/reproduce.sh [--dry-run] [--from STAGE]
+bash scripts/reproduce.sh [--dry-run] [--from STAGE] [--dataset cifar10]   # Phase 11：--dataset cifar10 在 runs/cifar10/ 裡跑先導
 uv run pytest [-m "not smoke"]
 ```
+
+Phase 11 的先導用同一批腳本，工作目錄換成 `runs/cifar10/`（那裡的 `dataset.json` 標記資料集是 CIFAR-10），
+並設 `GENLAB_DATASET=cifar10`：在錯的目錄裡執行時腳本直接報錯，而不是讀 MNIST、覆寫 MNIST 的紀錄。例如：
+
+```
+cd runs/cifar10
+GENLAB_DATASET=cifar10 uv run python ../../scripts/train.py --model ddpm_unet_pixel_b2 --train-seed 0
+GENLAB_DATASET=cifar10 uv run python ../../scripts/run_matrix.py --missing
+```
+
+`train.py` 在那裡另接受三個預算探針 `ddpm_unet_pixel_b2`、`ddpm_unet_pixel_b4`、`ddpm_dit_pixel_b2`，它們從前一個網路的
+`_last.pt` 接著訓練；`run_matrix.py` 跑的是先導矩陣，`aggregate.py` 只寫先導表與先導的檢視頁，`figures.py` 只畫 V2。
 
 ## 主表
 
@@ -216,6 +230,10 @@ bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 單次超過 2 GPU-小時的執行（整個矩陣就是）依 `plan.md` §2.4 第 2 條要先跑 `run_matrix.py --dry-run`
 再取得成本許可。
 
+Phase 11 的先導另有自己的一條指令：`bash scripts/reproduce.sh --dataset cifar10 [--dry-run] [--from STAGE]`，
+七個階段 `env → reference → ae → train → matrix → figures → aggregate`，全部在 `runs/cifar10/` 裡跑；
+`reference` 不含 `--binarise`（先導的 E 是高斯似然），`train` 先訓練種子 0 的六個網路，再依序接續三個預算探針。
+
 版控裡有三類紀錄不是 `reproduce.sh` 產生的，重跑它既不會重建也不會覆寫它們：`cvae_cb_pixel` 三個種子的 k = 1000 似然
 （它還是 E 的主設定時算的，消融只算 k = 100）；`results/phase8/ablation/superseded_lambda/` 的 λ 成像紀錄（CB 列改存
 解碼器均值之前，同 id 已以均值成像重跑）；`results/phase8/archive/` 的矩陣外紀錄（舊主設定的 τ 掃描與 gauss、舊變體
@@ -248,7 +266,7 @@ bash scripts/reproduce.sh --dry-run
 - 任何兩個變因的組合（潛空間裡的 DiT、DiT 配 Flow Matching、SD3 式的整合）。
 - Phase 8 的四個設定（E、F、F0、C-link）以外的 VAE 與 GAN：2013 年 MLP VAE 的複刻（E0）、Stacked MNIST 的 mode 計數、birthday paradox 支撐集估計、Parzen window 似然、更大的或 ResNet 的 GAN；學習的變異數、其他雜訊排程、高階 ODE 解算器、協定裡 η > 0 的 DDIM。Phase 9 的特徵空間穩健性紀錄是作者核准的例外（`plan.md` §4.7 第 6 項）：它們在本倉庫訓練的空間裡重打分已存的集合，自成一張表，不改任何協定欄位。
 - 感知或對抗式的自編碼器損失、VQ 潛碼。
-- Inception FID、DINO 或 CLIP 特徵、任何預訓練網路；其他資料集或解析度。
+- Inception FID、DINO 或 CLIP 特徵、任何預訓練網路；其他資料集或解析度（Phase 11 的 CIFAR-10 先導是作者 2026-09-16 核准的例外）。
 - 逐模型的超參數調整；混合精度的訓練或取樣。
 - 超出 `plan.md` §3.2、§4.7、§4.10、§5 所列的指標、圖、腳本或文件。
 - 發布：沒有 remote、授權或 release。
@@ -265,6 +283,8 @@ bash scripts/reproduce.sh --dry-run
 | Phase 8 的原始紀錄：消融格位與變體的訓練摘要、VAE 的似然 | `results/phase8/ablation/cells/`、`results/phase8/ablation/train/`、`results/phase8/vae_likelihood/` |
 | Phase 9 的原始紀錄：每個空間每一格的重打分、各空間的參考列 | `results/robustness/{space}/`、`results/robustness/reference/` |
 | Phase 10 的原始紀錄：每個配方的 FLOPs 計數與短跑、每一批短跑的錨點 | `results/train_cost/flops/`、`results/train_cost/timing/`、`results/train_cost/batches/` |
+| Phase 11：CIFAR-10 先導表（參考值與閘門、先導格位、預算探針、三條繼續條件、方向檢查、三種子研究的外推）與先導的檢視頁 | `runs/cifar10/results/tables/pilot.{md,csv}`、`runs/cifar10/figures/index.html` |
+| Phase 11 的原始紀錄：先導格位、訓練摘要、參考值；決定資料集的標記檔 | `runs/cifar10/results/`、`runs/cifar10/dataset.json` |
 | 不屬於任何矩陣、依「不刪只搬」保留的舊紀錄 | `results/phase8/ablation/superseded_lambda/`、`results/phase8/archive/`、`figures/archive/` |
 | 單一格位的所有原始數字 | `results/cells/{cell_id}.json` |
 | 訓練摘要與損失曲線 | `results/train/*.json` |
@@ -272,7 +292,7 @@ bash scripts/reproduce.sh --dry-run
 | 所有的圖與說明 | `figures/index.html` |
 | 設計、協定常數、實驗矩陣、各 phase 的驗收條件（規範文件） | `plan.md` |
 | Phase 8 的提案：查證、成本、作者的決定 | `plan-vae-gan.md` |
-| 程式怎麼寫：每個模組與腳本的走讀（v1.0 的走讀，加上 Phase 8–9 的增補章） | `IMPLEMENTATION.md` |
+| 程式怎麼寫：每個模組與腳本的走讀（v1.0 的走讀，加上 Phase 8–10 與 Phase 11 的增補章） | `IMPLEMENTATION.md` |
 | 每個數字怎麼來的、當時怎麼解讀 | `CHANGELOG.md` |
 
 表格與圖一律由 `scripts/aggregate.py` 與 `scripts/figures.py` 產生，不手動編輯（`plan.md` §2.3 第 4 條）。

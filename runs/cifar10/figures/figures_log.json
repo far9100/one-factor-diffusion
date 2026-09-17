@@ -1,0 +1,327 @@
+{
+  "figures": {
+    "V2": [
+      {
+        "figure_id": "V2",
+        "axis": "C-link",
+        "file": "cells/ae_prior_latent-gauss1-tau1.0-s0.png",
+        "inputs": [
+          "generated\\ae_prior_latent-gauss1-tau1.0-s0.pt"
+        ],
+        "sampler": "gauss1",
+        "caption": "V2 格位縮圖（ae_prior_latent-gauss1-tau1.0-s0）。每列一個類別、六張，TSTR 0.4865、FD 80.77。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "C-link",
+        "file": "cells/ae_prior_latent-gmm1-tau1.0-s0.png",
+        "inputs": [
+          "generated\\ae_prior_latent-gmm1-tau1.0-s0.pt"
+        ],
+        "sampler": "gmm1",
+        "caption": "V2 格位縮圖（ae_prior_latent-gmm1-tau1.0-s0）。每列一個類別、六張，TSTR 0.4416、FD 110.08。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "C-link",
+        "file": "cells/ae_prior_latent-prior1-tau1.0-s0.png",
+        "inputs": [
+          "generated\\ae_prior_latent-prior1-tau1.0-s0.pt"
+        ],
+        "sampler": "prior1",
+        "caption": "V2 格位縮圖（ae_prior_latent-prior1-tau1.0-s0）。每列一個類別、六張，無條件格位（TSTR 不定義）、FD 179.89。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "F",
+        "file": "cells/cgan_sn_pixel-direct1-psiinf-s0.png",
+        "inputs": [
+          "generated\\cgan_sn_pixel-direct1-psiinf-s0.pt"
+        ],
+        "sampler": "direct1",
+        "caption": "V2 格位縮圖（cgan_sn_pixel-direct1-psiinf-s0）。每列一個類別、六張，TSTR 0.5925、FD 14.57。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "E",
+        "file": "cells/cvae_bern_pixel_sigma-gmm1-tau1.0-s0.png",
+        "inputs": [
+          "generated\\cvae_bern_pixel_sigma-gmm1-tau1.0-s0.pt"
+        ],
+        "sampler": "gmm1",
+        "caption": "V2 格位縮圖（cvae_bern_pixel_sigma-gmm1-tau1.0-s0）。每列一個類別、六張，TSTR 0.4297、FD 119.17。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "E",
+        "file": "cells/cvae_bern_pixel_sigma-prior1-tau1.0-s0.png",
+        "inputs": [
+          "generated\\cvae_bern_pixel_sigma-prior1-tau1.0-s0.pt"
+        ],
+        "sampler": "prior1",
+        "caption": "V2 格位縮圖（cvae_bern_pixel_sigma-prior1-tau1.0-s0）。每列一個類別、六張，TSTR 0.3642、FD 144.64。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "D",
+        "file": "cells/ddpm_dit_pixel-ddim50-w1.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_dit_pixel-ddim50-w1.0-s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V2 格位縮圖（ddpm_dit_pixel-ddim50-w1.0-s0）。每列一個類別、六張，TSTR 0.6263、FD 29.74。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "D",
+        "file": "cells/ddpm_dit_pixel-ddim50-w2.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_dit_pixel-ddim50-w2.0-s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V2 格位縮圖（ddpm_dit_pixel-ddim50-w2.0-s0）。每列一個類別、六張，TSTR 0.6284、FD 5.59。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "D",
+        "file": "cells/ddpm_dit_pixel_b2-ddim50-w1.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_dit_pixel_b2-ddim50-w1.0-s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V2 格位縮圖（ddpm_dit_pixel_b2-ddim50-w1.0-s0）。每列一個類別、六張，TSTR 0.6609、FD 15.62。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "D",
+        "file": "cells/ddpm_dit_pixel_b2-ddim50-w2.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_dit_pixel_b2-ddim50-w2.0-s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V2 格位縮圖（ddpm_dit_pixel_b2-ddim50-w2.0-s0）。每列一個類別、六張，TSTR 0.6554、FD 14.03。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "C",
+        "file": "cells/ddpm_unet_latent-ddim50-w1.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_unet_latent-ddim50-w1.0-s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V2 格位縮圖（ddpm_unet_latent-ddim50-w1.0-s0）。每列一個類別、六張，TSTR 0.6165、FD 60.36。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "C",
+        "file": "cells/ddpm_unet_latent-ddim50-w2.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_unet_latent-ddim50-w2.0-s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V2 格位縮圖（ddpm_unet_latent-ddim50-w2.0-s0）。每列一個類別、六張，TSTR 0.6259、FD 30.63。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "A",
+        "file": "cells/ddpm_unet_pixel-ddim50-w1.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_unet_pixel-ddim50-w1.0-s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V2 格位縮圖（ddpm_unet_pixel-ddim50-w1.0-s0）。每列一個類別、六張，TSTR 0.6774、FD 9.36。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "A",
+        "file": "cells/ddpm_unet_pixel-ddim50-w2.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_unet_pixel-ddim50-w2.0-s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V2 格位縮圖（ddpm_unet_pixel-ddim50-w2.0-s0）。每列一個類別、六張，TSTR 0.6653、FD 5.58。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "A",
+        "file": "cells/ddpm_unet_pixel_b2-ddim50-w1.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_unet_pixel_b2-ddim50-w1.0-s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V2 格位縮圖（ddpm_unet_pixel_b2-ddim50-w1.0-s0）。每列一個類別、六張，TSTR 0.6928、FD 5.46。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "A",
+        "file": "cells/ddpm_unet_pixel_b2-ddim50-w2.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_unet_pixel_b2-ddim50-w2.0-s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V2 格位縮圖（ddpm_unet_pixel_b2-ddim50-w2.0-s0）。每列一個類別、六張，TSTR 0.6775、FD 8.36。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "A",
+        "file": "cells/ddpm_unet_pixel_b4-ddim50-w1.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_unet_pixel_b4-ddim50-w1.0-s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V2 格位縮圖（ddpm_unet_pixel_b4-ddim50-w1.0-s0）。每列一個類別、六張，TSTR 0.6935、FD 4.78。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "A",
+        "file": "cells/ddpm_unet_pixel_b4-ddim50-w2.0-s0.png",
+        "inputs": [
+          "generated\\ddpm_unet_pixel_b4-ddim50-w2.0-s0.pt"
+        ],
+        "sampler": "ddim50",
+        "caption": "V2 格位縮圖（ddpm_unet_pixel_b4-ddim50-w2.0-s0）。每列一個類別、六張，TSTR 0.6865、FD 8.75。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "B",
+        "file": "cells/fm_unet_pixel-euler50-w1.0-s0.png",
+        "inputs": [
+          "generated\\fm_unet_pixel-euler50-w1.0-s0.pt"
+        ],
+        "sampler": "euler50",
+        "caption": "V2 格位縮圖（fm_unet_pixel-euler50-w1.0-s0）。每列一個類別、六張，TSTR 0.6979、FD 4.25。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      },
+      {
+        "figure_id": "V2",
+        "axis": "B",
+        "file": "cells/fm_unet_pixel-euler50-w2.0-s0.png",
+        "inputs": [
+          "generated\\fm_unet_pixel-euler50-w2.0-s0.pt"
+        ],
+        "sampler": "euler50",
+        "caption": "V2 格位縮圖（fm_unet_pixel-euler50-w2.0-s0）。每列一個類別、六張，TSTR 0.6683、FD 12.61。",
+        "seed_key": "figure|V2",
+        "seed": 2321889254,
+        "seconds": 0.06882046999999147,
+        "profile": "cifar10",
+        "git_commit": "f8ed08a3f289762cfcfdf66eae67a03002b6e62f",
+        "requires": "generated/ 的每個已評估格位"
+      }
+    ]
+  },
+  "generated_at": "2026-09-17T16:25:08"
+}

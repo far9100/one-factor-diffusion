@@ -1776,3 +1776,63 @@ Phase 8 加了主表的 E、F 列與未銳利化操作點表、等效 w 表、�
 寫到暫存目錄（換掉 `training.CHECKPOINT_DIR` 這一個名字，兩個迴圈都經 `checkpoint_paths` 取路徑）。一批短跑前後各量一次
 `cvae_bern_pixel` 與 `ddpm_unet_pixel`，都落在它們記錄的中位數 epoch ±10 % 之內，暫存的紀錄才搬進 `results/train_cost/`。
 `aggregate.py` 把兩種量測與記錄值並列成 `train_cost.{md,csv}`，比值大於 1.15 的記錄標為整段變慢。
+
+## 17. Phase 11 的增補：CIFAR-10 先導
+
+Phase 11 在分支 `cifar10-pilot` 上把同一套程式搬到 CIFAR-10（32×32 RGB，10 類），用一個訓練種子跑先導。原則是 MNIST 的
+每一個行為都不變：倉庫根目錄仍是 MNIST，主矩陣、消融矩陣、配方清單與每一份 MNIST 表的內容都相同。本節同樣只描述程式
+行為，量測值在 `runs/cifar10/results/` 與 CHANGELOG。
+
+### 17.1 資料集綁定：`config.dataset_name`、`DataConfig`、`runs/cifar10/dataset.json`
+
+程式的輸出路徑本來就相對於工作目錄。一個目錄有 `dataset.json`（`{"dataset": "cifar10"}`）就是 CIFAR-10，沒有就是 MNIST；
+`get_profile` 依它回傳 `cifar10_profile()` 或 MNIST 的 profile，設了 `GENLAB_DATASET` 就必須相符，否則報錯。只開分支
+隔離不了：分支帶著版控的 MNIST 格位，同一個 id 的 CIFAR-10 格位會被跳過，訓練摘要與參考值會被覆寫。`DataConfig`
+（名字、通道、邊長、切分大小）寫進每份紀錄的 `metadata.config`，一個數字屬於哪個資料集可以從它自己的 JSON 讀出來。
+
+### 17.2 資料與形狀：`data.load_split`、`config.with_dataset_shapes`
+
+CIFAR-10 走 `torchvision.datasets.CIFAR10`（下載時驗 md5）：uint8 的 (N, 32, 32, 3) 轉成 (N, 3, 32, 32)，經同一條路徑映到
+[-1, 1]，切分大小有斷言，沒有資料增強。`with_dataset_shapes` 只把通道數與邊長寫進每個網路的設定，寬度、深度與配方不變；
+自編碼器的潛碼因此是 4×8×8，VAE 與 GAN 的解碼器從邊長的四分之一起算。腳本裡原本寫死的形狀（訓練快照的噪音、重建與
+保險絲的像素數、合理性檢查的噪音、逐通道的模糊核、`model_report.py`、`sample.py`）改讀 profile。
+
+### 17.3 先導的設定：`cifar10_profile()`
+
+與 MNIST 的協定只差四件事。預算以步數計不變，48 個 epoch 就是同樣的步數，GAN 的 G 更新數也相同；閘門只記錄不擋：
+judge 的最低準確率不擋，`AETrainConfig.enforce_gate` 關掉，重建閘門的兩個差距、門檻與 `passed` 寫進 `ae_s0.json` 的
+`gate`，G-E(ii) 與 G-F(iii) 照舊寫進 VAE 與 GAN 的摘要；`mem_hist_max` 由規則決定：`memorization.calibrate` 另外回傳
+真實測試集到訓練集最近鄰距離的分位數，`reference.py --sanity` 記下分位數與規則算出的值（第 99.9 百分位無條件進位），
+那個值在一個 commit 裡寫進 `config.CIFAR10_MEM_HIST_MAX`，是 None 的時候 `evaluate.py` 拒絕評估。
+
+### 17.4 先導矩陣與預算探針：`matrix.build_pilot_matrix`、`PILOT_VARIANTS`、`training.prepare_continuation`
+
+`build_matrix()` 在 CIFAR-10 目錄回傳先導矩陣（四個擴散設定以 50 步的確定性取樣器在 w = 1 與 w_main，E、F、C-link，
+預算探針），`build_ablation_matrix()` 回傳空清單；`build_main_matrix()` 是不看目錄的 §6 主矩陣，先導表外推研究成本時用。
+兩個新的 (模型, 取樣器) 配對 (`ddpm_unet_latent`, `ddim`) 與 (`ddpm_dit_pixel`, `ddim`) 分別屬於軸向 C 與 D。
+
+預算探針 `ddpm_unet_pixel_b2`、`ddpm_unet_pixel_b4`、`ddpm_dit_pixel_b2` 放在自己的表 `PILOT_VARIANTS`，只覆寫 epoch 數並
+記下從哪個網路接著訓練；MNIST 列舉變體的地方仍只讀 `VARIANTS`，名字的解析讀合併的 `ALL_VARIANTS`。`registry.build_network`
+依 `base_model` 決定骨幹：比對名字本身會把 DiT 的探針建成 U-Net（CHANGELOG `2026-09-17-05`）。
+
+接續續訓：`prepare_continuation` 在探針自己還沒有 `_last.pt` 時確認 origin 已跑完，把 origin 的 `_last.pt` 複製過來並回傳
+出處（origin、檔案、epoch、step、秒數），`train.py` 把它寫進摘要的 `resumed_from`；`continuation_provenance` 單獨重建出處，
+給第一次接續就被中斷、之後以 `--resume` 續跑的那一次用。訓練迴圈沒有依總步數而定的排程，`_last.pt` 帶著模型、EMA、
+optimizer 與資料、雜訊兩個 generator 的狀態，所以接續就是同一個網路訓練得更久（CPU 上的測試逐位元比對一次跑完）。
+兩個訓練迴圈續跑時都把 `_last.pt` 讀到 CPU：在 CUDA 上以 `map_location=device` 讀，CPU generator 的 ByteTensor 狀態會被
+搬到 GPU，`Generator.set_state` 拒收（CHANGELOG `2026-09-17-04`）；模型、EMA 與 optimizer 的狀態由各自的 `load_state_dict`
+搬到參數所在的裝置。
+
+### 17.5 先導的輸出：`scripts/aggregate.py`、`scripts/figures.py`、`scripts/reproduce.sh`
+
+`aggregate.py` 在 CIFAR-10 目錄走 `pilot_main`，只寫 `results/tables/pilot.{md,csv}` 與先導的 `figures/index.html`。先導表的
+六節：參考值與閘門（門檻欄是 MNIST 的值，只供對照）；每個先導格位一列；預算探針，次序只在基準與 DiT 都有的預算上比；
+三條繼續條件，第一條在 w = 1 與 w_main 各自判定、任一個成立就成立、缺格位是資料不全，第二與第三條列出數字、由作者判定；
+五個方向檢查，先導與倉庫根目錄的 MNIST 表（`main_table.csv`、`unsharpened.csv`、`equivalent_w.csv`）用同一組判定函式；
+三種子研究的 GPU-小時外推，組成是 §6 的主矩陣（E 換成 `cvae_bern_pixel_sigma`、不含先導沒有建的 F0），速率來自先導的
+紀錄，每格評估秒數沿用 `run_matrix.measured_evaluation_seconds`。`pilot.csv` 是長格式，每一列一個數字或一個判定。
+先導的頁是頁首、進度、先導表、只連 V2 的格位瀏覽器與兩個訓練目錄的摘要。
+
+`figures.py` 在 CIFAR-10 目錄只畫 V2（`figure_ids`），`--only` 指定其他圖時報錯。`reproduce.sh --dataset cifar10` 切到
+`runs/cifar10/`、設 `GENLAB_DATASET`，腳本改從 `../../scripts/` 找，七個階段 `env → reference → ae → train → matrix → figures →
+aggregate`；`reference` 不含 `--binarise`，`train` 依序訓練種子 0 的六個網路（E 的摘要在消融的訓練目錄）再接三個預算探針。
