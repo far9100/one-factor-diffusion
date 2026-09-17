@@ -26,7 +26,7 @@ from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.flow import euler_sample
 from genlab.diffusion.schedule import NoiseSchedule
-from genlab.matrix import DIFFUSION_MODELS, PILOT_VARIANTS, TRAIN_SEEDS
+from genlab.matrix import DIFFUSION_MODELS, PILOT_VARIANTS, TRAIN_SEEDS, base_model
 from genlab.training import SAMPLES_DIR, continuation_provenance, prepare_continuation, train
 from genlab.utils import (
     TRAIN_RESULTS_DIR,
@@ -70,7 +70,7 @@ def main() -> int:
     is_flow = spec.objective == "velocity"
     # 軸向 D：骨幹換成 Transformer。目標、取樣器、操作空間全部不動，
     # 所以下面的損失、快照、訓練迴圈一行都不必為它分支；這個旗標只決定設定要印哪一行。
-    is_dit = args.model == "ddpm_dit_pixel"
+    is_dit = base_model(args.model) == "ddpm_dit_pixel"
 
     print("=== 設定 ===")
     print(f"argv       : {' '.join(sys.argv)}")

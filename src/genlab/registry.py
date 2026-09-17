@@ -202,7 +202,9 @@ def build_network(name: str, profile: Profile) -> nn.Module:
     """
     s = spec(name)
     if s.family == "diffusion":
-        if name == "ddpm_dit_pixel":
+        # 依基底模型判斷骨幹：Phase 11 的預算探針 `ddpm_dit_pixel_b2` 是 DiT 的變體，比對名字本身會把它建成 U-Net
+        # （CHANGELOG 2026-09-17-05）。
+        if base_model(name) == "ddpm_dit_pixel":
             return DiT(profile.dit)
         if s.space == "latent":
             z = profile.ae.z_channels

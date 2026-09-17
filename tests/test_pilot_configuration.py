@@ -104,6 +104,17 @@ def test_budget_probe_variants_resolve_through_the_registry() -> None:
     assert "ddim" in registry.spec("ddpm_unet_latent").samplers and "ddim" in registry.spec("ddpm_dit_pixel").samplers
 
 
+def test_budget_probe_variants_build_the_network_of_their_base() -> None:
+    """`ddpm_dit_pixel_b2` 是 DiT（CHANGELOG 2026-09-17-05）：`build_network` 曾經比對名字本身，把它建成 U-Net，
+    讀 DiT 的 `_last.pt` 時才失敗；評估與取樣也走同一個函式，所以每個探針建出的網路都必須與基底同一種。"""
+    profile = smoke_profile()
+    for name, variant in PILOT_VARIANTS.items():
+        built = registry.build_network(name, registry.config_for(name, profile))
+        base = registry.build_network(variant.base, profile)
+        assert type(built) is type(base), name
+        assert sum(p.numel() for p in built.parameters()) == sum(p.numel() for p in base.parameters()), name
+
+
 def test_cifar10_profile_keeps_the_budget_in_steps() -> None:
     """48 個 epoch 在 50,000 張上仍是 18,720 步；GAN 的 18,720 次更新分成 48 個 epoch、每個 390 次。"""
     profile = cifar10_profile()
