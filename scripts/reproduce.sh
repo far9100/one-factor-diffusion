@@ -5,6 +5,7 @@
 #   bash scripts/reproduce.sh               # 從頭跑到尾
 #   bash scripts/reproduce.sh --dry-run     # 只列出各階段的指令與估時，不執行
 #   bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
+#   bash scripts/reproduce.sh --dataset cifar10 [--dry-run] [--from STAGE]   # Phase 11 的先導，在 runs/cifar10/ 裡跑
 #
 # 本檔不含任何計算，只是 §3.4 那些指令的固定順序。續跑的語意沿用各腳本自己的：
 # run_matrix.py 跳過已有 JSON 的格位（§2.4 第 3 條，永不覆寫）；train.py、train_vae.py 與
@@ -18,34 +19,68 @@
 # 生成集合（只讀集合、不生成、不覆寫），最後比對協定 judge 的紀錄與 cell JSON。
 # Phase 10 加了 train_cost（§4.7 第 5 項）：每個有訓練的配方的訓練 FLOPs 與受控短跑，只量缺的紀錄；
 # 短跑前後各量一次錨點，錨點沒過就不寫量測紀錄。
+# Phase 11 加了 --dataset cifar10（plan.md §3.2、§3.4）：先導的七個階段 env → reference → ae → train → matrix → figures → aggregate，
+# 工作目錄換成 runs/cifar10/（標記檔決定資料集），GENLAB_DATASET=cifar10 讓在錯的目錄裡執行的腳本直接失敗；
+# 訓練是種子 0 的六個網路與三個預算探針，探針從前一個網路的 _last.pt 接著訓練（§4.5）。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Windows 上 Python 被導向管線時預設用 ANSI 代碼頁寫 stdout，中文會變成另一種編碼；
 # 統一成 UTF-8，本檔的估時輸出與各腳本的中文才會在同一條管線裡可讀。
 export PYTHONUTF8=1
 
-STAGES=(env reference ae train baselines matrix ablation robustness train_cost figures aggregate)
+MNIST_STAGES=(env reference ae train baselines matrix ablation robustness train_cost figures aggregate)
+PILOT_STAGES=(env reference ae train matrix figures aggregate)
 MODELS=(ddpm_unet_pixel fm_unet_pixel ddpm_unet_latent ddpm_dit_pixel)
 SEEDS=(0 1 2)
 # Phase 8 的主模型：訓練腳本與是否要算似然。
 BASELINE_MODELS=(cvae_bern_pixel cgan_sn_pixel cgan_mlp2014_pixel)
+# Phase 11 的先導：種子 0 的網路與它的訓練摘要目錄，依 plan.md Phase 11 任務 7 的順序。E 是 §6 的變體，
+# 摘要在消融的訓練目錄（registry.train_summary_path）；三個預算探針最後跑，因為它們接著前一個網路訓練。
+PILOT_RUNS=(
+  "ddpm_unet_pixel results/train"
+  "fm_unet_pixel results/train"
+  "ddpm_unet_latent results/train"
+  "ddpm_dit_pixel results/train"
+  "cvae_bern_pixel_sigma results/phase8/ablation/train"
+  "cgan_sn_pixel results/train"
+  "ddpm_unet_pixel_b2 results/train"
+  "ddpm_unet_pixel_b4 results/train"
+  "ddpm_dit_pixel_b2 results/train"
+)
+DATASET=mnist
 DRY_RUN=0
 FROM=env
 ARGV="$0 $*"
 
 usage() {
-  echo "用法：bash scripts/reproduce.sh [--dry-run] [--from STAGE]；STAGE 是 ${STAGES[*]} 之一" >&2
+  echo "用法：bash scripts/reproduce.sh [--dry-run] [--from STAGE] [--dataset mnist|cifar10]；STAGE 在 MNIST 是 ${MNIST_STAGES[*]} 之一，在 cifar10 是 ${PILOT_STAGES[*]} 之一" >&2
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
     --from) shift; FROM="${1:-}" ;;
+    --dataset) shift; DATASET="${1:-}" ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知的參數：$1" >&2; usage; exit 2 ;;
   esac
   shift
 done
+
+# 資料集決定階段清單與工作目錄。MNIST 在倉庫根目錄；CIFAR-10 在 runs/cifar10/，腳本與原始碼從那裡往上兩層找。
+case "$DATASET" in
+  mnist) STAGES=("${MNIST_STAGES[@]}"); SCRIPTS=scripts; SRC=src ;;
+  cifar10)
+    STAGES=("${PILOT_STAGES[@]}"); SCRIPTS=../../scripts; SRC=../../src
+    if [ ! -f runs/cifar10/dataset.json ]; then
+      echo "缺少 runs/cifar10/dataset.json（plan.md §3.2 的標記檔）" >&2
+      exit 2
+    fi
+    cd runs/cifar10
+    export GENLAB_DATASET=cifar10
+    ;;
+  *) echo "未知的資料集：$DATASET" >&2; usage; exit 2 ;;
+esac
 
 start_index=-1
 for i in "${!STAGES[@]}"; do
@@ -66,15 +101,17 @@ run() {
 # 各階段的估時：只讀 results/ 與 figures/ 裡已記錄的秒數，沒有紀錄就說沒有。
 # 矩陣缺格位時真正的估時要靠 run_matrix.py --dry-run 在 GPU 上實測（§2.4 第 2 條）。
 eta() {
-  uv run python - "$1" <<'PY'
+  GENLAB_SRC="$SRC" uv run python - "$1" "$DATASET" <<'PY'
 import glob
 import json
+import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, "src")
+sys.path.insert(0, os.environ.get("GENLAB_SRC", "src"))
 
 stage = sys.argv[1]
+dataset = sys.argv[2]
 
 
 def load(path):
@@ -107,6 +144,23 @@ elif stage == "reference":
 elif stage == "ae":
     seconds = (load("results/train/ae_s0.json") or {}).get("ae_train_seconds")
     print(f"  估時：{fmt(seconds)}（實測），再加一次 floors 約 1 分" if seconds else "  估時：無紀錄（計畫的量級是幾分鐘）")
+elif stage == "train" and dataset == "cifar10":
+    from genlab import registry
+    from genlab.matrix import PILOT_VARIANTS
+
+    names = ["ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent", "ddpm_dit_pixel", "cvae_bern_pixel_sigma", "cgan_sn_pixel", *PILOT_VARIANTS]
+    recorded = {}
+    for name in names:
+        data = load(registry.train_summary_path(name, 0)) or {}
+        if data.get("total_seconds"):
+            recorded[name] = data["total_seconds"]
+    # 預算探針的 total_seconds 含接續之前的 epoch（§4.5），加總時只算它自己多跑的那一段
+    own = dict(recorded)
+    for name, variant in PILOT_VARIANTS.items():
+        if name in own and variant.resume_from in recorded:
+            own[name] = recorded[name] - recorded[variant.resume_from]
+    tail = "" if len(recorded) == len(names) else "（其餘沒有紀錄；開跑前以 dry run 的估時為準）"
+    print(f"  估時：{len(recorded)}/{len(names)} 個先導網路有紀錄，合計 {fmt(sum(own.values()))}{tail}")
 elif stage == "train":
     from genlab.matrix import DIFFUSION_MODELS
 
@@ -192,30 +246,30 @@ PY
 }
 
 stage_env() {
-  run uv run python scripts/env_check.py
+  run uv run python "$SCRIPTS/env_check.py"
 }
 
 stage_reference() {
-  run uv run python scripts/reference.py --judge
-  run uv run python scripts/model_report.py --model ddpm_unet_pixel
-  run uv run python scripts/model_report.py --model ddpm_dit_pixel --match-unet
-  run uv run python scripts/reference.py --ceiling
-  run uv run python scripts/reference.py --sanity
-  run uv run python scripts/reference.py --floors
-  # Phase 8：E 家族的兩個參考數字（二值化的域偏移地板與 TSTR 天花板）
-  run uv run python scripts/reference.py --binarise
+  run uv run python "$SCRIPTS/reference.py" --judge
+  run uv run python "$SCRIPTS/model_report.py" --model ddpm_unet_pixel
+  run uv run python "$SCRIPTS/model_report.py" --model ddpm_dit_pixel --match-unet
+  run uv run python "$SCRIPTS/reference.py" --ceiling
+  run uv run python "$SCRIPTS/reference.py" --sanity
+  run uv run python "$SCRIPTS/reference.py" --floors
+  # Phase 8：E 家族的兩個參考數字（二值化的域偏移地板與 TSTR 天花板）；先導的 E 是高斯似然，不做二值化（§4.4）
+  if [ "$DATASET" = mnist ]; then run uv run python "$SCRIPTS/reference.py" --binarise; fi
   # Phase 8：GAN 探針的 null 分布與閘門 G-F(iii) 的門檻（CPU 幾十秒；train_gan.py 讀它）
-  run uv run python scripts/reference.py --probe-null
+  run uv run python "$SCRIPTS/reference.py" --probe-null
   # Phase 8：模糊的真實影像在 judge 空間的 PRDC（讀 VAE 的 density 用；CPU／GPU 幾秒）
-  run uv run python scripts/reference.py --blur
+  run uv run python "$SCRIPTS/reference.py" --blur
 }
 
 # 依模型名挑訓練腳本：VAE 走 train_vae.py，GAN 走 train_gan.py（登錄表的家族）。
 train_script_for() {
   case "$1" in
-    cvae_*) echo scripts/train_vae.py ;;
-    cgan_*) echo scripts/train_gan.py ;;
-    *) echo scripts/train.py ;;
+    cvae_*) echo "$SCRIPTS/train_vae.py" ;;
+    cgan_*) echo "$SCRIPTS/train_gan.py" ;;
+    *) echo "$SCRIPTS/train.py" ;;
   esac
 }
 
@@ -241,27 +295,34 @@ likelihood_one() {
   if [ -f "results/phase8/vae_likelihood/${model}_s${seed}${suffix}.json" ]; then
     echo "  跳過 ${model} s${seed} 的似然：JSON 已在"
   elif [ -n "$k" ]; then
-    run uv run python scripts/train_vae.py --model "$model" --train-seed "$seed" --likelihood --iwae-k "$k"
+    run uv run python "$SCRIPTS/train_vae.py" --model "$model" --train-seed "$seed" --likelihood --iwae-k "$k"
   else
-    run uv run python scripts/train_vae.py --model "$model" --train-seed "$seed" --likelihood
+    run uv run python "$SCRIPTS/train_vae.py" --model "$model" --train-seed "$seed" --likelihood
   fi
 }
 
 stage_ae() {
-  run uv run python scripts/train_ae.py --train-seed 0
+  run uv run python "$SCRIPTS/train_ae.py" --train-seed 0
   # eps_latent 的地板要有 ae_s0.pt 才算得出來（§4.8），所以自編碼器之後再跑一次 --floors。
-  run uv run python scripts/reference.py --floors
+  run uv run python "$SCRIPTS/reference.py" --floors
 }
 
 stage_train() {
+  if [ "$DATASET" = cifar10 ]; then
+    local entry
+    for entry in "${PILOT_RUNS[@]}"; do
+      train_one "${entry% *}" 0 "${entry#* }"
+    done
+    return
+  fi
   for model in "${MODELS[@]}"; do
     for seed in "${SEEDS[@]}"; do
       if [ -f "checkpoints/${model}_s${seed}.pt" ] && [ -f "results/train/${model}_s${seed}.json" ]; then
         echo "  跳過 ${model} s${seed}：checkpoint 與訓練摘要都在"
       elif [ -f "checkpoints/${model}_s${seed}_last.pt" ]; then
-        run uv run python scripts/train.py --model "$model" --train-seed "$seed" --resume
+        run uv run python "$SCRIPTS/train.py" --model "$model" --train-seed "$seed" --resume
       else
-        run uv run python scripts/train.py --model "$model" --train-seed "$seed"
+        run uv run python "$SCRIPTS/train.py" --model "$model" --train-seed "$seed"
       fi
     done
   done
@@ -279,7 +340,7 @@ stage_baselines() {
 }
 
 stage_matrix() {
-  run uv run python scripts/run_matrix.py --run
+  run uv run python "$SCRIPTS/run_matrix.py" --run
 }
 
 stage_ablation() {
@@ -308,7 +369,7 @@ PY
       if [ "$is_lik" = "1" ]; then likelihood_one "$name" "$seed" 100; fi
     done
   done <<< "$lines"
-  run uv run python scripts/run_matrix.py --ablation --run
+  run uv run python "$SCRIPTS/run_matrix.py" --ablation --run
 }
 
 stage_robustness() {
@@ -316,32 +377,33 @@ stage_robustness() {
   if [ -f "checkpoints/ae_s1.pt" ] && [ -f "results/train/ae_s1.json" ]; then
     echo "  跳過 ae_s1：checkpoint 與訓練摘要都在"
   else
-    run uv run python scripts/train_ae.py --train-seed 1 || echo "  ae_s1 的重建閘門未通過：穩健性空間只記錄這件事"
+    run uv run python "$SCRIPTS/train_ae.py" --train-seed 1 || echo "  ae_s1 的重建閘門未通過：穩健性空間只記錄這件事"
   fi
-  run uv run python scripts/reference.py --robust-spaces
-  run uv run python scripts/rescore.py --run --all-spaces
-  run uv run python scripts/rescore.py --run --all-spaces --ablation
-  run uv run python scripts/rescore.py --check
-  run uv run python scripts/rescore.py --check --ablation
+  run uv run python "$SCRIPTS/reference.py" --robust-spaces
+  run uv run python "$SCRIPTS/rescore.py" --run --all-spaces
+  run uv run python "$SCRIPTS/rescore.py" --run --all-spaces --ablation
+  run uv run python "$SCRIPTS/rescore.py" --check
+  run uv run python "$SCRIPTS/rescore.py" --check --ablation
 }
 
 stage_train_cost() {
   # 量測前關掉會用 GPU 的程式。錨點沒過（或某個配方失敗）時不寫量測紀錄、以非零結束，其餘階段照常，
   # 之後在安靜的機器上用 --from train_cost 重跑；FLOPs 紀錄與負載無關，照寫。
-  run uv run python scripts/train_cost.py --run || echo "  訓練成本的量測沒有完成：量測紀錄沒有寫入，其餘階段照常"
+  run uv run python "$SCRIPTS/train_cost.py" --run || echo "  訓練成本的量測沒有完成：量測紀錄沒有寫入，其餘階段照常"
 }
 
 stage_figures() {
-  run uv run python scripts/figures.py
+  run uv run python "$SCRIPTS/figures.py"
 }
 
 stage_aggregate() {
-  run uv run python scripts/aggregate.py
+  run uv run python "$SCRIPTS/aggregate.py"
 }
 
 echo "=== 設定 ==="
 echo "argv    : $ARGV"
 echo "dry-run : $DRY_RUN"
+echo "dataset : $DATASET（工作目錄 $(pwd)）"
 echo "from    : $FROM"
 
 for i in "${!STAGES[@]}"; do

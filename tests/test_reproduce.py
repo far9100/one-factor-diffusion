@@ -85,3 +85,36 @@ def test_unknown_stage_is_rejected() -> None:
     result = _dry_run("--from", "nowhere")
     assert result.returncode != 0
     assert "nowhere" in result.stderr
+
+
+PILOT_STAGES = ["env", "reference", "ae", "train", "matrix", "figures", "aggregate"]
+
+
+def test_cifar10_dry_run_lists_the_pilot_stages_in_the_run_directory() -> None:
+    """Phase 11（plan.md §3.4、Phase 11 任務 5）：七個階段依序、各有估時，指令在 runs/cifar10/ 裡往上兩層找腳本。"""
+    result = _dry_run("--dataset", "cifar10")
+    assert result.returncode == 0, result.stderr
+    positions = [result.stdout.find(f"：{stage} ===") for stage in PILOT_STAGES]
+    assert all(p >= 0 for p in positions), result.stdout
+    assert positions == sorted(positions)
+    assert result.stdout.count("估時：") == len(PILOT_STAGES)
+    assert f"/{len(PILOT_STAGES)}：" in result.stdout
+    for stage in ("baselines", "ablation", "robustness", "train_cost"):
+        assert f"：{stage} ===" not in result.stdout
+    assert "runs/cifar10" in result.stdout
+    assert "../../scripts/run_matrix.py --run" in result.stdout and "../../scripts/aggregate.py" in result.stdout
+    assert "--binarise" not in result.stdout
+    # 訓練：種子 0 的六個網路，接著三個預算探針（任務 7 的順序）；只在 train 階段裡找，reference 階段也會提到兩個骨幹
+    train = result.stdout[result.stdout.find("：train ==="):result.stdout.find("：matrix ===")]
+    order = ["ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent", "ddpm_dit_pixel", "cvae_bern_pixel_sigma",
+             "cgan_sn_pixel", "ddpm_unet_pixel_b2", "ddpm_unet_pixel_b4", "ddpm_dit_pixel_b2"]
+    found = [max(train.find(f"--model {name} --train-seed 0"), train.find(f"跳過 {name} s0")) for name in order]
+    assert all(p >= 0 for p in found) and found == sorted(found), train
+    assert "=== 完成 ===" not in result.stdout
+
+
+def test_cifar10_rejects_mnist_only_stages_and_unknown_datasets() -> None:
+    result = _dry_run("--dataset", "cifar10", "--from", "baselines")
+    assert result.returncode != 0 and "baselines" in result.stderr
+    result = _dry_run("--dataset", "imagenet")
+    assert result.returncode != 0 and "imagenet" in result.stderr

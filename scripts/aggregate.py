@@ -35,7 +35,7 @@ import matplotlib.pyplot as plt
 import torch
 
 from genlab import registry
-from genlab.config import get_profile
+from genlab.config import dataset_name, get_profile
 from genlab.eval.feature_spaces import (
     AGREEMENT_ABSOLUTE,
     AGREEMENT_FD_RELATIVE,
@@ -46,12 +46,15 @@ from genlab.eval.feature_spaces import (
 )
 from genlab.matrix import (
     DIFFUSION_MODELS,
+    DIFFUSION_SAMPLERS,
     E_LIK_VARIANTS,
     KNOB_BY_SAMPLER,
+    PILOT_VARIANTS,
     TRAIN_SEEDS,
     VARIANTS,
     base_model,
     build_ablation_matrix,
+    build_main_matrix,
     build_matrix,
     cell_knob,
     format_knob_value,
@@ -2578,12 +2581,13 @@ def main_table_section() -> list[str]:
     return out + md_to_html_fragment(path.read_text(encoding="utf-8"))
 
 
-def cell_section() -> list[str]:
+def cell_section(pilot: bool = False) -> list[str]:
     """格位瀏覽器（§4.10）：`results/cells/` 裡每一格一列，外加無效格位的清單。
 
     每列是主表的六個指標與有效性，連到它的 V2 縮圖；主旋鈕值、種子 0 的格位另連 V11（該模型的失敗圖廊）與
     V12（最近鄰配對）。只連實際存在的檔案：這頁沒有伺服器，壞連結不會 404，只會安靜地變成空白。
     無效的格位保留它的 JSON，但被排除在每張表與圖之外（§4.8），所以要在這裡單獨列出。
+    `pilot`：CIFAR-10 先導的頁只有 V2（plan.md §4.10），說明與連結跟著少掉 V11、V12。
     """
     paths = sorted(CELLS_DIR.glob("*.json")) if CELLS_DIR.exists() else []
     out = ["<h2>格位</h2>"]
@@ -2597,7 +2601,7 @@ def cell_section() -> list[str]:
     invalid = [cell for cell in cells if not cell.get("valid", True)]
     out.append(
         f"<p>共 {len(cells)} 格，其中有效 {len(cells) - len(invalid)} 格。V2 是每格十類各六張的縮圖；"
-        "V11 是 judge 讀錯的影像、V12 是離訓練集最近的配對，只有主旋鈕值、種子 0 的格位有。</p>"
+        + ("先導只畫 V2。</p>" if pilot else "V11 是 judge 讀錯的影像、V12 是離訓練集最近的配對，只有主旋鈕值、種子 0 的格位有。</p>")
     )
 
     out.append("<h3>無效的格位</h3>")
@@ -2619,7 +2623,7 @@ def cell_section() -> list[str]:
     for cell in cells:
         cell_id = cell.get("cell_id", "")
         knob, value = knob_of(cell)
-        is_main = cell.get("train_seed") == 0 and value == main_knob_value(knob)
+        is_main = not pilot and cell.get("train_seed") == 0 and value == main_knob_value(knob)
         links = []
         for label, relative in (
             ("V2", f"cells/{cell_id}.png"),
@@ -2640,9 +2644,10 @@ def cell_section() -> list[str]:
     return out
 
 
-def training_section() -> list[str]:
-    """訓練摘要：`results/train/` 裡的每一份 JSON 一列。"""
-    runs = sorted(TRAIN_RESULTS_DIR.glob("*.json")) if TRAIN_RESULTS_DIR.exists() else []
+def training_section(directories: tuple[Path, ...] | None = None) -> list[str]:
+    """訓練摘要：`results/train/` 裡的每一份 JSON 一列。先導的頁另外讀 E 的變體摘要所在的目錄（`registry.train_summary_path`）。"""
+    directories = directories if directories is not None else (TRAIN_RESULTS_DIR,)
+    runs = [path for directory in directories if directory.exists() for path in sorted(directory.glob("*.json"))]
     out = ["<h2>訓練</h2>"]
     if not runs:
         out.append('<p class="empty">尚無訓練摘要。</p>')
@@ -3053,6 +3058,702 @@ def slowed_throughout_warnings() -> list[str]:
     ]
 
 
+# --------------------------------------------------------------------------------------
+# Phase 11：CIFAR-10 先導的表與檢視頁（plan.md §4.7 第 7 項、§4.10）
+# --------------------------------------------------------------------------------------
+
+# 方向檢查的 MNIST 數字讀倉庫根目錄的 MNIST 表，不論這支腳本在哪個目錄執行（plan.md §4.7 第 7 項）。
+MNIST_TABLES_DIR = Path(__file__).resolve().parent.parent / "results" / "tables"
+
+# 先導的四個擴散設定：(標籤, 模型, 先導的取樣器, MNIST 主表裡同一組權重那一列的 (模型, 取樣器, 步數))。
+# 先導一律用 50 步的確定性取樣器；MNIST 的基準、潛空間與 DiT 列是祖先取樣 1000 步，方向檢查的但書就是這一欄。
+PILOT_DIFFUSION = [
+    ("baseline", "ddpm_unet_pixel", "ddim", ("ddpm_unet_pixel", "ancestral", 1000)),
+    ("B", "fm_unet_pixel", "euler", ("fm_unet_pixel", "euler", 50)),
+    ("C", "ddpm_unet_latent", "ddim", ("ddpm_unet_latent", "ancestral", 1000)),
+    ("D", "ddpm_dit_pixel", "ddim", ("ddpm_dit_pixel", "ancestral", 1000)),
+]
+# E 與 F：(先導的模型, 取樣器, MNIST 主表的模型)。先導的 E 是高斯似然的變體（plan.md §4.4 的 Phase 11 段落）。
+PILOT_E = ("cvae_bern_pixel_sigma", "prior", "cvae_bern_pixel")
+PILOT_F = ("cgan_sn_pixel", "direct", "cgan_sn_pixel")
+# 先導沒有建的網路（plan.md §1.2：F0 不建）。外推三種子研究時沒有它的速率，所以不算它的格位。
+PILOT_NOT_BUILT = ("cgan_mlp2014_pixel",)
+# 方向檢查與繼續條件讀的四個指標
+DIRECTION_METRICS = {"tstr": "tstr.accuracy", "trts": "trts.accuracy", "fd": "features.fd", "coverage": "features.prdc.coverage"}
+# 判定：成立、不成立、數字不全（缺格位、缺表或算不出來）。`.md` 用中文，`.csv` 用英文識別字。
+VERDICT_TEXT = {True: "成立", False: "不成立", None: "資料不全"}
+VERDICT_KEY = {True: "holds", False: "fails", None: "incomplete"}
+
+
+def pilot_cell(cells: list[dict], model: str, sampler: str, knob: str, value: float) -> dict | None:
+    """先導裡 (模型, 取樣器, 旋鈕值) 的那一格，只看有效的格位；先導只有種子 0，所以至多一格。"""
+    for cell in valid_cells(cells):
+        if cell["model"] == model and cell["sampler"] == sampler and knob_of(cell) == (knob, value):
+            return cell
+    return None
+
+
+def direction_metrics(cell: dict | None) -> dict[str, float | None]:
+    return {name: (dig(cell, path_) if cell is not None else None) for name, path_ in DIRECTION_METRICS.items()}
+
+
+def matched_coverage_gap(diffusion: dict, family: dict, w_main: float) -> tuple[float | None, float | None]:
+    """F 的 TSTR 與基準在同一個 coverage 下的差：回傳 (等效 w, TSTR 差)，沿用等效 w 表的反解與內插。
+
+    先導的基準曲線只有 w = 1 與 w_main 兩點；F 的 coverage 落在兩點之外時算不出來，回 (None, None)。
+    """
+    base = diffusion["baseline"]
+    ws = sorted((1.0, w_main))
+    if family["coverage"] is None or family["tstr"] is None:
+        return None, None
+    if any(base[w]["coverage"] is None or base[w]["tstr"] is None for w in ws):
+        return None, None
+    equivalent = inverse_piecewise_linear([(w, base[w]["coverage"]) for w in ws], family["coverage"])
+    if equivalent is None:
+        return None, None
+    base_tstr, _ = interpolate_at_w([(w, base[w]["tstr"], None) for w in ws], equivalent)
+    return equivalent, family["tstr"] - base_tstr
+
+
+def pilot_findings(cells: list[dict], evaluation) -> dict:
+    """方向檢查與第一條繼續條件要的先導數字，與 `mnist_findings` 同一個形狀，兩邊由同一組函式判定。"""
+    w_main = evaluation.w_main
+    diffusion = {
+        label: {w: direction_metrics(pilot_cell(cells, model, sampler, "w", w)) for w in (1.0, w_main)}
+        for label, model, sampler, _ in PILOT_DIFFUSION
+    }
+    e = direction_metrics(pilot_cell(cells, PILOT_E[0], PILOT_E[1], "tau", evaluation.tau_main))
+    f = direction_metrics(pilot_cell(cells, PILOT_F[0], PILOT_F[1], "psi", evaluation.psi_main))
+    equivalent, gap = matched_coverage_gap(diffusion, f, w_main)
+    return {"diffusion": diffusion, "E": e, "F": f, "f_equivalent_w": equivalent, "f_tstr_gap": gap}
+
+
+def read_csv_rows(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def csv_float(text: str | None) -> float | None:
+    return None if text in (None, "") else float(text)
+
+
+def mnist_findings(evaluation, tables_dir: Path | None = None) -> dict | None:
+    """MNIST 的三種子平均，與 `pilot_findings` 同一個形狀：主表給 w_main（與 E、F），未銳利化表給 w = 1，等效 w 表給 F 的 TSTR 差。
+
+    讀倉庫根目錄的 MNIST 表（`MNIST_TABLES_DIR`）；三份表缺任何一份就回 None，方向檢查的 MNIST 欄就寫資料不全。
+    """
+    directory = tables_dir if tables_dir is not None else MNIST_TABLES_DIR
+    main_rows = read_csv_rows(directory / "main_table.csv")
+    unsharpened = read_csv_rows(directory / "unsharpened.csv")
+    equivalent = read_csv_rows(directory / "equivalent_w.csv")
+    if not (main_rows and unsharpened and equivalent):
+        return None
+    w_main = evaluation.w_main
+
+    def metrics(row: dict | None) -> dict[str, float | None]:
+        return {name: (csv_float(row.get(f"{name}_mean")) if row else None) for name in DIRECTION_METRICS}
+
+    def row_of(rows: list[dict], model: str, sampler: str, steps: int | None = None, **values: float) -> dict | None:
+        for row in rows:
+            if row["model"] != model or row["sampler"] != sampler:
+                continue
+            if steps is not None and int(row["steps"]) != steps:
+                continue
+            if all(csv_float(row[key]) == value for key, value in values.items()):
+                return row
+        return None
+
+    diffusion = {
+        label: {
+            1.0: metrics(row_of(unsharpened, model, sampler, steps, knob_value=1.0)),
+            w_main: metrics(row_of(main_rows, model, sampler, steps, w=w_main)),
+        }
+        for label, _, _, (model, sampler, steps) in PILOT_DIFFUSION
+    }
+    gap_row = next(
+        (r for r in equivalent if r["model"] == PILOT_F[2] and csv_float(r["knob_value"]) == evaluation.psi_main), None
+    )
+    return {
+        "diffusion": diffusion,
+        "E": metrics(row_of(main_rows, PILOT_E[2], PILOT_E[1])),
+        "F": metrics(row_of(main_rows, PILOT_F[2], PILOT_F[1])),
+        "f_equivalent_w": csv_float(gap_row.get("equivalent_w")) if gap_row else None,
+        "f_tstr_gap": csv_float(gap_row.get("tstr_gap")) if gap_row else None,
+    }
+
+
+def extreme_holds(values: dict[str, float | None], label: str, lowest: bool) -> bool | None:
+    """`label` 的值是否嚴格低於（或高於）其餘每一個；任何一個缺值回 None。"""
+    if any(value is None for value in values.values()):
+        return None
+    others = [value for key, value in values.items() if key != label]
+    return all(values[label] < v for v in others) if lowest else all(values[label] > v for v in others)
+
+
+def all_clauses(clauses: list[bool | None]) -> bool | None:
+    """每個子句都成立才成立；有一個不成立就不成立；其餘（有子句算不出來）是資料不全。"""
+    if any(clause is False for clause in clauses):
+        return False
+    if any(clause is None for clause in clauses):
+        return None
+    return True
+
+
+def direction_checks(findings: dict | None, w_main: float) -> list[dict]:
+    """plan.md §4.7 第 7 項的五個 MNIST 發現，對一份 findings（先導或 MNIST）逐條判定，附上判定依據的數字。
+
+    「最低」「最高」都在四個擴散設定之間比（基準、B、C、D）；第五條的「E 的 TSTR 最低」在四個擴散設定的 w_main、E 與 F
+    之間比，就是主表那幾列。
+    """
+    labels = [label for label, *_ in PILOT_DIFFUSION]
+    w_text = f"{w_main:g}"
+    texts = [
+        f"銳利化（w 由 1 到 {w_text}）讓每個擴散設定的 coverage 下降、TRTS 上升",
+        f"對 w 最不敏感的是潛空間（C）、最敏感的是 DiT（D），以 FD(w = {w_text}) / FD(w = 1) 計",
+        f"潛空間（C）的 FD 在 w = {w_text} 最低、在 w = 1 最高",
+        f"DiT（D）的 coverage 在 w = {w_text} 最低",
+        "F 的 FD 低於 E；E 的 TSTR 最低；F 在同一個 coverage 下的 TSTR 不低於基準的曲線",
+    ]
+    if findings is None:
+        return [{"id": str(i + 1), "finding": text, "holds": None, "numbers": "—"} for i, text in enumerate(texts)]
+    d = findings["diffusion"]
+
+    def at(label: str, w: float, metric: str) -> float | None:
+        return d[label][w][metric]
+
+    checks = []
+    # 1. 銳利化的代價
+    clauses, parts = [], []
+    for label in labels:
+        c1, c2, t1, t2 = at(label, 1.0, "coverage"), at(label, w_main, "coverage"), at(label, 1.0, "trts"), at(label, w_main, "trts")
+        clauses.append(None if None in (c1, c2, t1, t2) else (c2 < c1 and t2 > t1))
+        parts.append(f"{label} coverage {num(c1, '.3f')}→{num(c2, '.3f')}、TRTS {num(t1)}→{num(t2)}")
+    checks.append({"holds": all_clauses(clauses), "numbers": "；".join(parts)})
+    # 2. 對 w 的敏感度
+    ratios = {}
+    for label in labels:
+        low, high = at(label, 1.0, "fd"), at(label, w_main, "fd")
+        ratios[label] = high / low if (low and high is not None) else None
+    checks.append({
+        "holds": all_clauses([extreme_holds(ratios, "C", lowest=True), extreme_holds(ratios, "D", lowest=False)]),
+        "numbers": "FD 比值 " + "、".join(f"{label} {num(ratios[label], '.2f')}" for label in labels),
+    })
+    # 3. 潛空間的 FD
+    fd_main = {label: at(label, w_main, "fd") for label in labels}
+    fd_one = {label: at(label, 1.0, "fd") for label in labels}
+    checks.append({
+        "holds": all_clauses([extreme_holds(fd_main, "C", lowest=True), extreme_holds(fd_one, "C", lowest=False)]),
+        "numbers": f"FD w = {w_text}：" + "、".join(f"{label} {num(fd_main[label], '.2f')}" for label in labels)
+        + "；FD w = 1：" + "、".join(f"{label} {num(fd_one[label], '.2f')}" for label in labels),
+    })
+    # 4. DiT 的 coverage
+    coverage_main = {label: at(label, w_main, "coverage") for label in labels}
+    checks.append({
+        "holds": extreme_holds(coverage_main, "D", lowest=True),
+        "numbers": f"coverage w = {w_text}：" + "、".join(f"{label} {num(coverage_main[label], '.3f')}" for label in labels),
+    })
+    # 5. 家族
+    e, f = findings["E"], findings["F"]
+    fd_clause = None if e["fd"] is None or f["fd"] is None else f["fd"] < e["fd"]
+    tstr_rows = {**{label: at(label, w_main, "tstr") for label in labels}, "E": e["tstr"], "F": f["tstr"]}
+    gap = findings["f_tstr_gap"]
+    checks.append({
+        "holds": all_clauses([fd_clause, extreme_holds(tstr_rows, "E", lowest=True), None if gap is None else gap >= 0]),
+        "numbers": (
+            f"FD：F {num(f['fd'], '.2f')}、E {num(e['fd'], '.2f')}；TSTR：E {num(e['tstr'])}，其餘最低 "
+            f"{num(min((v for k, v in tstr_rows.items() if k != 'E' and v is not None), default=None))}；"
+            f"F 的等效 w {num(findings['f_equivalent_w'], '.2f')}、TSTR 差 "
+            + (f"{gap * 100:+.2f} pp" if gap is not None else "—（F 的 coverage 不在基準曲線的範圍內，或缺格位）")
+        ),
+    })
+    return [{"id": str(i + 1), "finding": text, **check} for i, (text, check) in enumerate(zip(texts, checks))]
+
+
+def tstr_range_criterion(findings: dict, ceiling: dict | None, pilot, w_main: float) -> dict:
+    """第一條繼續條件：四個擴散設定的 TSTR 全距，在 w = 1 或 w_main，至少 `tstr_range_pp` 個百分點，而且至少是
+    真實天花板 std 的 `tstr_range_ceiling_std_multiple` 倍。任一個 w 成立就成立。"""
+    std = ceiling.get("accuracy_std") if ceiling else None
+    rows = []
+    for w in (1.0, w_main):
+        values = [findings["diffusion"][label][w]["tstr"] for label, *_ in PILOT_DIFFUSION]
+        if std is None or any(value is None for value in values):
+            rows.append({"w": w, "range_pp": None, "ceiling_std_pp": None if std is None else std * 100, "holds": None})
+            continue
+        range_pp, std_pp = (max(values) - min(values)) * 100, std * 100
+        holds = range_pp >= pilot.tstr_range_pp and range_pp >= pilot.tstr_range_ceiling_std_multiple * std_pp
+        rows.append({"w": w, "range_pp": range_pp, "ceiling_std_pp": std_pp, "holds": holds})
+    if any(row["holds"] is True for row in rows):
+        holds = True
+    elif all(row["holds"] is False for row in rows):
+        holds = False
+    else:
+        holds = None
+    return {"per_w": rows, "holds": holds}
+
+
+def budget_multiplier(model: str, profile) -> int:
+    """預算的倍數：預算探針覆寫的 epoch 數除以協定的 epoch 數；非探針是 1。"""
+    variant = PILOT_VARIANTS.get(model)
+    if variant is None:
+        return 1
+    return round(dict(variant.overrides)["epochs"] / profile.train.epochs)
+
+
+def budget_probe(cells: list[dict], profile) -> dict:
+    """預算探針：基準在 1×、2×、4×，DiT 在 1×、2×（plan.md §4.5）。
+
+    次序只在兩者都有的預算上比（1× 與 2×）：DiT 沒有 4× 的網路，拿基準的 4× 去比 DiT 的 2× 會把預算差混進次序裡。
+    基準的 4× 列看的是它自己在更長的預算下還有沒有變。FD 越低越好，coverage 與 TSTR 越高越好。
+    """
+    evaluation = profile.evaluation
+    ws = (1.0, evaluation.w_main)
+    samplers = {model: sampler for _, model, sampler, _ in PILOT_DIFFUSION}
+    networks = []
+    for label, base in (("baseline", "ddpm_unet_pixel"), ("D", "ddpm_dit_pixel")):
+        names = [base] + [name for name, variant in PILOT_VARIANTS.items() if variant.base == base]
+        for name in sorted(names, key=lambda n: budget_multiplier(n, profile)):
+            path = registry.train_summary_path(name, 0)
+            summary = read_json(path) if path is not None and path.exists() else {}
+            networks.append({
+                "label": label, "model": name, "multiplier": budget_multiplier(name, profile),
+                "epochs": summary.get("epochs"), "train_seconds": summary.get("total_seconds"),
+                "metrics": {w: direction_metrics(pilot_cell(cells, name, samplers[base], "w", w)) for w in ws},
+            })
+    multipliers = sorted({network["multiplier"] for network in networks})
+    orders = []
+    for w in ws:
+        for metric, lower_is_better in (("fd", True), ("coverage", False), ("tstr", False)):
+            by_budget = {}
+            for m in multipliers:
+                pair = [next((n for n in networks if n["label"] == label and n["multiplier"] == m), None) for label in ("baseline", "D")]
+                if None in pair:
+                    by_budget[m] = "unavailable"
+                    continue
+                a, b = (network["metrics"][w][metric] for network in pair)
+                if a is None or b is None:
+                    by_budget[m] = None
+                elif a == b:
+                    by_budget[m] = "tie"
+                else:
+                    by_budget[m] = "baseline" if (a < b) == lower_is_better else "D"
+            compared = [value for value in by_budget.values() if value != "unavailable"]
+            changes = None if None in compared else len(set(compared)) > 1
+            orders.append({"w": w, "metric": metric, "by_budget": by_budget, "changes": changes})
+    if any(order["changes"] is True for order in orders):
+        order_changes = True
+    elif all(order["changes"] is False for order in orders):
+        order_changes = False
+    else:
+        order_changes = None
+    return {"networks": networks, "multipliers": multipliers, "orders": orders, "order_changes": order_changes}
+
+
+def load_run_matrix():
+    """`run_matrix.py` 是評估秒數估計的單一出處（Phase 9 任務 7）；它是腳本不是套件，所以依路徑載入。"""
+    import importlib.util
+
+    spec_ = importlib.util.spec_from_file_location("run_matrix", Path(__file__).resolve().parent / "run_matrix.py")
+    module = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(module)
+    return module
+
+
+def study_extrapolation(cells: list[dict], profile) -> dict:
+    """第三條繼續條件的數字：三種子的 CIFAR-10 研究要多少 GPU-小時，由先導實測的速率外推。
+
+    研究的組成是 §6 的主矩陣（`build_main_matrix`），E 換成先導的 `cvae_bern_pixel_sigma`，不含先導沒有建的 F0。速率：
+    擴散模型每張每 NFE 的生成秒數，取先導裡同一個網路（不含預算探針）各格的平均，祖先取樣格也用它，因為每一步都是同一個
+    網路的一次前向；一次前向的取樣器用先導同一個 (模型, 取樣器) 那一格的生成秒數；每格評估秒數用 `run_matrix.py
+    --dry-run` 的中位數；訓練是每個網路 1× 預算的秒數乘上種子數，在 m 倍預算下再乘 m（每個網路共用同一個步數預算，
+    §4.5），`ae_s0` 與 judge 各一次、不隨預算變。秒數都是 wall-clock。
+    """
+    evaluation = profile.evaluation
+    study = [cell for cell in build_main_matrix(evaluation) if cell.model not in PILOT_NOT_BUILT]
+    rename = {PILOT_E[2]: PILOT_E[0]}
+    n_images = evaluation.images_per_class * 10
+
+    per_nfe: dict[str, list[float]] = {}
+    one_shot: dict[tuple[str, str], float] = {}
+    for cell in valid_cells(cells):
+        if cell["sampler"] in DIFFUSION_SAMPLERS:
+            seconds, nfe = dig(cell, "efficiency.gen_seconds_per_image"), dig(cell, "efficiency.nfe")
+            if seconds is not None and nfe and cell["model"] not in PILOT_VARIANTS:
+                per_nfe.setdefault(cell["model"], []).append(seconds / nfe)
+        elif dig(cell, "efficiency.gen_seconds") is not None:
+            one_shot[(cell["model"], cell["sampler"])] = dig(cell, "efficiency.gen_seconds")
+
+    missing: list[str] = []
+    groups = {"ancestral": {"cells": 0, "seconds": 0.0}, "ddim_euler": {"cells": 0, "seconds": 0.0}, "one_shot": {"cells": 0, "seconds": 0.0}}
+    for cell in study:
+        model = rename.get(cell.model, cell.model)
+        group = "ancestral" if cell.sampler == "ancestral" else ("ddim_euler" if cell.sampler in DIFFUSION_SAMPLERS else "one_shot")
+        groups[group]["cells"] += 1
+        if cell.sampler in DIFFUSION_SAMPLERS:
+            rates = per_nfe.get(model)
+            if not rates:
+                missing.append(f"{model} 的生成速率")
+                continue
+            groups[group]["seconds"] += n_images * cell.nfe * sum(rates) / len(rates)
+        else:
+            seconds = one_shot.get((model, cell.sampler))
+            if seconds is None:
+                missing.append(f"{model}-{cell.sampler} 的生成秒數")
+                continue
+            groups[group]["seconds"] += seconds
+
+    evaluation_seconds = load_run_matrix().measured_evaluation_seconds(CELLS_DIR)
+    if evaluation_seconds is None:
+        missing.append("每格的評估秒數")
+    networks: dict[str, float | None] = {}
+    for model in dict.fromkeys(rename.get(cell.model, cell.model) for cell in study):
+        path = registry.train_summary_path(model, 0)
+        if path is None:  # C-link 沒有自己的訓練
+            continue
+        networks[model] = read_json(path).get("total_seconds") if path.exists() else None
+        if networks[model] is None:
+            missing.append(f"{model} 的訓練秒數")
+    ae_path, judge_path = TRAIN_RESULTS_DIR / "ae_s0.json", REFERENCE_DIR / "judge.json"
+    ae_seconds = read_json(ae_path).get("ae_train_seconds") if ae_path.exists() else None
+    judge_seconds = read_json(judge_path).get("train_seconds") if judge_path.exists() else None
+    if ae_seconds is None:
+        missing.append("ae_s0 的訓練秒數")
+    if judge_seconds is None:
+        missing.append("judge 的訓練秒數")
+
+    seeds = len(TRAIN_SEEDS)
+    network_seconds = sum(value for value in networks.values() if value is not None)
+    fixed_seconds = (ae_seconds or 0.0) + (judge_seconds or 0.0)
+    generation_seconds = sum(group["seconds"] for group in groups.values())
+    evaluation_total = len(study) * evaluation_seconds if evaluation_seconds is not None else None
+    budgets = {}
+    for m in profile.pilot.budget_multipliers:
+        training = m * seeds * network_seconds
+        total = None if missing else training + fixed_seconds + generation_seconds + evaluation_total
+        budgets[m] = {"training_seconds": training, "total_seconds": total}
+    return {
+        "cells": len(study), "seeds": seeds, "groups": groups, "evaluation_seconds": evaluation_seconds,
+        "evaluation_total_seconds": evaluation_total, "networks": networks, "ae_seconds": ae_seconds,
+        "judge_seconds": judge_seconds, "fixed_seconds": fixed_seconds, "generation_seconds": generation_seconds,
+        "budgets": budgets, "missing": list(dict.fromkeys(missing)),
+    }
+
+
+def gpu_hours(seconds: float | None) -> str:
+    return num(seconds / 3600 if seconds is not None else None, ".2f")
+
+
+def pilot_reference_rows(profile) -> list[dict]:
+    """先導表的參考值與閘門（plan.md §4.10）：每一列 (項目, 數字, MNIST 的門檻, 出處, csv 用的 (item, metric, value, threshold))。
+
+    閘門在先導只記錄、不擋（§4.7 第 7 項），門檻欄寫的是 MNIST 的值，讀者自己比。
+    """
+    rows: list[dict] = []
+
+    def add(label: str, shown: str, threshold: str, source: str, csv_rows: list[tuple]) -> None:
+        rows.append({"label": label, "shown": shown, "threshold": threshold, "source": source, "csv": csv_rows})
+
+    judge_path, ceiling_path, sanity_path = (REFERENCE_DIR / name for name in ("judge.json", "real_ceiling.json", "metric_sanity.json"))
+    judge = read_json(judge_path) if judge_path.exists() else {}
+    ceiling = read_json(ceiling_path) if ceiling_path.exists() else {}
+    sanity = read_json(sanity_path) if sanity_path.exists() else {}
+    min_accuracy = profile.judge.min_test_accuracy
+    add("judge 測試準確率", num(judge.get("test_accuracy")), f"≥ {min_accuracy:g}", f"`{judge_path.as_posix()}`",
+        [("judge", "test_accuracy", judge.get("test_accuracy"), min_accuracy)])
+    add("真實天花板（TSTR）", format_pm(ceiling.get("accuracy_mean"), ceiling.get("accuracy_std")), "—", f"`{ceiling_path.as_posix()}`",
+        [("real_ceiling", "accuracy_mean", ceiling.get("accuracy_mean"), None), ("real_ceiling", "accuracy_std", ceiling.get("accuracy_std"), None)])
+    rvr = ceiling.get("real_vs_real") or {}
+    add(f"real-vs-real（{rvr.get('n_per_side', '—')} 對 {rvr.get('n_per_side', '—')}）",
+        f"FD {num(rvr.get('fd'), '.2f')}、density {num(dig(rvr, 'prdc.density'), '.3f')}、coverage {num(dig(rvr, 'prdc.coverage'), '.3f')}",
+        "—", f"`{ceiling_path.as_posix()}`",
+        [("real_vs_real", "fd", rvr.get("fd"), None), ("real_vs_real", "coverage", dig(rvr, "prdc.coverage"), None)])
+    add("metric sanity：FD 測試集兩半／雜訊對真實", f"{num(sanity.get('fd_real_vs_real_halves'), '.2f')}／{num(sanity.get('fd_noise_vs_real'), '.1f')}",
+        "—", f"`{sanity_path.as_posix()}`",
+        [("metric_sanity", "fd_real_vs_real_halves", sanity.get("fd_real_vs_real_halves"), None),
+         ("metric_sanity", "fd_noise_vs_real", sanity.get("fd_noise_vs_real"), None)])
+    add("metric sanity：τ_mem／null rate", f"{num(sanity.get('tau'))}／{num(sanity.get('null_rate'))}", "null rate 接近 0.01",
+        f"`{sanity_path.as_posix()}`",
+        [("metric_sanity", "tau", sanity.get("tau"), None), ("metric_sanity", "null_rate", sanity.get("null_rate"), None)])
+    quantiles = sanity.get("nn_distance_quantiles") or {}
+    shown_quantiles = [(key, value) for key, value in quantiles.items() if key != "n"]
+    add("最近鄰距離（真實測試集到訓練集，[0, 1] L2）",
+        "、".join(f"{'max' if key == 'max' else 'q' + key} {num(value, '.3f')}" for key, value in shown_quantiles) or "—",
+        "—", f"`{sanity_path.as_posix()}`",
+        [("nn_distance", f"q{key}" if key != "max" else "max", value, None) for key, value in shown_quantiles])
+    rule = sanity.get("mem_hist_max_rule") or {}
+    add("`mem_hist_max`",
+        f"profile {num(profile.evaluation.mem_hist_max, 'g')}；紀錄用的 {num(sanity.get('mem_hist_max'), 'g')}；"
+        f"規則（第 {num((rule.get('quantile') or 0) * 100 if rule else None, 'g')} 百分位無條件進位）{num(rule.get('value'), 'g')}",
+        "—", f"`{sanity_path.as_posix()}`",
+        [("mem_hist_max", "profile", profile.evaluation.mem_hist_max, None), ("mem_hist_max", "recorded", sanity.get("mem_hist_max"), None),
+         ("mem_hist_max", "rule_value", rule.get("value"), None)])
+
+    ae_path = TRAIN_RESULTS_DIR / "ae_s0.json"
+    gate = (read_json(ae_path).get("gate") if ae_path.exists() else None) or {}
+    thresholds = gate.get("thresholds_pp") or {}
+    add("重建閘門：重建影像的 TSTR 與真實天花板的差", f"{num(gate.get('tstr_gap_pp'), '+.2f')} pp", f"≤ {num(thresholds.get('tstr'), 'g')} pp",
+        f"`{ae_path.as_posix()}` 的 `gate`", [("reconstruction_gate", "tstr_gap_pp", gate.get("tstr_gap_pp"), thresholds.get("tstr"))])
+    add("重建閘門：judge 讀重建影像與讀真實影像的差", f"{num(gate.get('judge_gap_pp'), '+.2f')} pp", f"≤ {num(thresholds.get('judge'), 'g')} pp",
+        f"`{ae_path.as_posix()}` 的 `gate`", [("reconstruction_gate", "judge_gap_pp", gate.get("judge_gap_pp"), thresholds.get("judge"))])
+
+    e_path = registry.train_summary_path(PILOT_E[0], 0)
+    e_gate = (read_json(e_path).get("gate") if e_path.exists() else None) or {}
+    e_thresholds = e_gate.get("thresholds") or {}
+    add("G-E(ii)：judge 讀 E 的後驗平均重建", num(e_gate.get("reconstruction_judge_accuracy")), f"≥ {num(e_thresholds.get('judge_accuracy'), 'g')}",
+        f"`{e_path.as_posix()}` 的 `gate`",
+        [("g_e_ii", "reconstruction_judge_accuracy", e_gate.get("reconstruction_judge_accuracy"), e_thresholds.get("judge_accuracy"))])
+    add("G-E(ii)：活躍的潛碼單元", f"{e_gate.get('active_units', '—')} / {e_gate.get('d_z', '—')}", f"≥ {e_thresholds.get('active_units', '—')}",
+        f"`{e_path.as_posix()}` 的 `gate`", [("g_e_ii", "active_units", e_gate.get("active_units"), e_thresholds.get("active_units"))])
+    f_path = registry.train_summary_path(PILOT_F[0], 0)
+    stability = (read_json(f_path).get("fd_stability") if f_path.exists() else None) or {}
+    add("G-F(iii)：探針 FD 最後 10 個 epoch 的漂移 B", num(stability.get("drift_b")), f"≤ {num(stability.get('threshold_b'), 'g')}",
+        f"`{f_path.as_posix()}` 的 `fd_stability`", [("g_f_iii", "drift_b", stability.get("drift_b"), stability.get("threshold_b"))])
+    return rows
+
+
+def write_pilot_tables(cells: list[dict], profile) -> tuple[Path, Path]:
+    """`results/tables/pilot.{md,csv}`（plan.md §4.10）：參考值與閘門、每個先導格位、預算探針、三條繼續條件、
+    五個方向檢查與三種子研究的 GPU-小時外推。`.csv` 是長格式，每一列一個數字或一個判定。"""
+    evaluation = profile.evaluation
+    w_main = evaluation.w_main
+    w_text = f"{w_main:g}"
+    by_id = {cell.get("cell_id"): cell for cell in cells}
+    csv_rows: list[list] = []
+
+    def csv_row(section: str, item: str, metric: str, value, *, budget=None, w=None, threshold=None, verdict=None) -> None:
+        csv_rows.append([section, item, budget, w, metric, value, threshold, verdict])
+
+    lines = [
+        "# CIFAR-10 先導（Phase 11）",
+        "",
+        "訓練種子只有 0，每個數字都是單一種子、暫定（plan.md §4.7 第 1 項）。四個擴散設定一律用 50 步的確定性取樣器："
+        "基準、潛空間與 DiT 的權重走 DDIM，Flow Matching 走 Euler；這不是 MNIST 主表的協定取樣器。"
+        "閘門只記錄、不擋（§4.7 第 7 項）；門檻欄是 MNIST 的值，只供對照。本表由 `aggregate.py` 在 `runs/cifar10/` 從 `results/` 產生，"
+        "方向檢查的 MNIST 欄讀倉庫根目錄的 MNIST 表。",
+        "",
+        "## 參考值與閘門",
+        "",
+    ]
+    reference_rows = pilot_reference_rows(profile)
+    lines += md_table(["項目", "數字", "MNIST 的門檻", "出處"], [[r["label"], r["shown"], r["threshold"], r["source"]] for r in reference_rows])
+    for row in reference_rows:
+        for item, metric, value, threshold in row["csv"]:
+            csv_row("reference", item, metric, value, threshold=threshold, verdict="recorded")
+
+    lines += ["", "## 先導格位", ""]
+    header = ["cell_id", "軸向", "狀態", *[title for title, _, _ in MAIN_COLUMNS], *[title for title, _, _ in MAIN_SINGLE]]
+    table_rows = []
+    for matrix_cell in build_matrix(evaluation):
+        cell = by_id.get(matrix_cell.cell_id)
+        state = "未評估" if cell is None else ("有效" if cell.get("valid", True) else "無效")
+        shown = cell if state == "有效" else None
+        metric_cells = [num(dig(shown, path_), spec) if shown else "—" for _, path_, spec in MAIN_COLUMNS]
+        single_cells = []
+        for title, path_, fmt in MAIN_SINGLE:
+            value = (per_image_gflops(shown) if title == "GFLOPs/張" else dig(shown, path_)) if shown else None
+            single_cells.append("—" if value is None else format_single(fmt, value))
+        table_rows.append([f"`{matrix_cell.cell_id}`", matrix_cell.axis, state, *metric_cells, *single_cells])
+        verdict = {"有效": "valid", "無效": "invalid", "未評估": "missing"}[state]
+        csv_row("cell", matrix_cell.cell_id, "status", None, w=matrix_cell.w, verdict=verdict)
+        for title, path_, _ in MAIN_COLUMNS:
+            csv_row("cell", matrix_cell.cell_id, CSV_KEYS[title], dig(shown, path_) if shown else None, w=matrix_cell.w)
+    lines += md_table(header, table_rows)
+
+    probe = budget_probe(cells, profile)
+    lines += ["", "## 預算探針", "",
+              "同一個網路從前一個的 `_last.pt` 接著訓練到 2 倍與 4 倍預算（plan.md §4.5）；訓練秒數包含接續之前的 epoch。", ""]
+    probe_header = ["網路", "預算", "epoch", "訓練秒數"] + [f"{name} (w = {w:g})" for w in (1.0, w_main) for name in ("FD", "coverage", "TSTR")]
+    probe_rows = []
+    for network in probe["networks"]:
+        values = []
+        for w in (1.0, w_main):
+            m = network["metrics"][w]
+            values += [num(m["fd"], ".2f"), num(m["coverage"], ".3f"), num(m["tstr"])]
+            for metric in ("fd", "coverage", "tstr"):
+                csv_row("budget_probe", network["model"], metric, m[metric], budget=network["multiplier"], w=w)
+        csv_row("budget_probe", network["model"], "train_seconds", network["train_seconds"], budget=network["multiplier"])
+        probe_rows.append([f"`{network['model']}`", f"{network['multiplier']}×", str(network["epochs"] or "—"),
+                           num(network["train_seconds"], ".0f"), *values])
+    lines += md_table(probe_header, probe_rows)
+    order_text = {"baseline": "基準較好", "D": "DiT 較好", "tie": "相同", None: "資料不全", "unavailable": "—（DiT 沒有這個預算）"}
+    metric_title = {"fd": "FD", "coverage": "coverage", "tstr": "TSTR"}
+    lines += ["", "基準與 DiT 在同一個預算下誰較好（FD 越低越好，coverage 與 TSTR 越高越好）：", ""]
+    lines += md_table(["w", "指標", *[f"{m}×" for m in probe["multipliers"]], "次序改變"], [
+        [f"{order['w']:g}", metric_title[order["metric"]], *[order_text[order["by_budget"][m]] for m in probe["multipliers"]],
+         {True: "是", False: "否", None: "資料不全"}[order["changes"]]]
+        for order in probe["orders"]
+    ])
+    for order in probe["orders"]:
+        csv_row("budget_probe", "order_baseline_vs_dit", order["metric"], None, w=order["w"],
+                verdict={True: "changes", False: "same", None: "incomplete"}[order["changes"]])
+    lines += ["", f"**次序隨預算改變：{ {True: '是', False: '否', None: '資料不全'}[probe['order_changes']] }**"
+              "（只比兩者都有的預算；基準的 4× 列看它自己在更長的預算下是否還在變）。"]
+
+    ceiling_path = REFERENCE_DIR / "real_ceiling.json"
+    ceiling = read_json(ceiling_path) if ceiling_path.exists() else None
+    findings = pilot_findings(cells, evaluation)
+    criterion = tstr_range_criterion(findings, ceiling, profile.pilot, w_main)
+    extrapolation = study_extrapolation(cells, profile)
+    judge_path = REFERENCE_DIR / "judge.json"
+    judge_accuracy = read_json(judge_path).get("test_accuracy") if judge_path.exists() else None
+    ae_path = TRAIN_RESULTS_DIR / "ae_s0.json"
+    gate = (read_json(ae_path).get("gate") if ae_path.exists() else None) or {}
+    pilot_cfg = profile.pilot
+
+    lines += ["", "## 繼續條件（plan.md §4.7 第 7 項，作者 2026-09-16 事先訂定）", ""]
+    criteria_rows = []
+    for row in criterion["per_w"]:
+        threshold = (
+            f"≥ {pilot_cfg.tstr_range_pp:g} pp 且 ≥ {pilot_cfg.tstr_range_ceiling_std_multiple:g} × std"
+            + (f" = {pilot_cfg.tstr_range_ceiling_std_multiple * row['ceiling_std_pp']:.2f} pp" if row["ceiling_std_pp"] is not None else "")
+        )
+        criteria_rows.append([
+            f"(i) w = {row['w']:g}",
+            f"四個擴散設定的 TSTR 全距 {num(row['range_pp'], '.2f')} pp；真實天花板 std {num(row['ceiling_std_pp'], '.2f')} pp",
+            threshold, VERDICT_TEXT[row["holds"]],
+        ])
+        csv_row("criterion", "i", "tstr_range_pp", row["range_pp"], w=row["w"], threshold=pilot_cfg.tstr_range_pp, verdict=VERDICT_KEY[row["holds"]])
+        csv_row("criterion", "i", "real_ceiling_std_pp", row["ceiling_std_pp"], w=row["w"],
+                threshold=pilot_cfg.tstr_range_ceiling_std_multiple)
+    criteria_rows.append(["(i)", "任一個 w 成立就成立", "—", f"**{VERDICT_TEXT[criterion['holds']]}**"])
+    csv_row("criterion", "i", "holds", None, verdict=VERDICT_KEY[criterion["holds"]])
+    criteria_rows.append([
+        "(ii)",
+        f"judge 測試準確率 {num(judge_accuracy)}；重建閘門 TSTR 差 {num(gate.get('tstr_gap_pp'), '+.2f')} pp、"
+        f"judge 差 {num(gate.get('judge_gap_pp'), '+.2f')} pp",
+        "作者依紀錄判定", "待作者判定",
+    ])
+    csv_row("criterion", "ii", "judge_test_accuracy", judge_accuracy, verdict="author")
+    csv_row("criterion", "ii", "reconstruction_tstr_gap_pp", gate.get("tstr_gap_pp"), verdict="author")
+    csv_row("criterion", "ii", "reconstruction_judge_gap_pp", gate.get("judge_gap_pp"), verdict="author")
+    budgets = extrapolation["budgets"]
+    criteria_rows.append([
+        "(iii)",
+        "三種子研究外推的 GPU-小時：" + "；".join(f"{m}× 預算 {gpu_hours(budgets[m]['total_seconds'])}" for m in budgets)
+        + "（組成與速率見下方外推）",
+        "作者的上限", "待作者判定",
+    ])
+    for m in budgets:
+        csv_row("criterion", "iii", "gpu_hours", budgets[m]["total_seconds"] / 3600 if budgets[m]["total_seconds"] is not None else None,
+                budget=m, verdict="author")
+    lines += md_table(["條件", "依據的數字", "門檻", "結果"], criteria_rows)
+
+    mnist = mnist_findings(evaluation)
+    pilot_checks = direction_checks(findings, w_main)
+    mnist_checks = direction_checks(mnist, w_main)
+    lines += ["", "## 方向檢查（一個種子，暫定）", "",
+              "MNIST 的五個發現在 CIFAR-10 上是否同向（plan.md §4.7 第 7 項）。MNIST 欄是三種子平均，讀倉庫根目錄的 "
+              "`results/tables/main_table.csv`（w = " + w_text + "、E、F）、`unsharpened.csv`（w = 1）與 `equivalent_w.csv`（F 的 TSTR 差）。", ""]
+    lines += md_table(["", "發現", "MNIST（三種子）", "MNIST", "CIFAR-10（種子 0）", "CIFAR-10"], [
+        [p["id"], p["finding"], m["numbers"], VERDICT_TEXT[m["holds"]], p["numbers"], VERDICT_TEXT[p["holds"]]]
+        for p, m in zip(pilot_checks, mnist_checks)
+    ])
+    for p, m in zip(pilot_checks, mnist_checks):
+        csv_row("direction", p["id"], "mnist", None, verdict=VERDICT_KEY[m["holds"]])
+        csv_row("direction", p["id"], "cifar10", None, verdict=VERDICT_KEY[p["holds"]])
+    lines += ["", "但書：MNIST 的基準、潛空間與 DiT 列是祖先取樣 1000 步，先導是 DDIM-50；MNIST 的 E 是 Bernoulli 似然的 "
+              "`cvae_bern_pixel`，先導的 E 是高斯似然的 `cvae_bern_pixel_sigma`；第 5 條的同 coverage 比較，在 MNIST 用基準沿 "
+              "`w_grid` 的曲線，在先導只有 w = 1 與 w = " + w_text + " 兩點，F 的 coverage 落在兩點之外時算不出來。"]
+
+    lines += ["", "## 三種子研究的 GPU-小時外推", "",
+              f"組成：§6 的主矩陣，E 換成 `cvae_bern_pixel_sigma`、不含先導沒有建的 F0，共 {extrapolation['cells']} 格，"
+              f"訓練種子 {extrapolation['seeds']} 個。速率取自先導：擴散模型每張每 NFE 的生成秒數（祖先取樣格也用它）、"
+              "一次前向取樣器每格的生成秒數、每格評估秒數的中位數、每個網路 1× 預算的訓練秒數；m 倍預算只放大訓練。"
+              "秒數都是 wall-clock，含同一時段其他程式的佔用。", ""]
+    groups = extrapolation["groups"]
+    extrapolation_rows = [
+        [f"訓練：{len(extrapolation['networks'])} 個網路 × {extrapolation['seeds']} 個種子", "—",
+         *[gpu_hours(budgets[m]["training_seconds"]) for m in budgets]],
+        ["訓練：`ae_s0` 與 judge 各一次", "—", *[gpu_hours(extrapolation["fixed_seconds"]) for _ in budgets]],
+        ["生成：祖先取樣", f"{groups['ancestral']['cells']} 格", *[gpu_hours(groups["ancestral"]["seconds"]) for _ in budgets]],
+        ["生成：DDIM 與 Euler", f"{groups['ddim_euler']['cells']} 格", *[gpu_hours(groups["ddim_euler"]["seconds"]) for _ in budgets]],
+        ["生成：一次前向", f"{groups['one_shot']['cells']} 格", *[gpu_hours(groups["one_shot"]["seconds"]) for _ in budgets]],
+        [f"評估：每格 {num(extrapolation['evaluation_seconds'], '.0f')} 秒", f"{extrapolation['cells']} 格",
+         *[gpu_hours(extrapolation["evaluation_total_seconds"]) for _ in budgets]],
+        ["**合計**", "—", *[f"**{gpu_hours(budgets[m]['total_seconds'])}**" for m in budgets]],
+    ]
+    lines += md_table(["項目", "格數", *[f"{m}× 預算（GPU-小時）" for m in budgets]], extrapolation_rows)
+    if extrapolation["missing"]:
+        lines += ["", "合計算不出來，缺：" + "、".join(extrapolation["missing"]) + "。"]
+    for name, group in groups.items():
+        csv_row("extrapolation", f"generation_{name}", "gpu_hours", group["seconds"] / 3600)
+    csv_row("extrapolation", "evaluation", "gpu_hours",
+            extrapolation["evaluation_total_seconds"] / 3600 if extrapolation["evaluation_total_seconds"] is not None else None)
+    csv_row("extrapolation", "training_fixed", "gpu_hours", extrapolation["fixed_seconds"] / 3600)
+    for m in budgets:
+        csv_row("extrapolation", "training", "gpu_hours", budgets[m]["training_seconds"] / 3600, budget=m)
+        csv_row("extrapolation", "total", "gpu_hours",
+                budgets[m]["total_seconds"] / 3600 if budgets[m]["total_seconds"] is not None else None, budget=m)
+
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    md_path = TABLES_DIR / "pilot.md"
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    csv_path = write_csv_table(TABLES_DIR / "pilot.csv", ["section", "item", "budget", "w", "metric", "value", "threshold", "verdict"], csv_rows)
+    return md_path, csv_path
+
+
+def pilot_progress_paragraph(cells: list[dict], profile) -> str:
+    """先導的進度，由 `results/` 推導：訓練了哪些網路、評估了幾格。"""
+    networks = []
+    for directory in (TRAIN_RESULTS_DIR, ABLATION_TRAIN_DIR):
+        for path in sorted(directory.glob("*.json")) if directory.exists() else []:
+            data = read_json(path)
+            networks.append(f"{data['model']}_s{data.get('train_seed')}" if data.get("model") else path.stem)
+    valid = sum(1 for cell in cells if cell.get("valid", True))
+    trained = "、".join(f"<code>{esc(name)}</code>" for name in networks) if networks else "尚無"
+    return (
+        f"<p><strong>目前進度：</strong>已訓練 {trained}。已評估 <strong>{len(cells)}/{len(build_matrix(profile.evaluation))}</strong> 個先導格位"
+        f"（有效 {valid}）。</p>"
+    )
+
+
+def build_pilot_index(cells: list[dict], profile) -> str:
+    """先導的檢視頁（plan.md §4.10）：頁首、先導表、格位瀏覽器（只有 V2）與訓練摘要。只用相對路徑、不連外部資源。"""
+    table_path = TABLES_DIR / "pilot.md"
+    parts = [
+        "<!doctype html>",
+        '<html lang="zh-Hant"><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        "<title>genlab CIFAR-10 先導</title>",
+        f"<style>{STYLE}</style></head><body>",
+        "<h1>genlab：CIFAR-10 先導（Phase 11）</h1>",
+        f'<p class="meta">commit <code>{esc(git_commit())}</code>．產生於 {esc(utc_timestamp())}．'
+        "本頁由 <code>scripts/aggregate.py</code> 在 <code>runs/cifar10/</code> 從 <code>results/</code> 產生，請勿手動編輯。</p>",
+        pilot_progress_paragraph(cells, profile),
+        "<h2>先導表</h2>",
+    ]
+    if table_path.exists():
+        parts += md_to_html_fragment(table_path.read_text(encoding="utf-8"))
+    else:
+        parts.append('<p class="empty">尚未產生 <code>pilot.md</code>。</p>')
+    parts += cell_section(pilot=True)
+    parts += training_section((TRAIN_RESULTS_DIR, ABLATION_TRAIN_DIR))
+    parts.append("</body></html>")
+    return "\n".join(parts)
+
+
+def pilot_main(smoke: bool) -> int:
+    """在標記為 CIFAR-10 的目錄裡只寫先導的輸出（plan.md §4.10）：`pilot.{md,csv}` 與先導的 `index.html`。"""
+    profile = get_profile(smoke)
+    print("=== 設定 ===")
+    print(f"argv    : {' '.join(sys.argv)}")
+    print(f"profile : {profile.name}")
+    print(f"results : {RESULTS_DIR.resolve()}")
+    print(f"tables  : {TABLES_DIR}")
+    print(f"figures : {FIGURES_DIR}")
+    cells = load_cells()
+    print(f"cells   : {len(cells)} 格（有效 {sum(1 for c in cells if c.get('valid', True))}）")
+    for warning in slow_epoch_warnings():
+        print(warning)
+    for path in write_pilot_tables(cells, profile):
+        print(f"已寫入 {path}")
+    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    INDEX_PATH.write_text(build_pilot_index(cells, profile), encoding="utf-8")
+    print(f"已寫入 {INDEX_PATH}")
+    return 0
+
+
 def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="產生表格、F 系列圖與 index.html")
@@ -3060,6 +3761,9 @@ def main() -> int:
     args = parser.parse_args()
     if args.smoke:
         use_smoke_outputs()
+    # Phase 11：在標記為 CIFAR-10 的目錄裡只寫先導的表與頁（plan.md §4.10），MNIST 的表、F 圖與 README 都不碰。
+    if dataset_name() == "cifar10":
+        return pilot_main(args.smoke)
 
     print("=== 設定 ===")
     print(f"argv    : {' '.join(sys.argv)}")

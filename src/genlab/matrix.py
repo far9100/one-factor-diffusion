@@ -436,13 +436,19 @@ def memorization_split_seed() -> int:
 
 
 def build_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
+    """工作目錄的矩陣：倉庫根目錄是 §6 的主矩陣（`build_main_matrix`），標記為 CIFAR-10 的目錄裡（plan.md §3.2）
+    是 Phase 11 的先導矩陣（`build_pilot_matrix`）。執行、盤點與彙整都讀這一個。"""
+    if dataset_name() == "cifar10":
+        return build_pilot_matrix(evaluation)
+    return build_main_matrix(evaluation)
+
+
+def build_main_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
     """回傳 §6 的全部格位，順序固定：Phase 8 之前的七族 108 格在前，Phase 8 的五族接在後面，Phase 9 的 C-link 種子 1、2 在最後。
 
     前 147 個位置永遠不變（測試釘住它們的 id），新的格位只能往後附加。
-    在標記為 CIFAR-10 的目錄裡（plan.md §3.2），主矩陣就是 Phase 11 的先導矩陣（`build_pilot_matrix`）。
+    不看工作目錄的資料集：先導表外推「三種子的研究」要多少 GPU-小時時，要的正是這個矩陣的組成（plan.md §4.7 第 7 項）。
     """
-    if dataset_name() == "cifar10":
-        return build_pilot_matrix(evaluation)
     cfg = evaluation if evaluation is not None else default_profile().evaluation
     w_grid = cfg.w_grid
     w_main = cfg.w_main
@@ -586,6 +592,7 @@ __all__ = [
     "axis_of",
     "base_model",
     "build_ablation_matrix",
+    "build_main_matrix",
     "build_matrix",
     "build_pilot_matrix",
     "cell_knob",

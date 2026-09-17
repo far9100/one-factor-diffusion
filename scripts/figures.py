@@ -31,7 +31,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from genlab.config import Profile, get_profile
+from genlab.config import Profile, dataset_name, get_profile
 from genlab.data import from_uint8, load_split, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample
@@ -1112,6 +1112,21 @@ REGISTRY = {
 }
 
 
+# Phase 11：CIFAR-10 先導的目錄裡只畫 V2（plan.md §4.10）。其他 V 圖的輸入（MNIST 的四個 checkpoint、V9 的快照、
+# V11／V12 的主格位）在先導裡要不是不存在，就是不在先導要回答的問題裡。
+PILOT_FIGURES = ["V2"]
+
+
+def figure_ids(only: str | None) -> list[str]:
+    """這次要畫的圖：工作目錄是 CIFAR-10 時只有 `PILOT_FIGURES`，否則是 `REGISTRY` 的全部；`--only` 只能挑其中一張。"""
+    available = PILOT_FIGURES if dataset_name() == "cifar10" else list(REGISTRY)
+    requested = [only] if only else list(available)
+    unknown = [name for name in requested if name not in available]
+    if unknown:
+        raise SystemExit(f"未知的圖 {unknown}；本階段有 {available}")
+    return requested
+
+
 def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="產生 V 系列的圖（plan.md §4.10 的 V 系列）")
@@ -1124,10 +1139,7 @@ def main() -> int:
     profile = get_profile(args.smoke)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    requested = [args.only] if args.only else list(REGISTRY)
-    unknown = [name for name in requested if name not in REGISTRY]
-    if unknown:
-        raise SystemExit(f"未知的圖 {unknown}；本階段有 {list(REGISTRY)}")
+    requested = figure_ids(args.only)
 
     print("=== 設定 ===")
     print(f"argv    : {' '.join(sys.argv)}")
