@@ -27,8 +27,9 @@ from genlab.config import get_profile
 from genlab.data import Split, iter_batches, load_split, per_class_subset
 from genlab.eval.classifier_metrics import load_judge, tstr
 from genlab.matrix import TRAIN_SEEDS, ae_scale_seed, real_ceiling_subset_seed, real_ceiling_tstr_seed
+from genlab.eval.feature_metrics import feature_stats, frechet_distance
 from genlab.nn.autoencoder import Autoencoder, ae_loss
-from genlab.nn.classifier import accuracy, predict
+from genlab.nn.classifier import accuracy, embed, predict
 from genlab.training import CHECKPOINT_DIR
 from genlab.utils import (
     REFERENCE_DIR,
@@ -168,6 +169,16 @@ def run_gate(model: Autoencoder, profile, device, train_seed: int) -> tuple[int,
     judge_accuracy = accuracy(predict(judge, rebuilt_test), test_split.labels)
     judge_gap = (judge_reference - judge_accuracy) * 100
 
+    # 重建影像對真實測試集的 FD（judge 空間，Phase 12 §4.9 第 4 點）：軸向 C 在 FD 上的資訊上限。
+    # TSTR 與 judge 準確率量的是「類別還在不在」，FD 量的是「分布還在不在」；先導只有前兩個，
+    # 於是潛空間那一列 FD 差得多少是自編碼器、多少是擴散，拆不開。
+    with torch.no_grad():
+        reconstruction_fd = frechet_distance(
+            *feature_stats(embed(judge, rebuilt_test), ridge=cfg.fd_ridge),
+            *feature_stats(embed(judge, test_split.images), ridge=cfg.fd_ridge),
+        )
+    print(f"重建影像的 FD : {reconstruction_fd:.4f}（judge 空間，對真實測試集；real-vs-real 的地板見 metric_sanity）")
+
     print(f"重建後的 TSTR   : {gate_tstr:.4f}   真實天花板 {ceiling['accuracy_mean']:.4f}   差 {tstr_gap:+.2f} pp（門檻 1.0）")
     print(f"judge 讀重建影像: {judge_accuracy:.4f}   讀真實影像 {judge_reference:.4f}   差 {judge_gap:+.2f} pp（門檻 0.5）")
 
@@ -181,6 +192,7 @@ def run_gate(model: Autoencoder, profile, device, train_seed: int) -> tuple[int,
         "judge_accuracy_on_reconstructions": judge_accuracy,
         "judge_accuracy_on_real": judge_reference,
         "judge_gap_pp": judge_gap,
+        "reconstruction_fd": reconstruction_fd,
         "thresholds_pp": {"tstr": 1.0, "judge": 0.5},
         "passed": bool(passed),
         "enforced": bool(enforced),

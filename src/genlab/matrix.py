@@ -18,7 +18,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from genlab.config import EvalConfig, dataset_name, default_profile, get_profile
+from genlab.config import EvalConfig, dataset_name, default_profile, get_profile, run_marker
 from genlab.utils import derive_seed
 
 
@@ -160,6 +160,9 @@ PILOT_VARIANTS: dict[str, Variant] = {
     "ddpm_unet_pixel_b2": Variant("ddpm_unet_pixel", "train", (("epochs", 96),), resume_from="ddpm_unet_pixel"),
     "ddpm_unet_pixel_b4": Variant("ddpm_unet_pixel", "train", (("epochs", 192),), resume_from="ddpm_unet_pixel_b2"),
     "ddpm_dit_pixel_b2": Variant("ddpm_dit_pixel", "train", (("epochs", 96),), resume_from="ddpm_dit_pixel"),
+    # Phase 12 任務 3(c)：DiT 的 4 倍預算，與基準的 1×／2×／4× 並列回答「DiT 在協定預算下是不是還沒訓練夠」。
+    # 它屬於先導目錄的預算探針家族（1× = 48 個 epoch），不是研究主表的一列。
+    "ddpm_dit_pixel_b4": Variant("ddpm_dit_pixel", "train", (("epochs", 192),), resume_from="ddpm_dit_pixel_b2"),
 }
 # 名字的解析讀兩張表；會「列舉」變體的地方（消融矩陣、配方清單、reproduce.sh）只讀 `VARIANTS`。
 ALL_VARIANTS: dict[str, Variant] = {**VARIANTS, **PILOT_VARIANTS}
@@ -436,10 +439,12 @@ def memorization_split_seed() -> int:
 
 
 def build_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
-    """工作目錄的矩陣：倉庫根目錄是 §6 的主矩陣（`build_main_matrix`），標記為 CIFAR-10 的目錄裡（plan.md §3.2）
-    是 Phase 11 的先導矩陣（`build_pilot_matrix`）。執行、盤點與彙整都讀這一個。"""
-    if dataset_name() == "cifar10":
-        return build_pilot_matrix(evaluation)
+    """工作目錄的矩陣（plan.md §3.2 的標記決定）：倉庫根目錄是 §6 的主矩陣（`build_main_matrix`），
+    CIFAR-10 的先導目錄是 `build_pilot_matrix`，CIFAR-10 且 `study = main` 的目錄是 Phase 12 的
+    `build_cifar10_study_matrix`。執行、盤點與彙整都讀這一個。"""
+    marker = run_marker()
+    if marker.dataset == "cifar10":
+        return build_cifar10_study_matrix(evaluation) if marker.study == "main" else build_pilot_matrix(evaluation)
     return build_main_matrix(evaluation)
 
 
@@ -564,10 +569,66 @@ def build_pilot_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
     cells.append(Cell.of("cgan_sn_pixel", "direct", 1, "psi", cfg.psi_main, 0))
     for sampler in ("prior", "gauss", "gmm"):
         cells.append(Cell.of("ae_prior_latent", sampler, 1, "tau", cfg.tau_main, 0))
+    # 預算探針：Phase 11 的三個，加 Phase 12 任務 3(c) 的 `ddpm_dit_pixel_b4`（先導目錄的側面量測）。
     for model in PILOT_VARIANTS:
         for w in w_values:
             cells.append(Cell(model, "ddim", PILOT_STEPS, w, 0))
     return cells
+
+
+def build_cifar10_study_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
+    """Phase 12 的 150 格（plan.md §6），三個訓練種子，寫到 `runs/cifar10_b2/results/cells/`。
+
+    與 MNIST 主矩陣的差別只有取樣器協定（§4.9 Phase 12 第 1 點）：w 網格走 50 步的確定性取樣器
+    （基準、潛空間、DiT 的權重用 DDIM，Flow Matching 用 Euler），祖先取樣 1000 步只在 w = 1 與 w_main
+    ——軸向 A（同一組權重上 DDIM 對祖先取樣）就靠那兩個點。F0 不建。
+
+    順序固定：三個祖先取樣族、四個 w 網格族、兩個步數族，然後 E、F、C-link。
+    範圍檢查（任務 5）的 24 格是四個 w 網格族在 w = 1 與 w_main 的那些，用 `run_matrix.py --filter` 先跑。
+    """
+    cfg = evaluation if evaluation is not None else get_profile(False).evaluation
+    ancestral_ws = (1.0, cfg.w_main)
+    extra_steps = tuple(s for s in cfg.step_grid if s != PILOT_STEPS)
+    cells: list[Cell] = []
+    for model in ("ddpm_unet_pixel", "ddpm_unet_latent", "ddpm_dit_pixel"):
+        for w in ancestral_ws:
+            for train_seed in TRAIN_SEEDS:
+                cells.append(Cell(model, "ancestral", cfg.ancestral_steps, w, train_seed))
+    for model, sampler in (
+        ("ddpm_unet_pixel", "ddim"),
+        ("fm_unet_pixel", "euler"),
+        ("ddpm_unet_latent", "ddim"),
+        ("ddpm_dit_pixel", "ddim"),
+    ):
+        for w in cfg.w_grid:
+            for train_seed in TRAIN_SEEDS:
+                cells.append(Cell(model, sampler, PILOT_STEPS, w, train_seed))
+    for model, sampler in (("ddpm_unet_pixel", "ddim"), ("fm_unet_pixel", "euler")):
+        for steps in extra_steps:
+            for train_seed in TRAIN_SEEDS:
+                cells.append(Cell(model, sampler, steps, cfg.w_main, train_seed))
+    for tau in cfg.tau_grid:
+        for train_seed in TRAIN_SEEDS:
+            cells.append(Cell.of("cvae_bern_pixel_sigma", "prior", 1, "tau", tau, train_seed))
+    for train_seed in TRAIN_SEEDS:
+        cells.append(Cell.of("cvae_bern_pixel_sigma", "gmm", 1, "tau", cfg.tau_main, train_seed))
+    for psi in cfg.psi_grid:
+        for train_seed in TRAIN_SEEDS:
+            cells.append(Cell.of("cgan_sn_pixel", "direct", 1, "psi", psi, train_seed))
+    for train_seed in TRAIN_SEEDS:
+        for sampler in ("prior", "gauss", "gmm"):
+            cells.append(Cell.of("ae_prior_latent", sampler, 1, "tau", cfg.tau_main, train_seed))
+    return cells
+
+
+def cifar10_range_check_cells(evaluation: EvalConfig | None = None) -> list[Cell]:
+    """Phase 12 任務 5 的 24 格：四個 w 網格族在 w = 1 與 w_main。先跑它們才知道三種子的全距與 MRD。"""
+    cfg = evaluation if evaluation is not None else get_profile(False).evaluation
+    targets = {1.0, cfg.w_main}
+    return [
+        cell for cell in build_cifar10_study_matrix(cfg)
+        if cell.sampler in ("ddim", "euler") and cell.steps == PILOT_STEPS and cell.value in targets
+    ]
 
 
 __all__ = [
@@ -592,10 +653,12 @@ __all__ = [
     "axis_of",
     "base_model",
     "build_ablation_matrix",
+    "build_cifar10_study_matrix",
     "build_main_matrix",
     "build_matrix",
     "build_pilot_matrix",
     "cell_knob",
+    "cifar10_range_check_cells",
     "fit_seed",
     "format_knob_value",
     "format_w",

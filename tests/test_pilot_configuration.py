@@ -63,10 +63,15 @@ PILOT_IDS = [
     "ddpm_dit_pixel_b2-ddim50-w1.0-s0", "ddpm_dit_pixel_b2-ddim50-w2.0-s0",
 ]
 
+# Phase 12 任務 3(c) 在先導目錄多了一個預算探針（DiT 的 4 倍），接在原本 20 格之後；前 20 個 id 與順序不動，
+# 先導表的 20 列因此也不動（plan.md §6 的 Phase 12 段）。
+PHASE12_PROBE_IDS = ["ddpm_dit_pixel_b4-ddim50-w1.0-s0", "ddpm_dit_pixel_b4-ddim50-w2.0-s0"]
+
 
 def test_pilot_matrix_is_the_twenty_cells_of_section_6(cifar10_dir) -> None:
     cells = build_matrix()
-    assert [c.cell_id for c in cells] == PILOT_IDS
+    assert [c.cell_id for c in cells] == PILOT_IDS + PHASE12_PROBE_IDS
+    assert [c.cell_id for c in cells][:20] == PILOT_IDS
     assert all(parse_cell_id(c.cell_id) == c for c in cells)
     assert build_ablation_matrix() == []
     axes = {c.cell_id: c.axis for c in cells}

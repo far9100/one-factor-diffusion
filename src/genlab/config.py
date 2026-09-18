@@ -53,16 +53,40 @@ DATASET_MARKER = "dataset.json"
 # 而不是靜默地讀 MNIST、覆寫 MNIST 的訓練摘要與參考值。
 DATASET_ENV = "GENLAB_DATASET"
 DATASETS = ("mnist", "cifar10")
+# Phase 12（plan.md §3.2、§4.9）：同一個資料集可以有兩個執行目錄——先導（1× 預算）與研究（2×）。
+# 標記檔多帶這兩個欄位，因為 **cell id 不帶預算**：兩期在同一個目錄裡會有 14 個同名的格位，
+# 而 §2.4 第 3 條是「已有 JSON 就跳過」，於是 2× 的主表會安靜地沿用 1× 的格位。
+STUDIES = ("pilot", "main")
 
 
-def dataset_name() -> str:
-    """工作目錄的資料集：有 `dataset.json` 就讀它，沒有就是 MNIST；`GENLAB_DATASET` 設了就必須相符。"""
-    name = "mnist"
+@dataclass(frozen=True)
+class RunMarker:
+    """工作目錄的標記：資料集、study 與預算倍數。沒有標記檔就是 MNIST 的預設值。"""
+
+    dataset: str = "mnist"
+    study: str = "pilot"
+    budget_multiplier: int = 1
+    # Phase 12 §4.9 第 4 點：軸向 C 的潛碼通道數由執行目錄決定（先導是 4，研究依前置量測 2(b) 決定）。
+    # None 代表用 `AEConfig` 的預設值。
+    ae_z_channels: int | None = None
+
+
+def run_marker() -> RunMarker:
+    """讀工作目錄的 `dataset.json`；沒有就是 MNIST。`GENLAB_DATASET` 設了就必須與 `dataset` 相符。"""
     marker = Path(DATASET_MARKER)
-    if marker.exists():
-        name = json.loads(marker.read_text(encoding="utf-8"))["dataset"]
-        if name not in DATASETS:
-            raise ValueError(f"{marker.resolve()} 指定的資料集 {name!r} 不在 {DATASETS} 之內")
+    values = json.loads(marker.read_text(encoding="utf-8")) if marker.exists() else {}
+    name = values.get("dataset", "mnist")
+    if name not in DATASETS:
+        raise ValueError(f"{marker.resolve()} 指定的資料集 {name!r} 不在 {DATASETS} 之內")
+    study = values.get("study", "pilot")
+    if study not in STUDIES:
+        raise ValueError(f"{marker.resolve()} 指定的 study {study!r} 不在 {STUDIES} 之內")
+    multiplier = values.get("budget_multiplier", 1)
+    if not isinstance(multiplier, int) or isinstance(multiplier, bool) or multiplier < 1:
+        raise ValueError(f"{marker.resolve()} 的 budget_multiplier 必須是正整數，收到 {multiplier!r}")
+    z_channels = values.get("ae_z_channels")
+    if z_channels is not None and (not isinstance(z_channels, int) or isinstance(z_channels, bool) or z_channels < 1):
+        raise ValueError(f"{marker.resolve()} 的 ae_z_channels 必須是正整數或不寫，收到 {z_channels!r}")
     expected = os.environ.get(DATASET_ENV)
     if expected is not None and expected != name:
         raise RuntimeError(
@@ -70,7 +94,12 @@ def dataset_name() -> str:
             f"（{'依 ' + DATASET_MARKER if marker.exists() else '沒有 ' + DATASET_MARKER + '，所以是 MNIST'}）；"
             "請切換到該資料集的執行目錄（plan.md §3.2）"
         )
-    return name
+    return RunMarker(name, study, multiplier, z_channels)
+
+
+def dataset_name() -> str:
+    """工作目錄的資料集：有 `dataset.json` 就讀它，沒有就是 MNIST；`GENLAB_DATASET` 設了就必須相符。"""
+    return run_marker().dataset
 
 
 def data_config() -> DataConfig:
@@ -656,21 +685,27 @@ CIFAR10_MEM_HIST_MAX: float | None = 16.0
 CIFAR10_EPOCHS = 48
 
 
-def cifar10_profile() -> Profile:
+def cifar10_profile(budget_multiplier: int = 1, ae_z_channels: int | None = None) -> Profile:
     """Phase 11 的 CIFAR-10 先導（plan.md §4.1、§4.4、§4.5、§4.7 第 7 項、§4.9）。
 
     與 MNIST 的協定只差四件事：形狀（`with_dataset_shapes`）；預算以步數計仍是 18,720 步，換成 48 個 epoch
     （GAN 的 18,720 次 G 更新同樣分成 48 個 epoch、每個 390 次）；閘門只記錄不擋（judge 的 99 % 與自編碼器的
     重建閘門是 MNIST 的值）；`mem_hist_max` 依規則在第一格之前固定。其餘每一個常數照舊。
+
+    `budget_multiplier`（Phase 12，標記檔的欄位）把預算乘上去：epoch 數與 GAN 的更新數一起放大，
+    每個 epoch 仍是 390 步，所以 2 倍就是 96 個 epoch、37,440 步。學習率等其他配方一律不動。
     """
+    epochs = CIFAR10_EPOCHS * budget_multiplier
     base = with_dataset_shapes(default_profile(), CIFAR10_DATA)
+    if ae_z_channels is not None:
+        base = replace(base, ae=replace(base.ae, z_channels=ae_z_channels))
     return replace(
         base,
-        name="cifar10",
-        train=replace(base.train, epochs=CIFAR10_EPOCHS),
-        vae_train=replace(base.vae_train, epochs=CIFAR10_EPOCHS),
-        gan=replace(base.gan, epochs=CIFAR10_EPOCHS),
-        gan2014=replace(base.gan2014, epochs=CIFAR10_EPOCHS),
+        name="cifar10" if budget_multiplier == 1 else f"cifar10_b{budget_multiplier}",
+        train=replace(base.train, epochs=epochs),
+        vae_train=replace(base.vae_train, epochs=epochs),
+        gan=replace(base.gan, epochs=epochs, budget_updates=base.gan.budget_updates * budget_multiplier),
+        gan2014=replace(base.gan2014, epochs=epochs, budget_updates=base.gan2014.budget_updates * budget_multiplier),
         judge=replace(base.judge, enforce_min_accuracy=False),
         ae_train=replace(base.ae_train, enforce_gate=False),
         evaluation=replace(base.evaluation, mem_hist_max=CIFAR10_MEM_HIST_MAX),
@@ -684,9 +719,12 @@ def cifar10_smoke_profile() -> Profile:
 
 
 def get_profile(smoke: bool) -> Profile:
-    """所有腳本的統一入口：`--smoke` 直接轉成這裡的布林值，資料集由工作目錄決定（`dataset_name`）。"""
-    if dataset_name() == "cifar10":
-        return cifar10_smoke_profile() if smoke else cifar10_profile()
+    """所有腳本的統一入口：`--smoke` 直接轉成這裡的布林值，資料集與預算倍數由工作目錄的標記決定（`run_marker`）。"""
+    marker = run_marker()
+    if marker.dataset == "cifar10":
+        if smoke:
+            return cifar10_smoke_profile()
+        return cifar10_profile(marker.budget_multiplier, marker.ae_z_channels)
     return smoke_profile() if smoke else default_profile()
 
 
@@ -701,6 +739,9 @@ __all__ = [
     "DATASET_ENV",
     "DATASET_MARKER",
     "DataConfig",
+    "RunMarker",
+    "STUDIES",
+    "run_marker",
     "DiTConfig",
     "EvalConfig",
     "GANConfig",

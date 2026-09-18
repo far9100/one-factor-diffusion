@@ -179,7 +179,8 @@ def write_pilot_records(*, probe_tstr: dict | None = None) -> list[Cell]:
                                     gen_seconds=ONE_SHOT_SECONDS[(cell.model, cell.sampler)]))
     for name, seconds in TRAIN_SECONDS.items():
         write_json(registry.train_summary_path(name, 0), {"model": name, "train_seed": 0, "epochs": 48, "total_seconds": seconds})
-    for name, seconds in (("ddpm_unet_pixel_b2", 4000.0), ("ddpm_unet_pixel_b4", 8000.0), ("ddpm_dit_pixel_b2", 6000.0)):
+    for name, seconds in (("ddpm_unet_pixel_b2", 4000.0), ("ddpm_unet_pixel_b4", 8000.0),
+                          ("ddpm_dit_pixel_b2", 6000.0), ("ddpm_dit_pixel_b4", 12000.0)):
         epochs = 96 if name.endswith("_b2") else 192
         write_json(registry.train_summary_path(name, 0), {"model": name, "train_seed": 0, "epochs": epochs, "total_seconds": seconds})
     write_json(Path("results/train/ae_s0.json"), {"kind": "autoencoder", "ae_train_seconds": 300.0,
@@ -231,11 +232,13 @@ def test_budget_probe_compares_the_order_only_at_budgets_both_networks_have(cifa
     })
     probe = aggregate.budget_probe(aggregate.load_cells(), cifar10_profile())
     assert [(n["model"], n["multiplier"]) for n in probe["networks"]] == [
-        ("ddpm_unet_pixel", 1), ("ddpm_unet_pixel_b2", 2), ("ddpm_unet_pixel_b4", 4), ("ddpm_dit_pixel", 1), ("ddpm_dit_pixel_b2", 2),
+        ("ddpm_unet_pixel", 1), ("ddpm_unet_pixel_b2", 2), ("ddpm_unet_pixel_b4", 4),
+        ("ddpm_dit_pixel", 1), ("ddpm_dit_pixel_b2", 2), ("ddpm_dit_pixel_b4", 4),
     ]
     assert probe["multipliers"] == [1, 2, 4]
     tstr_w1 = next(o for o in probe["orders"] if o["w"] == 1.0 and o["metric"] == "tstr")
-    assert tstr_w1["by_budget"] == {1: "D", 2: "baseline", 4: "unavailable"}
+    # Phase 12 任務 3(c) 之後 DiT 也有 4×，三個預算都比得了；先導的 1× 是 DiT 較好，2× 與 4× 換成基準
+    assert tstr_w1["by_budget"] == {1: "D", 2: "baseline", 4: "baseline"}
     assert tstr_w1["changes"] is True and probe["order_changes"] is True
     fd_w1 = next(o for o in probe["orders"] if o["w"] == 1.0 and o["metric"] == "fd")
     assert fd_w1["by_budget"][1] == "tie" and fd_w1["changes"] is False
@@ -259,7 +262,7 @@ def test_pilot_aggregate_writes_only_the_pilot_outputs_and_every_link_resolves(c
     assert "| (i) |" in text and "| (ii) |" in text and "| (iii) |" in text
     csv_text = Path("results/tables/pilot.csv").read_text(encoding="utf-8")
     assert csv_text.startswith("section,item,budget,w,metric,value,threshold,verdict")
-    assert csv_text.count("\ncell,") == 20 * 7  # 每格一列狀態加六個指標
+    assert csv_text.count("\ncell,") == len(build_matrix(cifar10_profile().evaluation)) * 7  # 每格一列狀態加六個指標
     assert "criterion,i,,,holds,,,holds" in csv_text  # 合成的全距 5 pp、天花板 std 0.3 pp
     page = Path("figures/index.html").read_text(encoding="utf-8")
     links = re.findall(r'(?:href|src)="([^"]+)"', page)

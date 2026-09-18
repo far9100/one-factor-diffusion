@@ -26,7 +26,7 @@ from torch import Tensor, nn
 from genlab.baselines.density import fit_class_gaussian, fit_class_gmm, posterior_means
 from genlab.baselines.samplers import density_sampler, direct_sampler, prior_sampler, unit_to_signed
 from genlab.baselines.vae import negative_elbo_loss_fn, prepare_inputs
-from genlab.config import Profile, replace
+from genlab.config import Profile, dataset_name, replace
 from genlab.data import Split
 from genlab.diffusion.cfg import drop_labels
 from genlab.diffusion.ddim import ddim_sample
@@ -497,8 +497,16 @@ def probe_gflops(loaded: LoadedModel, device: torch.device | str) -> float:
 
 
 def protocol_cells() -> dict[str, tuple[str, int]]:
-    """每個模型的協定 (取樣器, 步數)：V1／V3／V11 每個模型一張，用它挑格位。"""
-    return {name: spec(name).protocol for name in MODELS}
+    """每個模型的協定 (取樣器, 步數)：V1／V3／V11 每個模型一張，用它挑格位。
+
+    CIFAR-10（plan.md §4.9 Phase 12 第 1 點）：w 網格走 50 步的確定性取樣器，所以基準、潛空間與 DiT 的
+    協定格位是 DDIM-50 而不是祖先取樣 1000 步；祖先取樣只在 w = 1 與 w_main 兩點，是軸向 A 的比較對象。
+    """
+    cells = {name: spec(name).protocol for name in MODELS}
+    if dataset_name() == "cifar10":
+        for name in ("ddpm_unet_pixel", "ddpm_unet_latent", "ddpm_dit_pixel"):
+            cells[name] = ("ddim", 50)
+    return cells
 
 
 def flow_models() -> tuple[str, ...]:
