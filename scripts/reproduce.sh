@@ -5,7 +5,8 @@
 #   bash scripts/reproduce.sh               # 從頭跑到尾
 #   bash scripts/reproduce.sh --dry-run     # 只列出各階段的指令與估時，不執行
 #   bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
-#   bash scripts/reproduce.sh --dataset cifar10 [--dry-run] [--from STAGE]   # Phase 11 的先導，在 runs/cifar10/ 裡跑
+#   bash scripts/reproduce.sh --dataset cifar10 [--dry-run] [--from STAGE]      # Phase 11 的先導，在 runs/cifar10/ 裡跑
+#   bash scripts/reproduce.sh --dataset cifar10_b2 [--dry-run] [--from STAGE]   # Phase 12 的三種子研究，在 runs/cifar10_b2/ 裡跑
 #
 # 本檔不含任何計算，只是 §3.4 那些指令的固定順序。續跑的語意沿用各腳本自己的：
 # run_matrix.py 跳過已有 JSON 的格位（§2.4 第 3 條，永不覆寫）；train.py、train_vae.py 與
@@ -22,6 +23,9 @@
 # Phase 11 加了 --dataset cifar10（plan.md §3.2、§3.4）：先導的七個階段 env → reference → ae → train → matrix → figures → aggregate，
 # 工作目錄換成 runs/cifar10/（標記檔決定資料集），GENLAB_DATASET=cifar10 讓在錯的目錄裡執行的腳本直接失敗；
 # 訓練是種子 0 的六個網路與三個預算探針，探針從前一個網路的 _last.pt 接著訓練（§4.5）。
+# Phase 12 加了 --dataset cifar10_b2（plan.md §3.2、§4.9）：同樣七個階段，工作目錄換成 runs/cifar10_b2/，
+# 資料集仍是 CIFAR-10，差別在標記檔的 study=main 與 budget_multiplier=2 —— 六個配方 × 三個種子、沒有預算探針，
+# 矩陣是 150 格。judge 與參考值是從先導目錄複製過來的（§4.9），這個階段重跑會用同樣的種子重新產生它們。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Windows 上 Python 被導向管線時預設用 ANSI 代碼頁寫 stdout，中文會變成另一種編碼；
@@ -47,13 +51,22 @@ PILOT_RUNS=(
   "ddpm_unet_pixel_b4 results/train"
   "ddpm_dit_pixel_b2 results/train"
 )
+# Phase 12 的研究：同樣六個配方，但三個種子、沒有預算探針（預算由標記檔的 budget_multiplier 決定）。
+STUDY_RUNS=(
+  "ddpm_unet_pixel results/train"
+  "fm_unet_pixel results/train"
+  "ddpm_unet_latent results/train"
+  "ddpm_dit_pixel results/train"
+  "cvae_bern_pixel_sigma results/phase8/ablation/train"
+  "cgan_sn_pixel results/train"
+)
 DATASET=mnist
 DRY_RUN=0
 FROM=env
 ARGV="$0 $*"
 
 usage() {
-  echo "用法：bash scripts/reproduce.sh [--dry-run] [--from STAGE] [--dataset mnist|cifar10]；STAGE 在 MNIST 是 ${MNIST_STAGES[*]} 之一，在 cifar10 是 ${PILOT_STAGES[*]} 之一" >&2
+  echo "用法：bash scripts/reproduce.sh [--dry-run] [--from STAGE] [--dataset mnist|cifar10|cifar10_b2]；STAGE 在 MNIST 是 ${MNIST_STAGES[*]} 之一，在 cifar10 與 cifar10_b2 是 ${PILOT_STAGES[*]} 之一" >&2
 }
 
 while [ $# -gt 0 ]; do
@@ -67,16 +80,18 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# 資料集決定階段清單與工作目錄。MNIST 在倉庫根目錄；CIFAR-10 在 runs/cifar10/，腳本與原始碼從那裡往上兩層找。
+# 資料集決定階段清單與工作目錄。MNIST 在倉庫根目錄；CIFAR-10 的兩個執行目錄在 runs/ 底下，
+# 腳本與原始碼從那裡往上兩層找。`--dataset` 的值是**執行目錄**的名字（cifar10 先導、cifar10_b2 研究），
+# 資料集本身都是 CIFAR-10，所以兩者都 export GENLAB_DATASET=cifar10。
 case "$DATASET" in
   mnist) STAGES=("${MNIST_STAGES[@]}"); SCRIPTS=scripts; SRC=src ;;
-  cifar10)
+  cifar10|cifar10_b2)
     STAGES=("${PILOT_STAGES[@]}"); SCRIPTS=../../scripts; SRC=../../src
-    if [ ! -f runs/cifar10/dataset.json ]; then
-      echo "缺少 runs/cifar10/dataset.json（plan.md §3.2 的標記檔）" >&2
+    if [ ! -f "runs/$DATASET/dataset.json" ]; then
+      echo "缺少 runs/$DATASET/dataset.json（plan.md §3.2 的標記檔）" >&2
       exit 2
     fi
-    cd runs/cifar10
+    cd "runs/$DATASET"
     export GENLAB_DATASET=cifar10
     ;;
   *) echo "未知的資料集：$DATASET" >&2; usage; exit 2 ;;
@@ -144,6 +159,26 @@ elif stage == "reference":
 elif stage == "ae":
     seconds = (load("results/train/ae_s0.json") or {}).get("ae_train_seconds")
     print(f"  估時：{fmt(seconds)}（實測），再加一次 floors 約 1 分" if seconds else "  估時：無紀錄（計畫的量級是幾分鐘）")
+elif stage == "train" and dataset == "cifar10_b2":
+    from genlab import registry
+
+    names = [
+        "ddpm_unet_pixel",
+        "fm_unet_pixel",
+        "ddpm_unet_latent",
+        "ddpm_dit_pixel",
+        "cvae_bern_pixel_sigma",
+        "cgan_sn_pixel",
+    ]
+    runs = [(name, seed) for name in names for seed in (0, 1, 2)]
+    total, count = 0.0, 0
+    for name, seed in runs:
+        data = load(registry.train_summary_path(name, seed)) or {}
+        if data.get("total_seconds"):
+            total += data["total_seconds"]
+            count += 1
+    tail = "" if count == len(runs) else "（其餘沒有紀錄；開跑前以 dry run 的估時為準）"
+    print(f"  估時：{count}/{len(runs)} 個研究網路有紀錄，合計 {fmt(total)}{tail}")
 elif stage == "train" and dataset == "cifar10":
     from genlab import registry
     from genlab.matrix import PILOT_VARIANTS
@@ -312,6 +347,15 @@ stage_train() {
     local entry
     for entry in "${PILOT_RUNS[@]}"; do
       train_one "${entry% *}" 0 "${entry#* }"
+    done
+    return
+  fi
+  if [ "$DATASET" = cifar10_b2 ]; then
+    local entry seed
+    for entry in "${STUDY_RUNS[@]}"; do
+      for seed in "${SEEDS[@]}"; do
+        train_one "${entry% *}" "$seed" "${entry#* }"
+      done
     done
     return
   fi

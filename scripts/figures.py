@@ -31,7 +31,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from genlab.config import Profile, dataset_name, get_profile
+from genlab.config import Profile, get_profile, run_marker
 from genlab.data import from_uint8, load_split, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample
@@ -1118,8 +1118,11 @@ PILOT_FIGURES = ["V2"]
 
 
 def figure_ids(only: str | None) -> list[str]:
-    """這次要畫的圖：工作目錄是 CIFAR-10 時只有 `PILOT_FIGURES`，否則是 `REGISTRY` 的全部；`--only` 只能挑其中一張。"""
-    available = PILOT_FIGURES if dataset_name() == "cifar10" else list(REGISTRY)
+    """這次要畫的圖：CIFAR-10 的**先導**目錄只有 `PILOT_FIGURES`，其餘（倉庫根目錄與 Phase 12 的研究目錄）
+    是 `REGISTRY` 的全部；`--only` 只能挑其中一張。研究目錄要完整的 V 系列，因為它有三個種子與整條 w 曲線。"""
+    marker = run_marker()
+    pilot = marker.dataset == "cifar10" and marker.study == "pilot"
+    available = PILOT_FIGURES if pilot else list(REGISTRY)
     requested = [only] if only else list(available)
     unknown = [name for name in requested if name not in available]
     if unknown:

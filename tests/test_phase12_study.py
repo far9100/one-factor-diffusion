@@ -13,6 +13,7 @@ import json
 
 import pytest
 
+from conftest import load_script
 from genlab import registry
 from genlab.config import (
     DATASET_ENV,
@@ -138,9 +139,151 @@ def test_cifar10_uses_the_fifty_step_protocol_samplers(study_dir) -> None:
     assert cells["cgan_sn_pixel"] == ("direct", 1)
 
 
+def test_figures_draw_the_whole_v_series_in_the_study_directory(study_dir) -> None:
+    """先導只畫 V2（一個種子、四格），研究有三個種子與整條 w 曲線，V 系列每一張都有輸入。
+
+    釘住的是「先導」與「研究」在圖上的分界：兩者的資料集標記都是 cifar10，只有 `study` 不同，
+    所以 `figure_ids` 必須看標記的 `study`，不能只看資料集名字。
+    """
+    figures = load_script("figures")
+    assert figures.figure_ids(None) == list(figures.REGISTRY)
+    assert figures.figure_ids("V4") == ["V4"]
+
+
 def test_the_repository_root_is_untouched(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv(DATASET_ENV, raising=False)
     assert get_profile(False) == default_profile()
     assert len(build_matrix(default_profile().evaluation)) == len(build_main_matrix(default_profile().evaluation)) == 153
     assert registry.protocol_cells()["ddpm_unet_pixel"] == ("ancestral", 1000)
+
+
+# --------------------------------------------------------------------------------------
+# 研究主表（plan.md §4.7 第 8 項、§4.10 的 Phase 12 段）
+# --------------------------------------------------------------------------------------
+
+
+def _study_cell(directory, model: str, sampler: str, steps: int, knob: str, value: float, seed: int,
+                *, tstr: float, epochs: int = 96, fd: float = 10.0) -> str:
+    from genlab.matrix import Cell
+    from genlab.utils import write_json
+
+    cell = Cell.of(model, sampler, steps, knob, value, seed)
+    write_json(directory / "results/cells" / f"{cell.cell_id}.json", {
+        "cell_id": cell.cell_id, "model": model, "axis": cell.axis, "sampler": sampler, "steps": steps,
+        "w": cell.w, "train_seed": seed, "valid": True,
+        "metadata": {"git_commit": "0" * 40, "config": {"train": {"epochs": epochs}, "data": {"name": "cifar10"}}},
+        "generation": {"generation_seconds": 1.0, "nonfinite_count": 0, "max_abs": 1.0},
+        "tstr": {"accuracy": tstr}, "trts": {"accuracy": 0.9},
+        "features": {"fd": fd, "prdc": {"density": 1.0, "coverage": 0.9, "precision": 0.9, "recall": 0.8}},
+        "memorization": {"mem_rate": 0.01},
+        "efficiency": {"params": 1000, "gflops_forward": 1.0, "nfe": cell.nfe, "train_seconds": 100.0,
+                       "gen_seconds": 1.0, "gen_seconds_per_image": 1e-4},
+    })
+    return cell.cell_id
+
+
+def test_mrd_follows_its_definition() -> None:
+    aggregate = load_script("aggregate")
+    assert aggregate.minimum_resolvable_difference(0.01, 3) == pytest.approx(2.776 * 0.01 * (2 / 3) ** 0.5)
+    assert aggregate.minimum_resolvable_difference(0.01, 5) == pytest.approx(2.306 * 0.01 * 0.4 ** 0.5)
+    assert aggregate.minimum_resolvable_difference(0.01, 3) == pytest.approx(0.02267, abs=1e-5)  # ≈ 2.27 s
+    assert aggregate.minimum_resolvable_difference(None, 3) is None
+    assert aggregate.minimum_resolvable_difference(0.01, 1) is None
+    # 合併的自由度更大時門檻更小：三個種子但九個自由度用 t(0.975, 9→8)
+    assert aggregate.minimum_resolvable_difference(0.01, 3, dof=8) < aggregate.minimum_resolvable_difference(0.01, 3)
+
+
+def test_pooled_seed_std_weights_rows_by_their_degrees_of_freedom() -> None:
+    aggregate = load_script("aggregate")
+    rows = [
+        {"n": 3, "metrics": {"TSTR": (0.7, 0.01)}},
+        {"n": 3, "metrics": {"TSTR": (0.6, 0.03)}},
+        {"n": 1, "metrics": {"TSTR": (0.5, None)}},  # 只有一個種子：不進合併
+    ]
+    std, dof = aggregate.pooled_seed_std(rows, "TSTR")
+    assert dof == 4
+    assert std == pytest.approx(((2 * 0.01 ** 2 + 2 * 0.03 ** 2) / 4) ** 0.5)
+    assert aggregate.pooled_seed_std([rows[2]], "TSTR") == (None, 0)
+
+
+def test_the_seed_std_interval_matches_the_chi_square_table(study_dir) -> None:
+    """s 的 95 % 區間（任務 3 與任務 5 要報告的那個）：χ² 分位數自己算，對照教科書的值。"""
+    aggregate = load_script("aggregate")
+    for p, dof, expected in ((0.975, 2, 7.3778), (0.025, 2, 0.0506), (0.975, 4, 11.1433),
+                             (0.025, 4, 0.4844), (0.975, 16, 28.8454), (0.025, 16, 6.9077)):
+        assert aggregate.chi2_quantile(p, dof) == pytest.approx(expected, abs=5e-4)
+    low, high = aggregate.seed_std_interval(0.01, 2)  # 一列三個種子：0.52 s 到 6.29 s
+    assert (low, high) == pytest.approx((0.00521, 0.06285), abs=1e-5)
+    low, high = aggregate.seed_std_interval(0.01, 16)  # 合併之後窄得多
+    assert (low, high) == pytest.approx((0.00745, 0.01522), abs=1e-5)
+    assert aggregate.seed_std_interval(None, 16) == (None, None)
+
+
+def test_the_study_table_refuses_cells_from_another_budget(study_dir) -> None:
+    """兩期分目錄之外的第二道保險：1× 的格位混進 2× 的表，`metadata.config` 說得出來。"""
+    aggregate = load_script("aggregate")
+    profile = get_profile(False)
+    for seed in TRAIN_SEEDS:
+        _study_cell(study_dir, "ddpm_unet_pixel", "ddim", 50, "w", 2.0, seed, tstr=0.70)
+    _study_cell(study_dir, "fm_unet_pixel", "euler", 50, "w", 2.0, 0, tstr=0.69, epochs=48)  # 先導的預算
+    with pytest.raises(SystemExit, match="48 個 epoch"):
+        aggregate.write_study_main_table(aggregate.load_cells(), profile)
+
+
+def test_the_study_table_reports_mean_std_and_mrd(study_dir) -> None:
+    aggregate = load_script("aggregate")
+    profile = get_profile(False)
+    for seed, tstr in zip(TRAIN_SEEDS, (0.700, 0.706, 0.694)):
+        _study_cell(study_dir, "ddpm_unet_pixel", "ddim", 50, "w", 2.0, seed, tstr=tstr)
+        _study_cell(study_dir, "ddpm_unet_pixel", "ddim", 50, "w", 1.0, seed, tstr=tstr + 0.01)
+        _study_cell(study_dir, "fm_unet_pixel", "euler", 50, "w", 2.0, seed, tstr=tstr - 0.02)
+        _study_cell(study_dir, "fm_unet_pixel", "euler", 50, "w", 1.0, seed, tstr=tstr - 0.01)
+    md_path, csv_path = aggregate.write_study_main_table(aggregate.load_cells(), profile)
+    text = md_path.read_text(encoding="utf-8")
+    assert "# CIFAR-10 主表" in text and "96 個 epoch" in text
+    assert "## 未銳利化操作點" in text and "## 可分辨的差距（MRD" in text
+    assert "A: ddim50 (n=3)" in text and "B: euler50 (n=3)" in text
+    assert "單一比較" in text and "沒有對比較次數做校正" in text
+    assert "軸向 C 的資訊上限" not in text  # 這個目錄還沒有 ae_s0.json 的閘門
+    assert csv_path.read_text(encoding="utf-8").startswith("label,model,sampler,steps,w,knob,knob_value,n_seeds,tstr_mean,tstr_std")
+
+
+def test_study_aggregate_writes_the_main_table_and_a_page_whose_links_resolve(study_dir) -> None:
+    """一次 `aggregate.py` 在研究目錄裡就要從 `results/` 重建主表與檢視頁（Phase 12 的驗收之一）。
+
+    釘住整條路徑而不只是表格產生器：先導那條路徑（`pilot_main`）與這條共用很多小節，
+    分派錯了、或某個小節在沒有圖錄時丟例外，都只有在真的跑起來時才看得見。
+    """
+    import re
+    from pathlib import Path
+
+    aggregate = load_script("aggregate")
+    for seed, tstr in zip(TRAIN_SEEDS, (0.700, 0.706, 0.694)):
+        for w in (1.0, 2.0):
+            _study_cell(study_dir, "ddpm_unet_pixel", "ddim", 50, "w", w, seed, tstr=tstr)
+            _study_cell(study_dir, "fm_unet_pixel", "euler", 50, "w", w, seed, tstr=tstr - 0.02)
+    assert aggregate.study_main(False) == 0
+    assert sorted(p.name for p in Path("results/tables").iterdir()) == ["main_table.csv", "main_table.md"]
+    page = Path("figures/index.html").read_text(encoding="utf-8")
+    assert "CIFAR-10 三種子研究" in page and "96 epoch" in page
+    for link in re.findall(r'(?:href|src)="([^"]+)"', page):
+        assert (Path("figures") / link).exists(), link
+
+
+def test_the_axis_c_ceiling_row_appears_when_the_gate_fails(study_dir) -> None:
+    from genlab.utils import write_json
+
+    aggregate = load_script("aggregate")
+    profile = get_profile(False)
+    for seed in TRAIN_SEEDS:
+        _study_cell(study_dir, "ddpm_unet_latent", "ddim", 50, "w", 2.0, seed, tstr=0.62)
+    write_json(study_dir / "results/train/ae_s0.json", {
+        "kind": "autoencoder",
+        "gate": {"reconstruction_tstr": 0.67, "real_ceiling": 0.734, "tstr_gap_pp": 6.4,
+                 "judge_accuracy_on_reconstructions": 0.667, "judge_gap_pp": 15.5,
+                 "reconstruction_fd": 21.3, "passed": False, "enforced": False},
+    })
+    text = aggregate.write_study_main_table(aggregate.load_cells(), profile)[0].read_text(encoding="utf-8")
+    assert "## 軸向 C 的資訊上限（重建閘門未通過）" in text
+    assert "21.30" in text and "不是單一變因的比較" in text

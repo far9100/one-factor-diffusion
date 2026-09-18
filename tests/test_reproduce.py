@@ -113,6 +113,32 @@ def test_cifar10_dry_run_lists_the_pilot_stages_in_the_run_directory() -> None:
     assert "=== 完成 ===" not in result.stdout
 
 
+def test_cifar10_b2_dry_run_lists_the_study_runs_in_the_study_directory() -> None:
+    """Phase 12（plan.md §3.2、§4.9）：研究目錄是同樣七個階段，但訓練是六個配方 × 三個種子、沒有預算探針，矩陣是 150 格。
+
+    先導與研究共用資料集與腳本，只差在標記檔，所以最容易寫錯的就是把 `--dataset` 的值直接當成
+    `GENLAB_DATASET`（研究目錄會變成資料集 `cifar10_b2`，所有腳本立刻失敗）或沿用先導的九個訓練。
+    """
+    result = _dry_run("--dataset", "cifar10_b2")
+    assert result.returncode == 0, result.stderr
+    positions = [result.stdout.find(f"：{stage} ===") for stage in PILOT_STAGES]
+    assert all(p >= 0 for p in positions), result.stdout
+    assert positions == sorted(positions)
+    assert result.stdout.count("估時：") == len(PILOT_STAGES)
+    assert "runs/cifar10_b2" in result.stdout
+    assert "../../scripts/run_matrix.py --run" in result.stdout
+    assert "/150 格有紀錄" in result.stdout
+    train = result.stdout[result.stdout.find("：train ==="):result.stdout.find("：matrix ===")]
+    models = ["ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent", "ddpm_dit_pixel",
+              "cvae_bern_pixel_sigma", "cgan_sn_pixel"]
+    for name in models:
+        for seed in (0, 1, 2):
+            assert (f"--model {name} --train-seed {seed}" in train) or (f"跳過 {name} s{seed}" in train), train
+    # 預算探針是先導的東西：研究目錄用標記檔的 budget_multiplier，不再另外接續訓練
+    for probe in ("ddpm_unet_pixel_b2", "ddpm_unet_pixel_b4", "ddpm_dit_pixel_b2"):
+        assert f"--model {probe} " not in train and f"跳過 {probe} " not in train, train
+
+
 def test_cifar10_rejects_mnist_only_stages_and_unknown_datasets() -> None:
     result = _dry_run("--dataset", "cifar10", "--from", "baselines")
     assert result.returncode != 0 and "baselines" in result.stderr

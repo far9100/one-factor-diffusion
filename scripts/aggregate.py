@@ -20,6 +20,7 @@ import argparse
 import base64
 import csv
 import html
+import math
 import re
 import statistics
 import sys
@@ -35,7 +36,7 @@ import matplotlib.pyplot as plt
 import torch
 
 from genlab import registry
-from genlab.config import dataset_name, get_profile
+from genlab.config import dataset_name, get_profile, run_marker
 from genlab.eval.feature_spaces import (
     AGREEMENT_ABSOLUTE,
     AGREEMENT_FD_RELATIVE,
@@ -410,7 +411,7 @@ def per_image_gflops(cell: dict) -> float | None:
     return gflops * nfe + (dig(cell, "efficiency.gflops_decoder") or 0.0)
 
 
-def main_table_rows(cells: list[dict], w_main: float, evaluation=None) -> list[dict]:
+def main_table_rows(cells: list[dict], w_main: float, evaluation=None, table_rows=None) -> list[dict]:
     """主表的內容，尚未格式化。`.md` 與 `.csv` 都由這裡取數字。
 
     只納入 `valid` 的格位（§4.8）：一個發散的格位進了表，就變成一個看起來正常的數字。
@@ -418,7 +419,7 @@ def main_table_rows(cells: list[dict], w_main: float, evaluation=None) -> list[d
     旋鈕由 `cell_id` 反解，所以 108 份沒有 `knob` 鍵的舊 JSON 也選得到。
     """
     rows = []
-    for label, model, sampler, steps in MAIN_TABLE_ROWS:
+    for label, model, sampler, steps in (table_rows if table_rows is not None else MAIN_TABLE_ROWS):
         knob = KNOB_BY_SAMPLER[sampler]
         target = w_main if knob == "w" else main_knob_value(knob, evaluation)
         group = [
@@ -601,7 +602,7 @@ def write_main_table_csv(rows: list[dict], w_main: float) -> Path:
     return path
 
 
-def main_table_body(cells: list[dict], w_main: float, evaluation=None) -> list[str]:
+def main_table_body(cells: list[dict], w_main: float, evaluation=None, table_rows=None) -> list[str]:
     """主表的內文（說明、表格、參考列），不含標題。
 
     `main_table.md` 與 README 的主表區塊都由這裡產生，兩邊因此不可能長出不同的數字
@@ -609,7 +610,7 @@ def main_table_body(cells: list[dict], w_main: float, evaluation=None) -> list[s
     """
     columns = MAIN_COLUMNS
     single = MAIN_SINGLE
-    rows = main_table_rows(cells, w_main, evaluation)
+    rows = main_table_rows(cells, w_main, evaluation, table_rows)
     tau_main, psi_main = main_knob_value("tau", evaluation), main_knob_value("psi", evaluation)
 
     lines = [
@@ -2601,7 +2602,7 @@ def cell_section(pilot: bool = False) -> list[str]:
     invalid = [cell for cell in cells if not cell.get("valid", True)]
     out.append(
         f"<p>共 {len(cells)} 格，其中有效 {len(cells) - len(invalid)} 格。V2 是每格十類各六張的縮圖；"
-        + ("先導只畫 V2。</p>" if pilot else "V11 是 judge 讀錯的影像、V12 是離訓練集最近的配對，只有主旋鈕值、種子 0 的格位有。</p>")
+        + ("這個目錄只畫 V2。</p>" if pilot else "V11 是 judge 讀錯的影像、V12 是離訓練集最近的配對，只有主旋鈕值、種子 0 的格位有。</p>")
     )
 
     out.append("<h3>無效的格位</h3>")
@@ -3733,6 +3734,275 @@ def build_pilot_index(cells: list[dict], profile) -> str:
     return "\n".join(parts)
 
 
+# --------------------------------------------------------------------------------------
+# Phase 12：CIFAR-10 三種子研究的主表（plan.md §4.7 第 8 項、§4.9 Phase 12、§4.10）
+# --------------------------------------------------------------------------------------
+
+# 研究主表的列。與 MNIST 的五個設定一一對應，但 CIFAR-10 的 w 網格走 50 步的確定性取樣器（§4.9 Phase 12 第 1 點），
+# 所以潛空間與 DiT 各有兩列：協定的 DDIM-50，以及只在 w = 1 與 w_main 跑的祖先取樣——後者是軸向 A 的比較對象，
+# 也是與 MNIST 同取樣器的橋。
+CIFAR10_STUDY_CONFIGURATIONS = [
+    ("baseline: ancestral1000", "ddpm_unet_pixel", "ancestral", 1000),
+    ("A: ddim50", "ddpm_unet_pixel", "ddim", 50),
+    ("B: euler50", "fm_unet_pixel", "euler", 50),
+    ("C: latent ddim50", "ddpm_unet_latent", "ddim", 50),
+    ("C: latent ancestral1000", "ddpm_unet_latent", "ancestral", 1000),
+    ("D: DiT ddim50", "ddpm_dit_pixel", "ddim", 50),
+    ("D: DiT ancestral1000", "ddpm_dit_pixel", "ancestral", 1000),
+]
+CIFAR10_STUDY_ROWS = CIFAR10_STUDY_CONFIGURATIONS + [
+    ("E: VAE", "cvae_bern_pixel_sigma", "prior", 1),
+    ("F: GAN", "cgan_sn_pixel", "direct", 1),
+]
+
+# t(0.975, dof)：MRD 只用得到少數幾個自由度（2 到 6 個種子），列成表比為了一個分位數引入 scipy 乾淨（§2.1）。
+T_975 = {2: 4.303, 4: 2.776, 6: 2.447, 8: 2.306, 10: 2.228, 12: 2.179, 14: 2.145, 16: 2.120, 18: 2.101, 20: 2.086}
+
+
+def pooled_seed_std(rows: list[dict], title: str) -> tuple[float | None, int]:
+    """一個指標在各列的種子標準差合併：s_p = √(Σ (n_i − 1)·s_i² / Σ (n_i − 1))，回 (s_p, 自由度)。
+
+    合併而不是逐列各用自己的 s：三個種子的 s 本身很不穩（n = 3 時 σ 的 95 % 區間約 0.52σ–6.3σ），
+    合併後自由度大得多。代價是假設各配方的種子變異相同，主表的但書寫明這一點。
+    """
+    numerator, dof = 0.0, 0
+    for row in rows:
+        mean, std = row["metrics"][title]
+        if mean is None or std is None or row["n"] < 2:
+            continue
+        numerator += (row["n"] - 1) * std**2
+        dof += row["n"] - 1
+    if dof == 0:
+        return None, 0
+    return (numerator / dof) ** 0.5, dof
+
+
+def minimum_resolvable_difference(std: float | None, n_seeds: int, dof: int | None = None) -> float | None:
+    """§4.7 第 8 項的 MRD = t(0.975, dof) · s · √(2/n)；dof 預設是兩組各 n 個種子的 2n − 2。"""
+    if std is None or n_seeds < 2:
+        return None
+    dof = 2 * n_seeds - 2 if dof is None else dof
+    t = T_975.get(dof, T_975[max(k for k in T_975 if k <= dof)] if dof >= 2 else None)
+    if t is None:
+        return None
+    return t * std * (2.0 / n_seeds) ** 0.5
+
+
+def _gamma_p(a: float, x: float) -> float:
+    """正規化下不完全 gamma P(a, x)：x < a + 1 用級數，其餘用連分數算 Q 再取 1 − Q。
+
+    只為了 χ² 的兩個分位數引入 scipy 不划算（§2.1 的最小依賴），而 t 那種小表在這裡不夠用：
+    合併的自由度隨列數與種子數變，寫死一張表遲早會落在表外。
+    """
+    if x <= 0.0:
+        return 0.0
+    scale = math.exp(-x + a * math.log(x) - math.lgamma(a))
+    if x < a + 1.0:
+        term = total = 1.0 / a
+        n = a
+        for _ in range(1000):
+            n += 1.0
+            term *= x / n
+            total += term
+            if abs(term) < abs(total) * 1e-15:
+                break
+        return total * scale
+    tiny = 1e-300
+    b, c, d = x + 1.0 - a, 1.0 / tiny, 1.0 / (x + 1.0 - a)
+    h = d
+    for i in range(1, 1000):
+        an = -i * (i - a)
+        b += 2.0
+        d = an * d + b
+        if abs(d) < tiny:
+            d = tiny
+        c = b + an / c
+        if abs(c) < tiny:
+            c = tiny
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < 1e-15:
+            break
+    return 1.0 - scale * h
+
+
+def chi2_quantile(p: float, dof: int) -> float:
+    """χ²(dof) 的 p 分位數，對 P(dof/2, q/2) 二分（單調，所以二分一定收斂）。"""
+    lo, hi = 0.0, max(10.0, 2.0 * dof)
+    while _gamma_p(dof / 2.0, hi / 2.0) < p:
+        hi *= 2.0
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if _gamma_p(dof / 2.0, mid / 2.0) < p:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def seed_std_interval(std: float | None, dof: int) -> tuple[float | None, float | None]:
+    """s 的 95 % 區間 s·√(dof/χ²_{0.975,dof}) 到 s·√(dof/χ²_{0.025,dof})（常態假設下的 χ² 區間）。
+
+    為什麼報告它（§5 Phase 12 任務 3）：三個種子估出來的 σ 很不穩，單看一個 s 會把
+    「分得開／分不開」講得比證據確定。合併之後自由度變大，區間才窄到有意義。
+    """
+    if std is None or dof < 1:
+        return None, None
+    return (
+        std * (dof / chi2_quantile(0.975, dof)) ** 0.5,
+        std * (dof / chi2_quantile(0.025, dof)) ** 0.5,
+    )
+
+
+def study_budget_mismatch(cells: list[dict], profile) -> list[str]:
+    """每一格 `metadata.config` 記的預算與資料集都要與本期相同（plan.md §4.10 的 Phase 12 段）。
+
+    這是兩期分目錄之外的第二道保險：cell id 不帶預算，1× 的格位混進 2× 的表不會有任何錯誤訊息，
+    但它的 `metadata.config.train.epochs` 說得出來。回傳不相符的 cell_id 與原因。
+    """
+    problems = []
+    for cell in cells:
+        epochs = dig(cell, "metadata.config.train.epochs")
+        dataset = dig(cell, "metadata.config.data.name")
+        if epochs != profile.train.epochs or dataset != profile.data.name:
+            problems.append(
+                f"{cell.get('cell_id')}：記的是 {dataset} / {epochs} 個 epoch，本期是 {profile.data.name} / {profile.train.epochs}"
+            )
+    return problems
+
+
+def axis_c_ceiling(profile) -> dict | None:
+    """軸向 C 的資訊上限（§4.9 Phase 12 第 4 點）：重建影像的 TSTR、judge 準確率與 FD，取自 `ae_s0.json` 的 `gate`。
+
+    重建閘門沒過的時候，主表固定列出這一列：潛空間那一列的差距有多少是自編碼器丟掉的資訊，讀者才看得出來。
+    """
+    path = TRAIN_RESULTS_DIR / "ae_s0.json"
+    gate = (read_json(path).get("gate") if path.exists() else None) or {}
+    if not gate:
+        return None
+    return {
+        "reconstruction_tstr": gate.get("reconstruction_tstr"),
+        "real_ceiling": gate.get("real_ceiling"),
+        "tstr_gap_pp": gate.get("tstr_gap_pp"),
+        "judge_accuracy": gate.get("judge_accuracy_on_reconstructions"),
+        "judge_gap_pp": gate.get("judge_gap_pp"),
+        "reconstruction_fd": gate.get("reconstruction_fd"),
+        "z_channels": profile.ae.z_channels,
+        "passed": gate.get("passed"),
+    }
+
+
+def write_study_main_table(cells: list[dict], profile) -> tuple[Path, Path]:
+    """CIFAR-10 研究的主表（§4.10 的 Phase 12 段）：九列在 `w_main` 與在 w = 1，三種子的 mean ± std、MRD 欄，
+    以及重建閘門沒過時的軸向 C 上限列。混到別期預算的格位會讓這裡直接拒絕出表。"""
+    evaluation = profile.evaluation
+    mismatch = study_budget_mismatch(valid_cells(cells), profile)
+    if mismatch:
+        raise SystemExit(
+            "主表拒絕產生：有格位的預算或資料集與本期不符（plan.md §4.10 的 Phase 12 段）\n  " + "\n  ".join(mismatch[:10])
+        )
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    w_main = evaluation.w_main
+    lines = [
+        f"# CIFAR-10 主表（三個訓練種子；擴散設定 {knob_text('w', w_main)}、"
+        f"E {knob_text('tau', main_knob_value('tau', evaluation))}、F {knob_text('psi', main_knob_value('psi', evaluation))}）",
+        "",
+        f"訓練預算 {profile.train.epochs} 個 epoch（{profile.train.epochs * 390:,} 步），是先導的兩倍（plan.md §4.9 Phase 12 第 2 點）；"
+        "先導的 1× 紀錄留在 `runs/cifar10/`，兩者不混。w 網格走 50 步的確定性取樣器，祖先取樣只在 w = 1 與 "
+        f"{knob_text('w', w_main)}，所以潛空間與 DiT 各有兩列。",
+        "",
+    ]
+    lines += main_table_body(cells, w_main, evaluation, CIFAR10_STUDY_ROWS)
+
+    rows = main_table_rows(cells, w_main, evaluation, CIFAR10_STUDY_ROWS)
+    unsharpened = main_table_rows(cells, 1.0, evaluation, CIFAR10_STUDY_CONFIGURATIONS)
+    seeds = max((row["n"] for row in rows), default=0)
+    lines += ["", f"## 未銳利化操作點（{knob_text('w', 1.0)}）", ""]
+    lines += main_table_body(cells, 1.0, evaluation, CIFAR10_STUDY_CONFIGURATIONS)
+
+    lines += ["", "## 可分辨的差距（MRD，plan.md §4.7 第 8 項）", ""]
+    mrd_rows = []
+    for title, _, spec in MAIN_COLUMNS:
+        std, dof = pooled_seed_std(rows + unsharpened, title)
+        low, high = seed_std_interval(std, dof)
+        mrd = minimum_resolvable_difference(std, seeds, dof)
+        interval = "—" if low is None else f"{num(low, spec)} – {num(high, spec)}"
+        mrd_rows.append([title, num(std, spec), interval, str(dof), num(mrd, spec)])
+    lines += md_table(
+        ["指標", "合併的種子 std", "s 的 95 % 區間", "自由度", f"MRD（n = {seeds}）"], mrd_rows
+    )
+    lines += [
+        "",
+        f"MRD = t(0.975, dof) · s · √(2/n)，s 是各列種子標準差的合併值。兩格的差距要大於 MRD 才稱為分得開。",
+        "它是**單一比較**在 α = 0.05 的門檻：沒有對比較次數做校正，也假設各配方的種子變異相同（合併 s 的前提）。",
+        "s 的區間是常態假設下的 χ² 區間，提醒這個門檻本身也是估出來的。",
+    ]
+
+    ceiling = axis_c_ceiling(profile)
+    if ceiling is not None and not ceiling.get("passed"):
+        lines += ["", "## 軸向 C 的資訊上限（重建閘門未通過）", ""]
+        lines += md_table(
+            ["項目", "數字"],
+            [
+                [f"自編碼器潛碼通道數 z_ch", str(ceiling["z_channels"])],
+                ["重建影像的 TSTR（軸向 C 的上限）", f"{num(ceiling['reconstruction_tstr'])}（真實天花板 {num(ceiling['real_ceiling'])}，差 {num(ceiling['tstr_gap_pp'], '+.2f')} pp）"],
+                ["judge 讀重建影像", f"{num(ceiling['judge_accuracy'])}（差 {num(ceiling['judge_gap_pp'], '+.2f')} pp）"],
+                ["重建影像對真實測試集的 FD", num(ceiling["reconstruction_fd"], ".2f")],
+            ],
+        )
+        lines += [
+            "",
+            "重建閘門沒過，所以軸向 C 在 CIFAR-10 上不是單一變因的比較：潛空間那兩列與基準的差距裡，",
+            "有一部分是自編碼器在第一階段就丟掉的資訊，上面三個數字是那一部分的量。",
+        ]
+
+    path = TABLES_DIR / "main_table.md"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path, write_main_table_csv(rows, w_main)
+
+
+def build_study_index(cells: list[dict], profile) -> str:
+    """研究的檢視頁（§4.10）：頁首、進度、主表、格位瀏覽器與訓練摘要。只用相對路徑、不連外部資源。"""
+    parts = [
+        "<!doctype html>",
+        '<html lang="zh-Hant"><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        "<title>genlab CIFAR-10 研究</title>",
+        f"<style>{STYLE}</style></head><body>",
+        f"<h1>genlab：CIFAR-10 三種子研究（Phase 12，預算 {profile.train.epochs} epoch）</h1>",
+        f'<p class="meta">commit <code>{esc(git_commit())}</code>．產生於 {esc(utc_timestamp())}．'
+        "本頁由 <code>scripts/aggregate.py</code> 從這個執行目錄的 <code>results/</code> 產生，請勿手動編輯。</p>",
+        pilot_progress_paragraph(cells, profile),
+    ]
+    parts += main_table_section()
+    parts += f_series_section(load_figure_log())
+    parts += figure_section(load_figure_log())
+    parts += cell_section(pilot=True)
+    parts += training_section((TRAIN_RESULTS_DIR, ABLATION_TRAIN_DIR))
+    parts.append("</body></html>")
+    return "\n".join(parts)
+
+
+def study_main(smoke: bool) -> int:
+    """`study = main` 的 CIFAR-10 目錄：主表與檢視頁（plan.md §4.10 的 Phase 12 段）。"""
+    profile = get_profile(smoke)
+    print("=== 設定 ===")
+    print(f"argv    : {' '.join(sys.argv)}")
+    print(f"profile : {profile.name}（{profile.train.epochs} 個 epoch）")
+    print(f"results : {RESULTS_DIR.resolve()}")
+    cells = load_cells()
+    print(f"cells   : {len(cells)}/{len(build_matrix(profile.evaluation))} 格（有效 {sum(1 for c in cells if c.get('valid', True))}）")
+    for warning in slow_epoch_warnings():
+        print(warning)
+    for path in write_study_main_table(cells, profile):
+        print(f"已寫入 {path}")
+    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    INDEX_PATH.write_text(build_study_index(cells, profile), encoding="utf-8")
+    print(f"已寫入 {INDEX_PATH}")
+    return 0
+
+
 def pilot_main(smoke: bool) -> int:
     """在標記為 CIFAR-10 的目錄裡只寫先導的輸出（plan.md §4.10）：`pilot.{md,csv}` 與先導的 `index.html`。"""
     profile = get_profile(smoke)
@@ -3761,9 +4031,11 @@ def main() -> int:
     args = parser.parse_args()
     if args.smoke:
         use_smoke_outputs()
-    # Phase 11：在標記為 CIFAR-10 的目錄裡只寫先導的表與頁（plan.md §4.10），MNIST 的表、F 圖與 README 都不碰。
-    if dataset_name() == "cifar10":
-        return pilot_main(args.smoke)
+    # Phase 11／12：CIFAR-10 的目錄只寫自己那一份（plan.md §4.10），MNIST 的表、F 圖與 README 都不碰；
+    # 先導目錄寫先導表，`study = main` 的研究目錄寫三種子的主表。
+    marker = run_marker()
+    if marker.dataset == "cifar10":
+        return study_main(args.smoke) if marker.study == "main" else pilot_main(args.smoke)
 
     print("=== 設定 ===")
     print(f"argv    : {' '.join(sys.argv)}")
