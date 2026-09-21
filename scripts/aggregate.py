@@ -130,7 +130,7 @@ AXIS_GROUPS = [
 ]
 
 # F 系列不分軸向：每一張都是跨設定的比較。F9／F10 是 Phase 8 的跨家族平面（§4.10）。
-F_SERIES_IDS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"]
+F_SERIES_IDS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11"]
 
 # 擴散設定的主 guidance 權重（§4.9 的 protocol constant）。F1–F8 只畫五個擴散設定，
 # 都在這個值上；Phase 8 的 E／F 各有自己的旋鈕主值，由 `main_knob_value` 給。
@@ -411,7 +411,7 @@ def per_image_gflops(cell: dict) -> float | None:
     return gflops * nfe + (dig(cell, "efficiency.gflops_decoder") or 0.0)
 
 
-def main_table_rows(cells: list[dict], w_main: float, evaluation=None, table_rows=None) -> list[dict]:
+def main_table_rows(cells: list[dict], w_main: float, evaluation=None, table_rows=None, columns=None) -> list[dict]:
     """主表的內容，尚未格式化。`.md` 與 `.csv` 都由這裡取數字。
 
     只納入 `valid` 的格位（§4.8）：一個發散的格位進了表，就變成一個看起來正常的數字。
@@ -431,7 +431,7 @@ def main_table_rows(cells: list[dict], w_main: float, evaluation=None, table_row
         row = {"label": label, "model": model, "sampler": sampler, "steps": steps,
                "knob": knob, "knob_value": target,
                "n": len(group), "metrics": {}, "single": {}}
-        for title, path_, _ in MAIN_COLUMNS:
+        for title, path_, _ in (columns if columns is not None else MAIN_COLUMNS):
             values = [dig(c, path_) for c in group if dig(c, path_) is not None]
             row["metrics"][title] = mean_std(values) if values else (None, None)
         first = group[0] if group else None
@@ -602,15 +602,46 @@ def write_main_table_csv(rows: list[dict], w_main: float) -> Path:
     return path
 
 
-def main_table_body(cells: list[dict], w_main: float, evaluation=None, table_rows=None) -> list[str]:
+def main_table_grid(rows: list[dict], columns=None, single=None, footer_rows=None) -> list[str]:
+    """主表的表格本體（標題列加每一列），不含說明與參考列。
+
+    抽出來是為了 Phase 12：研究目錄的「未銳利化操作點」小節要用 §6 的九列再畫一張同樣欄位的表，
+    而不是再呼叫一次 `main_table_body`——那會把說明段與整組參考列重印一遍（第一次產生的主表就是這樣重複的）。
+    """
+    columns = MAIN_COLUMNS if columns is None else columns
+    single = MAIN_SINGLE if single is None else single
+    lines = [
+        "| 設定 | 旋鈕 | " + " | ".join(t for t, _, _ in columns)
+        + (" | " + " | ".join(t for t, _, _ in single) if single else "") + " |",
+        "|---" * (2 + len(columns) + len(single)) + "|",
+    ]
+    for row in rows:
+        knob = knob_text(row["knob"], row["knob_value"])
+        if row["n"] == 0:
+            lines.append(f"| {row['label']} | {knob} | " + " | ".join(["—"] * (len(columns) + len(single))) + " |")
+            continue
+        cells_out = [f"{row['label']} (n={row['n']})", knob]
+        for title, _, spec in columns:
+            cells_out.append(format_pm(*row["metrics"][title], spec))
+        for title, _, fmt in single:
+            value = row["single"][title]
+            cells_out.append(format_single(fmt, value) if value is not None else "—")
+        lines.append("| " + " | ".join(cells_out) + " |")
+    for footer in footer_rows or []:
+        lines.append("| " + " | ".join(footer) + " |")
+    return lines
+
+
+def main_table_body(cells: list[dict], w_main: float, evaluation=None, table_rows=None, unsharpened: bool = True,
+                    columns=None, footer_rows=None) -> list[str]:
     """主表的內文（說明、表格、參考列），不含標題。
 
     `main_table.md` 與 README 的主表區塊都由這裡產生，兩邊因此不可能長出不同的數字
     （§2.2 第 10 條：README 的結果數字只能由 aggregate.py 從 results/ 產生）。
     """
-    columns = MAIN_COLUMNS
+    columns = MAIN_COLUMNS if columns is None else columns
     single = MAIN_SINGLE
-    rows = main_table_rows(cells, w_main, evaluation, table_rows)
+    rows = main_table_rows(cells, w_main, evaluation, table_rows, columns)
     tau_main, psi_main = main_knob_value("tau", evaluation), main_knob_value("psi", evaluation)
 
     lines = [
@@ -620,31 +651,17 @@ def main_table_body(cells: list[dict], w_main: float, evaluation=None, table_row
         "三個旋鈕的值不互相比較，比較的是同一套協定下的指標（plan.md §4.2）；E、F 與擴散模型",
         "不配平參數量，是各自家族的典型規模（§1.2）；訓練預算則相同（§4.5）。",
         "",
-        "指標的注意事項（plan.md §4.7 第 3 項）：FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的",
+        f"指標的注意事項（plan.md §4.7 第 3 項）：FD 與 PRDC 量在本專案自己訓練的 {judge_dataset_name()} 分類器的",
         "256 維特徵空間裡，只在本專案內部可比，**不能**與論文的 Inception-FID 或 DINO 數字比較。",
         "`mem_rate` 稱為 train-set proximity rate：CFG 的 w 越大，樣本越靠近訓練集的密集區，",
         "所以它會隨 w 上升，原因與抄襲無關（§4.7 第 4 項）。",
         "",
-        "| 設定 | 旋鈕 | " + " | ".join(t for t, _, _ in columns) + " | " + " | ".join(t for t, _, _ in single) + " |",
-        "|---" * (2 + len(columns) + len(single)) + "|",
     ]
+    lines += main_table_grid(rows, columns, single, footer_rows)
 
-    for row in rows:
-        knob = knob_text(row["knob"], row["knob_value"])
-        if row["n"] == 0:
-            lines.append(
-                f"| {row['label']} | {knob} | " + " | ".join(["—"] * (len(columns) + len(single))) + " |"
-            )
-            continue
-        cells_out = [f"{row['label']} (n={row['n']})", knob]
-        for title, _, spec in columns:
-            cells_out.append(format_pm(*row["metrics"][title], spec))
-        for title, _, fmt in single:
-            value = row["single"][title]
-            cells_out.append(format_single(fmt, value) if value is not None else "—")
-        lines.append("| " + " | ".join(cells_out) + " |")
-
-    lines += [""] + unsharpened_body(cells, w_main)
+    # `unsharpened=False`：研究目錄自己用 §6 的九列畫未銳利化的表（Phase 12），不要這裡這張 MNIST 列組的。
+    if unsharpened:
+        lines += [""] + unsharpened_body(cells, w_main)
     lines += ["", "## 參考列", ""]
     ceiling_path = REFERENCE_DIR / "real_ceiling.json"
     if ceiling_path.exists():
@@ -877,8 +894,17 @@ MODEL_STYLE = {
 DEFAULT_STYLE = ("#7f7f7f", "x")
 
 # PNG 內只放數字與 ASCII（規則 2）：matplotlib 的預設字型沒有中文字符。
+DATASET_DISPLAY_NAMES = {"mnist": "MNIST", "cifar10": "CIFAR-10"}
+
+
+def judge_dataset_name() -> str:
+    """judge 是在哪個資料集上訓練的——說明文字裡的名字由標記檔決定，不寫死 MNIST（Phase 12）。"""
+    name = run_marker().dataset
+    return DATASET_DISPLAY_NAMES.get(name, name.upper())
+
+
 CAPTION_CAVEAT = (
-    "FD 與 PRDC 量在本專案自己訓練的 MNIST 分類器的 256 維特徵空間裡，"
+    "FD 與 PRDC 量在本專案自己訓練的分類器的 256 維特徵空間裡，"
     "只在本專案內部可比，不能與論文的 Inception-FID 或 DINO 數字比較（§4.7 第 3 項）。"
 )
 
@@ -1569,7 +1595,104 @@ def make_f10(cells: list[dict]) -> dict | None:
     return record
 
 
-F_SERIES = [make_f1, make_f2, make_f3, make_f4, make_f5, make_f6, make_f7, make_f8, make_f9, make_f10]
+PILOT_CELLS_FROM_STUDY = Path("..") / "cifar10" / "results" / "cells"
+
+
+def make_f11(cells: list[dict]) -> dict | None:
+    """F11（只在 Phase 12 的研究目錄）：預算探針 1×／2×／4× 對 TSTR 與 FD，基準與 DiT 各一條，w = 1 與 w_main 分開。
+
+    這張圖是本專案唯一一次**跨執行目錄讀取**：探針住在先導目錄（`runs/cifar10/`，1× 預算的家族），
+    而它要比較的三種子 2× 結果住在研究目錄。把圖畫在研究目錄是因為 §4.10 規定先導的頁不重寫；
+    讀的是先導那 12 格的 JSON，路徑寫在 caption 裡，先導目錄本身一個位元都沒改。
+    （同樣的例外在先導的方向檢查已經有過：它讀倉庫根目錄的 MNIST 表。）
+
+    先導目錄不在（例如在 MNIST 根目錄或在先導目錄自己跑）就回 None，這張圖跳過。
+    """
+    if run_marker().study != "main" or not PILOT_CELLS_FROM_STUDY.exists():
+        return None
+    evaluation = get_profile(False).evaluation
+    w_values = [1.0, evaluation.w_main]
+    models = [("ddpm_unet_pixel", "baseline U-Net", "#1f77b4"), ("ddpm_dit_pixel", "D: DiT", "#d62728")]
+    multipliers = [1, 2, 4]
+
+    def pilot_cell(base: str, multiplier: int, w: float) -> dict | None:
+        name = base if multiplier == 1 else f"{base}_b{multiplier}"
+        path = PILOT_CELLS_FROM_STUDY / f"{name}-ddim50-w{w}-s0.json"
+        if not path.exists():
+            return None
+        cell = read_json(path)
+        return cell if cell.get("valid") else None
+
+    series = []
+    for base, label, colour in models:
+        for w in w_values:
+            points = [(m, pilot_cell(base, m, w)) for m in multipliers]
+            if any(cell is None for _, cell in points):
+                continue
+            series.append({
+                "label": f"{label}, w={w:g}",  # PNG 裡只放 ASCII（§4.10 規則 2）
+                "colour": colour,
+                "style": "-" if w == 1.0 else "--",
+                "points": [(m, dig(cell, "tstr.accuracy"), dig(cell, "features.fd")) for m, cell in points],
+            })
+    if not series:
+        return None
+
+    # 研究目錄的三種子（2×、從零訓練）疊上去：同一個預算下「接續」與「從頭」是否一致。
+    study = {}
+    for base, label, colour in models:
+        for w in w_values:
+            values = [
+                (dig(c, "tstr.accuracy"), dig(c, "features.fd"))
+                for c in valid_cells(cells)
+                if c.get("model") == base and c.get("sampler") == "ddim" and c.get("steps") == 50 and c.get("w") == w
+            ]
+            if len(values) == 3:
+                study[(base, w)] = (
+                    [statistics.fmean(v[0] for v in values), statistics.stdev(v[0] for v in values)],
+                    [statistics.fmean(v[1] for v in values), statistics.stdev(v[1] for v in values)],
+                    colour,
+                    w,
+                )
+
+    figure, axes = plt.subplots(1, 2, figsize=(10.5, 4.2))
+    for index, (axis, title) in enumerate(zip(axes, ("TSTR", "FD (judge feature space)"))):
+        for s in series:
+            axis.plot([p[0] for p in s["points"]], [p[1 + index] for p in s["points"]],
+                      color=s["colour"], linestyle=s["style"], marker="o", markersize=5, linewidth=1.2,
+                      alpha=0.9, label=s["label"] if index == 0 else None)
+        for (base, w), (tstr, fd, colour, _) in study.items():
+            mean, std = (tstr, fd)[index]
+            axis.errorbar([2], [mean], yerr=[std], color=colour, marker="D", markersize=7,
+                          markerfacecolor="none", capsize=3, linestyle="none",
+                          label=("study dir, 3 seeds (2x, from scratch)" if index == 0 and (base, w) == next(iter(study)) else None))
+        axis.set_xscale("log", base=2)
+        axis.set_xticks(multipliers)
+        axis.set_xticklabels([f"{m}×" for m in multipliers])
+        axis.set_xlabel("training budget (x 18,720 steps)", fontsize=9)
+        axis.set_ylabel(title, fontsize=9)
+        axis.grid(alpha=0.3)
+        axis.tick_params(labelsize=8)
+    refs = reference_lines()
+    if refs.get("ceiling"):
+        axes[0].axhline(refs["ceiling"], color="#555", linestyle=":", linewidth=1, label="real ceiling (TSTR)")
+    axes[0].legend(fontsize=6.5, loc="lower right")
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "budget_probe.png")
+    return {
+        "figure_id": "F11",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "series": [s["label"] for s in series],
+        "caption": (
+            "F11 預算探針：實線與虛線是**先導目錄** `runs/cifar10/results/cells/` 裡種子 0 的 12 格（基準與 DiT 在 1×／2×／4× 預算、"
+            "DDIM-50、w = 1 與 w = 2），4× 的兩格是 Phase 12 任務 3(c) 補的；空心菱形是本研究目錄三個種子在 2× 從零訓練的平均與標準差。"
+            "兩者在同一個預算下相符，支持「接續訓練等於一次跑完」這個前提。基準在 2× 之後幾乎不再進步，DiT 到 4× 仍在明顯改善，"
+            "所以研究採用的 2× 預算下，軸向 D 有一部分量到的是收斂速度而不是骨幹的上限。先導的點只有一個種子。" + CAPTION_CAVEAT
+        ),
+    }
+
+
+F_SERIES = [make_f1, make_f2, make_f3, make_f4, make_f5, make_f6, make_f7, make_f8, make_f9, make_f10, make_f11]
 
 
 # --------------------------------------------------------------------------------------
@@ -3741,6 +3864,19 @@ def build_pilot_index(cells: list[dict], profile) -> str:
 # 研究主表的列。與 MNIST 的五個設定一一對應，但 CIFAR-10 的 w 網格走 50 步的確定性取樣器（§4.9 Phase 12 第 1 點），
 # 所以潛空間與 DiT 各有兩列：協定的 DDIM-50，以及只在 w = 1 與 w_main 跑的祖先取樣——後者是軸向 A 的比較對象，
 # 也是與 MNIST 同取樣器的橋。
+# 研究主表的欄位：MAIN_COLUMNS 再插一欄 recall（§4.10 的 Phase 12 段：「recall 與 coverage 並列，
+# 兩者不一致的情形要點名」）。coverage 問的是真實樣本被生成集合蓋到的比例（k 近鄰球），
+# recall 問的是生成樣本落在真實流形上的比例；銳利化常讓兩者往不同方向動。
+CIFAR10_STUDY_COLUMNS = [
+    ("TSTR", "tstr.accuracy", ".4f"),
+    ("TRTS", "trts.accuracy", ".4f"),
+    ("FD", "features.fd", ".2f"),
+    ("density", "features.prdc.density", ".3f"),
+    ("coverage", "features.prdc.coverage", ".3f"),
+    ("recall", "features.prdc.recall", ".3f"),
+    ("mem_rate", "memorization.mem_rate", ".4f"),
+]
+
 CIFAR10_STUDY_CONFIGURATIONS = [
     ("baseline: ancestral1000", "ddpm_unet_pixel", "ancestral", 1000),
     ("A: ddim50", "ddpm_unet_pixel", "ddim", 50),
@@ -3893,6 +4029,32 @@ def axis_c_ceiling(profile) -> dict | None:
     }
 
 
+def coverage_recall_note(rows: list[dict]) -> str:
+    """把 coverage 與 recall 排序不一致的列點名（§4.10 的 Phase 12 段要求）。
+
+    兩者都是「多樣性」的量，但問的不是同一件事：coverage 看真實樣本有沒有被生成集合的 k 近鄰球蓋到，
+    recall 看生成樣本落不落在真實流形上。只報一個，讀者會以為多樣性只有一種排法。
+    """
+    usable = [r for r in rows if r["metrics"].get("coverage", (None,))[0] is not None
+              and r["metrics"].get("recall", (None,))[0] is not None]
+    if len(usable) < 2:
+        return "coverage 與 recall 的比較需要至少兩列可用的資料。"
+    by_coverage = [r["label"] for r in sorted(usable, key=lambda r: -r["metrics"]["coverage"][0])]
+    by_recall = [r["label"] for r in sorted(usable, key=lambda r: -r["metrics"]["recall"][0])]
+    if by_coverage == by_recall:
+        return "coverage 與 recall 在這些列上給出同一個排序，兩種多樣性的讀法在這裡不衝突。"
+    flips = [
+        f"{r['label']}（coverage 第 {by_coverage.index(r['label']) + 1}、recall 第 {by_recall.index(r['label']) + 1}）"
+        for r in usable if by_coverage.index(r["label"]) != by_recall.index(r["label"])
+    ]
+    return (
+        "**coverage 與 recall 的排序不一致**。依 coverage：" + "、".join(by_coverage)
+        + "；依 recall：" + "、".join(by_recall) + "。名次不同的列："+ "、".join(flips)
+        + "。coverage 問真實樣本有沒有被生成集合蓋到、recall 問生成樣本落不落在真實流形上，"
+        "銳利化通常先傷 recall；只看 coverage 會把這件事讀漏。"
+    )
+
+
 def write_study_main_table(cells: list[dict], profile) -> tuple[Path, Path]:
     """CIFAR-10 研究的主表（§4.10 的 Phase 12 段）：九列在 `w_main` 與在 w = 1，三種子的 mean ± std、MRD 欄，
     以及重建閘門沒過時的軸向 C 上限列。混到別期預算的格位會讓這裡直接拒絕出表。"""
@@ -3913,18 +4075,34 @@ def write_study_main_table(cells: list[dict], profile) -> tuple[Path, Path]:
         f"{knob_text('w', w_main)}，所以潛空間與 DiT 各有兩列。",
         "",
     ]
-    lines += main_table_body(cells, w_main, evaluation, CIFAR10_STUDY_ROWS)
-
-    rows = main_table_rows(cells, w_main, evaluation, CIFAR10_STUDY_ROWS)
-    unsharpened = main_table_rows(cells, 1.0, evaluation, CIFAR10_STUDY_CONFIGURATIONS)
+    rows = main_table_rows(cells, w_main, evaluation, CIFAR10_STUDY_ROWS, CIFAR10_STUDY_COLUMNS)
+    unsharpened = main_table_rows(cells, 1.0, evaluation, CIFAR10_STUDY_CONFIGURATIONS, CIFAR10_STUDY_COLUMNS)
     seeds = max((row["n"] for row in rows), default=0)
-    lines += ["", f"## 未銳利化操作點（{knob_text('w', 1.0)}）", ""]
-    lines += main_table_body(cells, 1.0, evaluation, CIFAR10_STUDY_CONFIGURATIONS)
+    # MRD 直接放在 mean ± std 底下（§4.7 第 8 項「主表在 mean ± std 旁報 MRD」）：
+    # 它是每個指標一個值、不是每一列一個值，所以是表格最後一列而不是一欄。
+    pooled = {title: pooled_seed_std(rows + unsharpened, title) for title, _, _ in CIFAR10_STUDY_COLUMNS}
+    mrd_row = [f"**MRD（n = {seeds}，分得開的門檻）**", "—"] + [
+        num(minimum_resolvable_difference(pooled[title][0], seeds, pooled[title][1]), spec)
+        for title, _, spec in CIFAR10_STUDY_COLUMNS
+    ] + ["—"] * len(MAIN_SINGLE)
+    # `unsharpened=False`：未銳利化那張表在下面自己畫（§6 的七個擴散設定），這裡只要主表與參考列。
+    lines += main_table_body(cells, w_main, evaluation, CIFAR10_STUDY_ROWS, unsharpened=False,
+                             columns=CIFAR10_STUDY_COLUMNS, footer_rows=[mrd_row])
+    lines += [
+        "", f"## 未銳利化操作點（{knob_text('w', 1.0)}）", "",
+        f"同一批網路在自己旋鈕的恆等值上（plan.md §4.2）：擴散設定 {knob_text('w', 1.0)}（不做 CFG）、"
+        f"E 與 C-link {knob_text('tau', main_knob_value('tau', evaluation))}、F {knob_text('psi', main_knob_value('psi', evaluation))}（不截斷）。",
+        "上面的主表把擴散設定放在銳利化過的點，這張表把每個家族放回未銳利化點；E 與 F 兩列與主表相同。",
+        "C-link 的 prior 格是無條件取樣，沒有 TSTR／TRTS。",
+        "",
+    ]
+    lines += main_table_grid(unsharpened, CIFAR10_STUDY_COLUMNS, [])
+    lines += ["", coverage_recall_note(rows)]
 
     lines += ["", "## 可分辨的差距（MRD，plan.md §4.7 第 8 項）", ""]
     mrd_rows = []
-    for title, _, spec in MAIN_COLUMNS:
-        std, dof = pooled_seed_std(rows + unsharpened, title)
+    for title, _, spec in CIFAR10_STUDY_COLUMNS:
+        std, dof = pooled[title]
         low, high = seed_std_interval(std, dof)
         mrd = minimum_resolvable_difference(std, seeds, dof)
         interval = "—" if low is None else f"{num(low, spec)} – {num(high, spec)}"
@@ -3995,6 +4173,10 @@ def study_main(smoke: bool) -> int:
     print(f"cells   : {len(cells)}/{len(build_matrix(profile.evaluation))} 格（有效 {sum(1 for c in cells if c.get('valid', True))}）")
     for warning in slow_epoch_warnings():
         print(warning)
+    # F 系列與 Phase 12 的預算探針圖（§4.10 的 Phase 12 段）；每張圖的輸入不齊就自己跳過。
+    f_records = build_f_series(cells)
+    print(f"F 系列  : {len(f_records)} 張（{', '.join(r['figure_id'] for r in f_records)}）")
+    merge_f_series_into_log(f_records)
     for path in write_study_main_table(cells, profile):
         print(f"已寫入 {path}")
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)

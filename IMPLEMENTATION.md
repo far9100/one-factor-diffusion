@@ -1836,3 +1836,57 @@ optimizer 與資料、雜訊兩個 generator 的狀態，所以接續就是同�
 `figures.py` 在 CIFAR-10 目錄只畫 V2（`figure_ids`），`--only` 指定其他圖時報錯。`reproduce.sh --dataset cifar10` 切到
 `runs/cifar10/`、設 `GENLAB_DATASET`，腳本改從 `../../scripts/` 找，七個階段 `env → reference → ae → train → matrix → figures →
 aggregate`；`reference` 不含 `--binarise`，`train` 依序訓練種子 0 的六個網路（E 的摘要在消融的訓練目錄）再接三個預算探針。
+
+## 18. Phase 12 的增補：CIFAR-10 三種子研究
+
+Phase 12 依先導的結果把同一套矩陣在 CIFAR-10 上重做一次：三個訓練種子、兩倍訓練預算、另一個執行目錄。MNIST 與先導的
+每一個行為都不變。本節只描述程式行為，量測值在 `runs/cifar10_b2/results/` 與 CHANGELOG。
+
+### 18.1 標記檔長出三個欄位：`config.RunMarker`、`run_marker()`
+
+`dataset.json` 除了 `dataset` 再帶 `study`（`pilot`／`main`，沒寫是 `pilot`）、`budget_multiplier`（沒寫是 1）與
+`ae_z_channels`（沒寫是 `AEConfig` 的值）。`run_marker()` 是唯一的讀取點，值不合文法就報錯；`dataset_name()` 改成讀它。
+為什麼要分目錄而不是分支或後綴：cell id 的文法是 `{model}-{sampler}{steps}-{knob}{value}-s{seed}`，**不帶預算**，
+而 §2.4 第 3 條是「已有 JSON 就跳過、永不覆寫」——先導 20 格裡有 14 格的 id 與研究種子 0 的格位相同，同一個目錄會讓
+主表的種子 0 是 1× 預算、其餘是 2×，而且沒有任何錯誤訊息。`tests/test_phase12_study.py` 直接把這 14 個相撞的 id 釘成測試。
+
+### 18.2 預算倍數：`cifar10_profile(budget_multiplier, ae_z_channels)`
+
+倍數只放大 epoch 數與 GAN 的更新數（2 倍 = 96 個 epoch、37,440 步，每個 epoch 仍 390 步），學習率、EMA、評估常數與
+網路設定一個都不動；profile 的 `name` 變成 `cifar10_b2`，所以每份紀錄的 `metadata.config` 自己說得出是哪一期。
+自編碼器的 epoch 數不隨倍數放大（它是第一階段的參考物，不是被比較的配方）。
+
+### 18.3 研究矩陣與取樣器協定：`matrix.build_cifar10_study_matrix`、`registry.protocol_cells`
+
+研究矩陣是 §6 的 150 格（三個種子）：w 網格走 DDIM-50／Euler-50，祖先取樣 1000 步只留 w = 1 與 w_main 兩點。
+`build_matrix()` 依標記分派（倉庫根目錄 153、先導 22、研究 150）。`protocol_cells()` 在 CIFAR-10 目錄把基準、潛空間與
+DiT 的協定格位換成 DDIM-50，MNIST 不變——F 系列與 V 系列因此在 CIFAR-10 上畫的是 50 步的點。
+`cifar10_range_check_cells()` 是任務 5 先跑的 24 格（四個擴散配方 × w ∈ {1, w_main} × 三種子）。
+
+### 18.4 解析度：`pooled_seed_std`、`minimum_resolvable_difference`、`seed_std_interval`
+
+MRD = t(0.975, dof)·s·√(2/n)，s 是各列種子標準差的合併值（權重是各自的自由度）。`seed_std_interval` 給 s 的 χ² 95 % 區間，
+χ² 分位數用自己寫的正規化下不完全 gamma 加二分求，不為了兩個分位數引入 scipy。主表把 MRD 放在 mean ± std 的下一列
+（它是每個指標一個值、不是每列一個值），另有一節列出合併 s、它的區間與自由度。
+
+### 18.5 主表與圖：`aggregate.study_main`、`write_study_main_table`、`make_f11`
+
+`aggregate.py` 在 `study = main` 的目錄走 `study_main()`：九列在 w_main、七個擴散設定在 w = 1、MRD 列與 MRD 段、
+coverage 與 recall 的排序不一致時點名、重建閘門沒過時的「軸向 C 的資訊上限」段。欄位比 MNIST 主表多一欄 recall。
+任一格 `metadata.config` 記的預算或資料集與本期不符，出表直接以 `SystemExit` 拒絕（第二道保險）。
+F 系列在研究目錄照畫，另加 F11：先導目錄 1×／2×／4× 的預算探針對上研究目錄三種子的 2×。F11 是本專案唯一一次跨執行
+目錄讀取（讀 `../cifar10/results/cells/`），路徑寫在 caption 裡，先導目錄只讀不寫；先導目錄或 MNIST 根目錄跑到它時回 `None`。
+
+### 18.6 圖的形狀不再寫死：`figures.pixel_shape`、`labelled_grid`
+
+V 系列原本寫死 MNIST 的 (1, 28, 28)（先導只畫 V2，所以沒暴露）。`pixel_shape(profile)` 從 profile 給出 (C, H, W)，
+`noise_shape` 再處理潛空間模型；`labelled_grid` 依輸入通道數決定走灰階還是 RGB 畫布；V8 的潛碼平面放大到影像邊長，
+彩色資料集複製成三通道才疊得起來，欄標籤依 z_ch 產生（z_ch = 12 就有 12 欄）。`figure_ids` 依標記的 `study` 決定：
+先導目錄只有 V2，研究目錄畫整個 V 系列。
+
+### 18.7 重現：`reproduce.sh --dataset cifar10_b2`
+
+同樣七個階段，工作目錄換成 `runs/cifar10_b2/`，`GENLAB_DATASET` 仍是 `cifar10`（`--dataset` 的值是執行目錄的名字）。
+`train` 階段是六個配方 × 三個種子、沒有預算探針；`matrix` 是 150 格。judge 的 checkpoint 與參考 JSON 由先導複製而來
+（同一個特徵空間），其中 `loss_floors.json` 在換成 z_ch = 12 的自編碼器之後重算。
+

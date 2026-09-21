@@ -7,7 +7,8 @@ MNIST 上的生成模型實作：一個 DDPM 基準，加四個單一變因軸�
 與階段規劃是 `plan.md`（它是規範文件）；Phase 8 的提案、查證與作者的決定是 `plan-vae-gan.md`；
 每個數字怎麼來、當時怎麼解讀，全部在 `CHANGELOG.md`。Phase 11 在分支 `cifar10-pilot` 上用一個訓練種子
 在 CIFAR-10 上跑先導，問這套研究值不值得在自然影像上重做；它的輸出全部在 `runs/cifar10/`，繼續條件事先訂在
-`plan.md` §4.7 第 7 項，MNIST 的紀錄一份都不動。
+`plan.md` §4.7 第 7 項，MNIST 的紀錄一份都不動。Phase 12 依那個先導的結果，在 `runs/cifar10_b2/` 用三個訓練種子、
+兩倍訓練預算把同一套矩陣重做一次，並在主表裡報告這個設計分得開多大的差距（`plan.md` §4.7 第 8 項的 MRD）。
 
 ## 設計：一個基準、四個軸向、一次只換一個變因；Phase 8 另加兩個家族
 
@@ -104,12 +105,14 @@ uv run python scripts/rescore.py --list | --dry-run | --run | --missing | --chec
 uv run python scripts/train_cost.py --list | --dry-run | --run | --missing [--filter GLOB]   # Phase 10：訓練 FLOPs 與前後有錨點的受控短跑
 uv run python scripts/figures.py [--only ID]                                  # V 系列圖，figures/figures_log.json
 uv run python scripts/aggregate.py                                            # results/tables/*、F 系列圖、figures/index.html、本檔的兩個區塊
-bash scripts/reproduce.sh [--dry-run] [--from STAGE] [--dataset cifar10]   # Phase 11：--dataset cifar10 在 runs/cifar10/ 裡跑先導
+bash scripts/reproduce.sh [--dry-run] [--from STAGE] [--dataset cifar10|cifar10_b2]   # CIFAR-10：先導在 runs/cifar10/、三種子研究在 runs/cifar10_b2/
 uv run pytest [-m "not smoke"]
 ```
 
-Phase 11 的先導用同一批腳本，工作目錄換成 `runs/cifar10/`（那裡的 `dataset.json` 標記資料集是 CIFAR-10），
-並設 `GENLAB_DATASET=cifar10`：在錯的目錄裡執行時腳本直接報錯，而不是讀 MNIST、覆寫 MNIST 的紀錄。例如：
+CIFAR-10 用同一批腳本，工作目錄換成 `runs/cifar10/`（先導）或 `runs/cifar10_b2/`（三種子研究），
+由那裡的 `dataset.json` 標記資料集、期別（`study`）與訓練預算倍數（`budget_multiplier`）；
+並設 `GENLAB_DATASET=cifar10`：在錯的目錄裡執行時腳本直接報錯，而不是讀 MNIST、覆寫 MNIST 的紀錄。
+兩個執行目錄分開的理由是 cell id 不帶預算——同一個目錄裡，1× 的格位會被當成 2× 的沿用。例如：
 
 ```
 cd runs/cifar10
@@ -230,9 +233,10 @@ bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 單次超過 2 GPU-小時的執行（整個矩陣就是）依 `plan.md` §2.4 第 2 條要先跑 `run_matrix.py --dry-run`
 再取得成本許可。
 
-Phase 11 的先導另有自己的一條指令：`bash scripts/reproduce.sh --dataset cifar10 [--dry-run] [--from STAGE]`，
-七個階段 `env → reference → ae → train → matrix → figures → aggregate`，全部在 `runs/cifar10/` 裡跑；
-`reference` 不含 `--binarise`（先導的 E 是高斯似然），`train` 先訓練種子 0 的六個網路，再依序接續三個預算探針。
+CIFAR-10 另有自己的指令：`bash scripts/reproduce.sh --dataset cifar10|cifar10_b2 [--dry-run] [--from STAGE]`，
+七個階段 `env → reference → ae → train → matrix → figures → aggregate`，分別在 `runs/cifar10/` 與 `runs/cifar10_b2/` 裡跑；
+`reference` 不含 `--binarise`（CIFAR-10 的 E 是高斯似然）。先導的 `train` 先訓練種子 0 的六個網路，再依序接續三個預算探針；
+研究的 `train` 是六個配方 × 三個種子，從零訓練到標記檔寫的預算，沒有預算探針。
 
 版控裡有三類紀錄不是 `reproduce.sh` 產生的，重跑它既不會重建也不會覆寫它們：`cvae_cb_pixel` 三個種子的 k = 1000 似然
 （它還是 E 的主設定時算的，消融只算 k = 100）；`results/phase8/ablation/superseded_lambda/` 的 λ 成像紀錄（CB 列改存
@@ -266,7 +270,7 @@ bash scripts/reproduce.sh --dry-run
 - 任何兩個變因的組合（潛空間裡的 DiT、DiT 配 Flow Matching、SD3 式的整合）。
 - Phase 8 的四個設定（E、F、F0、C-link）以外的 VAE 與 GAN：2013 年 MLP VAE 的複刻（E0）、Stacked MNIST 的 mode 計數、birthday paradox 支撐集估計、Parzen window 似然、更大的或 ResNet 的 GAN；學習的變異數、其他雜訊排程、高階 ODE 解算器、協定裡 η > 0 的 DDIM。Phase 9 的特徵空間穩健性紀錄是作者核准的例外（`plan.md` §4.7 第 6 項）：它們在本倉庫訓練的空間裡重打分已存的集合，自成一張表，不改任何協定欄位。
 - 感知或對抗式的自編碼器損失、VQ 潛碼。
-- Inception FID、DINO 或 CLIP 特徵、任何預訓練網路；其他資料集或解析度（Phase 11 的 CIFAR-10 先導是作者 2026-09-16 核准的例外）。
+- Inception FID、DINO 或 CLIP 特徵、任何預訓練網路；其他資料集或解析度（Phase 11 的 CIFAR-10 先導與 Phase 12 的三種子研究是作者 2026-09-16 與 09-18 核准的例外）。
 - 逐模型的超參數調整；混合精度的訓練或取樣。
 - 超出 `plan.md` §3.2、§4.7、§4.10、§5 所列的指標、圖、腳本或文件。
 - 發布：沒有 remote、授權或 release。
@@ -285,6 +289,8 @@ bash scripts/reproduce.sh --dry-run
 | Phase 10 的原始紀錄：每個配方的 FLOPs 計數與短跑、每一批短跑的錨點 | `results/train_cost/flops/`、`results/train_cost/timing/`、`results/train_cost/batches/` |
 | Phase 11：CIFAR-10 先導表（參考值與閘門、先導格位、預算探針、三條繼續條件、方向檢查、三種子研究的外推）與先導的檢視頁 | `runs/cifar10/results/tables/pilot.{md,csv}`、`runs/cifar10/figures/index.html` |
 | Phase 11 的原始紀錄：先導格位、訓練摘要、參考值；決定資料集的標記檔 | `runs/cifar10/results/`、`runs/cifar10/dataset.json` |
+| Phase 12：CIFAR-10 三種子研究的主表（mean ± std、MRD、未銳利化操作點、軸向 C 的資訊上限）與檢視頁 | `runs/cifar10_b2/results/tables/main_table.{md,csv}`、`runs/cifar10_b2/figures/index.html` |
+| Phase 12 的原始紀錄：150 格、18 個網路的訓練摘要、兩個自編碼器的閘門比較、參考值；標記檔另記期別與預算倍數 | `runs/cifar10_b2/results/`、`runs/cifar10_b2/dataset.json` |
 | 不屬於任何矩陣、依「不刪只搬」保留的舊紀錄 | `results/phase8/ablation/superseded_lambda/`、`results/phase8/archive/`、`figures/archive/` |
 | 單一格位的所有原始數字 | `results/cells/{cell_id}.json` |
 | 訓練摘要與損失曲線 | `results/train/*.json` |

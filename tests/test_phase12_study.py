@@ -174,9 +174,15 @@ def _study_cell(directory, model: str, sampler: str, steps: int, knob: str, valu
         "w": cell.w, "train_seed": seed, "valid": True,
         "metadata": {"git_commit": "0" * 40, "config": {"train": {"epochs": epochs}, "data": {"name": "cifar10"}}},
         "generation": {"generation_seconds": 1.0, "nonfinite_count": 0, "max_abs": 1.0},
-        "tstr": {"accuracy": tstr}, "trts": {"accuracy": 0.9},
+        # `train_accuracy` 是 F1 最後一個面板（泛化落差）要用的，真實格位一定有；
+        # 合成資料少了它會讓 `build_f_series` 在研究目錄的端到端測試裡爆掉。
+        "tstr": {"accuracy": tstr, "train_accuracy": tstr + 0.2,
+                 "per_class": [tstr] * 10, "confusion": [[1 if i == j else 0 for j in range(10)] for i in range(10)]},
+        "trts": {"accuracy": 0.9, "per_class": [0.9] * 10, "confusion": [[1 if i == j else 0 for j in range(10)] for i in range(10)]},
         "features": {"fd": fd, "prdc": {"density": 1.0, "coverage": 0.9, "precision": 0.9, "recall": 0.8}},
-        "memorization": {"mem_rate": 0.01},
+        # `hist` 是 F7（最近鄰距離直方圖）要用的，同樣是真實格位一定有的欄位。
+        "memorization": {"mem_rate": 0.01, "tau": 4.185, "min_dist": 5.0, "median_dist": 9.0,
+                         "hist": [0] * 64, "hist_max": 16.0},
         "efficiency": {"params": 1000, "gflops_forward": 1.0, "nfe": cell.nfe, "train_seconds": 100.0,
                        "gen_seconds": 1.0, "gen_seconds_per_image": 1e-4},
     })
@@ -269,6 +275,33 @@ def test_study_aggregate_writes_the_main_table_and_a_page_whose_links_resolve(st
     assert "CIFAR-10 三種子研究" in page and "96 epoch" in page
     for link in re.findall(r'(?:href|src)="([^"]+)"', page):
         assert (Path("figures") / link).exists(), link
+
+
+def test_the_budget_probe_figure_reads_the_pilot_directory_and_skips_when_it_is_absent(study_dir, tmp_path) -> None:
+    """F11 是唯一跨執行目錄讀取的圖：先導目錄不在就跳過，在的話才畫。
+
+    釘住「跳過」這一半特別重要：`build_f_series` 在倉庫根目錄（MNIST）也會呼叫它，
+    而那裡沒有 `../cifar10/`，一個沒防呆的 producer 會讓 MNIST 的 `aggregate.py` 整個掛掉。
+    """
+    from genlab.utils import write_json
+
+    aggregate = load_script("aggregate")
+    assert aggregate.make_f11([]) is None  # 先導目錄不存在
+
+    pilot_cells = tmp_path.parent / "cifar10" / "results" / "cells"
+    for base in ("ddpm_unet_pixel", "ddpm_dit_pixel"):
+        for suffix, tstr in (("", 0.62), ("_b2", 0.66), ("_b4", 0.69)):
+            for w in (1.0, 2.0):
+                write_json(pilot_cells / f"{base}{suffix}-ddim50-w{w}-s0.json", {
+                    "cell_id": f"{base}{suffix}-ddim50-w{w}-s0", "model": f"{base}{suffix}", "valid": True,
+                    "tstr": {"accuracy": tstr}, "features": {"fd": 10.0}})
+    for seed, tstr in zip(TRAIN_SEEDS, (0.700, 0.706, 0.694)):
+        for w in (1.0, 2.0):
+            _study_cell(study_dir, "ddpm_unet_pixel", "ddim", 50, "w", w, seed, tstr=tstr)
+    record = aggregate.make_f11(aggregate.load_cells())
+    assert record["figure_id"] == "F11" and (study_dir / "figures" / record["file"]).exists()
+    assert "runs/cifar10/results/cells/" in record["caption"]
+    assert len(record["series"]) == 4  # 兩個模型 × 兩個 w
 
 
 def test_the_axis_c_ceiling_row_appears_when_the_gate_fails(study_dir) -> None:

@@ -116,34 +116,40 @@ def labelled_grid(
     col_title: str = "",
     row_title: str = "",
 ) -> Path:
-    """把 (rows·cols, 1, H, W) 的影像排成帶座標軸標籤的一張圖。
+    """把 (rows·cols, C, H, W) 的影像排成帶座標軸標籤的一張圖（C = 1 灰階或 3 彩色）。
 
-    為什麼不用 `utils.save_image_grid`：那一層是原生 28 px、不放大、也沒有文字能力，
+    為什麼不用 `utils.save_image_grid`：那一層是原生解析度、不放大、也沒有文字能力，
     對 V1／V2／V3 這種純網格剛好，但 V4 的七個 w、V6 的十一個時間步，
-    沒有標籤根本讀不出來——而 28 px 的格子裡塞不進任何字。
+    沒有標籤根本讀不出來——而 28 或 32 px 的格子裡塞不進任何字。
 
     做法是把整批影像先拼成一張大圖再 `imshow`，標籤放在座標軸上。
     `interpolation="nearest"` 保證放大時不會插值，看到的仍然是原始像素。
+
+    通道數由輸入決定（Phase 12）：MNIST 是 1、CIFAR-10 是 3。灰階走 `cmap="gray"`、
+    彩色走 (H, W, 3) 的 RGB 畫布；兩者的留白都是同一個灰，格線看起來才一樣。
     """
     array = images.detach().cpu().float().add(1.0).div(2.0).clamp(0.0, 1.0).numpy()
-    array = array[:, 0]  # 灰階，去掉通道維
-    height, width = array.shape[-2:]
+    channels = array.shape[1]
+    if channels == 1:
+        array = array[:, 0]  # 灰階，去掉通道維
+    else:
+        array = array.transpose(0, 2, 3, 1)  # (N, C, H, W) → (N, H, W, C)，matplotlib 的 RGB 排法
+    height, width = array.shape[1:3]
 
     pad = 1
-    canvas = np.full(
-        (rows * (height + pad) + pad, cols * (width + pad) + pad), 0.35, dtype=np.float32
-    )
+    shape = (rows * (height + pad) + pad, cols * (width + pad) + pad)
+    canvas = np.full(shape if channels == 1 else (*shape, channels), 0.35, dtype=np.float32)
     for index in range(min(rows * cols, array.shape[0])):
         r, c = divmod(index, cols)
         top = pad + r * (height + pad)
         left = pad + c * (width + pad)
         canvas[top : top + height, left : left + width] = array[index]
 
-    # 每格約 0.32 吋：28 px 的圖放大到看得清楚，整張又不會大到幾 MB。
+    # 每格約 0.32 吋：原生 28／32 px 的圖放大到看得清楚，整張又不會大到幾 MB。
     fig_w = max(cols * 0.34 + 1.1, 3.0)
     fig_h = max(rows * 0.34 + 0.9, 2.0)
     fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=160)
-    ax.imshow(canvas, cmap="gray", vmin=0.0, vmax=1.0, interpolation="nearest")
+    ax.imshow(canvas, cmap="gray" if channels == 1 else None, vmin=0.0, vmax=1.0, interpolation="nearest")
 
     ax.set_xticks([pad + c * (width + pad) + width / 2 for c in range(cols)])
     ax.set_xticklabels(col_labels, fontsize=7)
@@ -162,6 +168,20 @@ def labelled_grid(
     fig.savefig(path, bbox_inches="tight", facecolor="white")
     plt.close(fig)
     return path
+
+
+def pixel_shape(profile: Profile) -> tuple[int, int, int]:
+    """像素空間裡一張影像的形狀 (C, H, W)：MNIST 是 (1, 28, 28)、CIFAR-10 是 (3, 32, 32)。
+
+    Phase 12 之前這些數字寫死在每個 producer 裡（V 系列只在 MNIST 上跑過），
+    研究目錄要畫整個 V 系列時它們會讓 `reshape` 直接炸掉。
+    """
+    return (profile.data.channels, profile.data.image_size, profile.data.image_size)
+
+
+def noise_shape(profile: Profile, wrapper) -> tuple[int, int, int]:
+    """取樣器吃的形狀：潛空間模型是包裝給的 `latent_shape`，其餘就是像素形狀。"""
+    return wrapper.latent_shape if wrapper else pixel_shape(profile)
 
 
 def quantised(samples: torch.Tensor) -> torch.Tensor:
@@ -278,7 +298,7 @@ def _guidance_sweep(model_name, model, schedule, wrapper, profile: Profile, devi
     steps = profile.figures.vis_steps
     # 潛空間的取樣在 (4, 7, 7) 上進行；同一個圖用種子在兩個空間會抽出不同形狀的噪音，
     # caption 依 §4.10 規則 3 要說明這件事。
-    sample_shape = wrapper.latent_shape if wrapper else (profile.unet.in_channels, 28, 28)
+    sample_shape = noise_shape(profile, wrapper)
     shape = (10, *sample_shape)
 
     noise = figure_noise("V4", shape, device)
@@ -297,7 +317,7 @@ def _guidance_sweep(model_name, model, schedule, wrapper, profile: Profile, devi
             out = wrapper.decode(out)
         columns.append(quantised(out).cpu())
     # 列 = 類別、欄 = w，所以要沿著列把七個結果交錯起來。
-    stacked = torch.stack(columns, dim=1).reshape(-1, 1, 28, 28)
+    stacked = torch.stack(columns, dim=1).reshape(-1, *pixel_shape(profile))
 
     path = FIGURES_DIR / f"guidance_visual_{model_name}.png"
     labelled_grid(
@@ -349,7 +369,7 @@ def _trajectory(model_name, model, schedule, wrapper, profile: Profile, device) 
         return _flow_trajectory(model_name, model, profile, device)
 
     total = schedule.num_timesteps
-    sample_shape = wrapper.latent_shape if wrapper else (profile.unet.in_channels, 28, 28)
+    sample_shape = noise_shape(profile, wrapper)
     shape = (10, *sample_shape)
 
     noise = figure_noise("V6", shape, device)
@@ -374,7 +394,7 @@ def _trajectory(model_name, model, schedule, wrapper, profile: Profile, device) 
     columns = [
         quantised(wrapper.decode(captured[t]) if wrapper else captured[t]).cpu() for t in wanted
     ]
-    stacked = torch.stack(columns, dim=1).reshape(-1, 1, 28, 28)
+    stacked = torch.stack(columns, dim=1).reshape(-1, *pixel_shape(profile))
 
     path = FIGURES_DIR / f"trajectory_{model_name}.png"
     labelled_grid(
@@ -410,7 +430,7 @@ def _flow_trajectory(model_name, model, profile: Profile, device) -> dict:
     只在**走完一步之後**才回報，所以起點永遠不會經過那個鉤子。
     """
     steps = V6_FLOW_STEPS
-    shape = (10, profile.unet.in_channels, 28, 28)
+    shape = (10, *pixel_shape(profile))
     noise = figure_noise("V6", shape, device)
     labels = torch.arange(10, device=device)
 
@@ -429,7 +449,7 @@ def _flow_trajectory(model_name, model, profile: Profile, device) -> dict:
     )
 
     columns = [quantised(captured[k]).cpu() for k in wanted]
-    stacked = torch.stack(columns, dim=1).reshape(-1, 1, 28, 28)
+    stacked = torch.stack(columns, dim=1).reshape(-1, *pixel_shape(profile))
 
     path = FIGURES_DIR / f"trajectory_{model_name}.png"
     labelled_grid(
@@ -480,7 +500,7 @@ def make_v5(profile: Profile, device: torch.device, smoke: bool) -> dict:
     flow_model, _, _ = load_trained("fm_unet_pixel", profile, device, smoke)
     steps_grid = list(profile.evaluation.step_grid)
     rows = 5
-    shape = (rows, profile.unet.in_channels, 28, 28)
+    shape = (rows, *pixel_shape(profile))
 
     noise = figure_noise("V5", shape, device)
     labels = torch.arange(rows, device=device)
@@ -552,7 +572,7 @@ def make_v10(profile: Profile, device: torch.device, smoke: bool) -> dict:
     flow_model, _, _ = load_trained("fm_unet_pixel", profile, device, smoke)
     steps = profile.figures.vis_steps
     rows, cols = 5, 8
-    shape = (rows, profile.unet.in_channels, 28, 28)
+    shape = (rows, *pixel_shape(profile))
 
     pair = figure_noise("V10", (2, *shape[1:]), device)
     labels = torch.arange(rows, device=device)
@@ -753,7 +773,7 @@ def make_v3(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         "figure_id": "V3",
         "axis": "shared",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
-        "inputs": ["data/MNIST", "generated/"],
+        "inputs": [f"data/{profile.data.name.upper()}", "generated/"],
         "sampler": "stored",
         "caption": (
             "V3 真實對生成。由上而下依序是：" + "、".join(labels) + "。"
@@ -856,7 +876,7 @@ def make_v12(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
             "figure_id": "V12",
             "axis": cell["axis"],
             "file": path.relative_to(FIGURES_DIR).as_posix(),
-            "inputs": [f"results/cells/{cell['cell_id']}.json", "data/MNIST"],
+            "inputs": [f"results/cells/{cell['cell_id']}.json", f"data/{profile.data.name.upper()}"],
             "sampler": f"{cell['sampler']}{cell['steps']}",
             "caption": (
                 f"V12 最接近訓練集的 16 對（{cell['cell_id']}）。上排是生成影像、"
@@ -893,14 +913,14 @@ def make_v7(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     steps = profile.figures.vis_steps
     rows = 20  # 10 個類別 × 2 張
     labels = torch.arange(10, device=device).repeat_interleave(2)
-    pixel_shape = (rows, profile.unet.in_channels, 28, 28)
-    pixel_noise = figure_noise("V7", pixel_shape, device)
+    pixel_batch = (rows, *pixel_shape(profile))
+    pixel_noise = figure_noise("V7", pixel_batch, device)
 
     columns = []
     for name in order:
         model, schedule, wrapper = loaded[name]
         if wrapper is None:
-            x_init, shape = pixel_noise, pixel_shape
+            x_init, shape = pixel_noise, pixel_batch
         else:
             shape = (rows, *wrapper.latent_shape)
             x_init = figure_noise("V7", shape, device)
@@ -913,7 +933,7 @@ def make_v7(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         columns.append(quantised(out).cpu())
 
     # 一列四張（四個模型），共 20 列。
-    stacked = torch.stack(columns, dim=1).reshape(-1, 1, 28, 28)
+    stacked = torch.stack(columns, dim=1).reshape(-1, *pixel_shape(profile))
     path = FIGURES_DIR / "same_noise_models.png"
     save_image_grid(stacked, path, nrow=len(order))
 
@@ -1057,31 +1077,35 @@ def make_v8(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     # 誤差用共用色階（§4.10 的 V8）：逐張正規化會讓「哪一類重建得比較差」消失。
     error_scaled = (error / error.max().clamp_min(1e-8)) * 2.0 - 1.0
 
-    # 潛碼通道：7×7 用最近鄰放大到 28×28，逐通道 min–max。
+    # 潛碼通道：用最近鄰放大到影像大小（MNIST 7→28、CIFAR-10 8→32），逐通道 min–max。
+    # 彩色資料集要把單通道的潛碼平面複製成三通道，否則與影像疊不起來（`torch.stack` 要求同形狀）。
+    image_channels, side, _ = pixel_shape(profile)
     channels = []
     for c in range(latents.shape[1]):
         plane = latents[:, c : c + 1]
         lo = plane.amin(dim=(1, 2, 3), keepdim=True)
         hi = plane.amax(dim=(1, 2, 3), keepdim=True)
         normalised = (plane - lo) / (hi - lo).clamp_min(1e-8) * 2.0 - 1.0
-        channels.append(F.interpolate(normalised, size=(28, 28), mode="nearest"))
+        upscaled = F.interpolate(normalised, size=(side, side), mode="nearest")
+        channels.append(upscaled if image_channels == 1 else upscaled.repeat(1, image_channels, 1, 1))
 
     columns = [quantised(originals), quantised(reconstruction), error_scaled, *channels]
-    stacked = torch.stack([c.cpu() for c in columns], dim=1).reshape(-1, 1, 28, 28)
+    stacked = torch.stack([c.cpu() for c in columns], dim=1).reshape(-1, *pixel_shape(profile))
 
+    latent_side = latents.shape[-1]
     path = FIGURES_DIR / "ae_reconstruction.png"
     labelled_grid(
         stacked, path, rows=10, cols=len(columns),
-        col_labels=["original", "recon", "|error|", "z0", "z1", "z2", "z3"],
+        col_labels=["original", "recon", "|error|", *[f"z{c}" for c in range(latents.shape[1])]],
         row_labels=[str(c) for c in range(10)],
-        col_title="autoencoder reconstruction and latent channels (7x7, nearest upscale)",
+        col_title=f"autoencoder reconstruction and latent channels ({latent_side}x{latent_side}, nearest upscale)",
         row_title="class",
     )
     return [{
         "figure_id": "V8",
         "axis": "C",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
-        "inputs": [str(path_ae), "data/MNIST"],
+        "inputs": [str(path_ae), f"data/{profile.data.name.upper()}"],
         "sampler": "none",
         "caption": (
             "V8 自編碼器的重建（每類一張真實測試影像）。欄位依序是原圖、重建、絕對誤差（共用色階）、"
