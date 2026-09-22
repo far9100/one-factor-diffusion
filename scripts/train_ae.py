@@ -179,11 +179,17 @@ def run_gate(model: Autoencoder, profile, device, train_seed: int) -> tuple[int,
         )
     print(f"重建影像的 FD : {reconstruction_fd:.4f}（judge 空間，對真實測試集；real-vs-real 的地板見 metric_sanity）")
 
-    print(f"重建後的 TSTR   : {gate_tstr:.4f}   真實天花板 {ceiling['accuracy_mean']:.4f}   差 {tstr_gap:+.2f} pp（門檻 1.0）")
-    print(f"judge 讀重建影像: {judge_accuracy:.4f}   讀真實影像 {judge_reference:.4f}   差 {judge_gap:+.2f} pp（門檻 0.5）")
+    # 門檻由 profile 給（Phase 13 起）：MNIST 是 1.0／0.5，CIFAR-10 當主資料集時 TSTR 放寬到 1.5、
+    # judge 那一項只記錄（§4.9 Phase 13 第 3 點：CIFAR-10 的 judge 只有約 0.82，那一項帶著 judge 自己的誤差）。
+    ae_cfg = profile.ae_train
+    tstr_ok = tstr_gap <= ae_cfg.gate_tstr_pp
+    judge_ok = judge_gap <= ae_cfg.gate_judge_pp
+    print(f"重建後的 TSTR   : {gate_tstr:.4f}   真實天花板 {ceiling['accuracy_mean']:.4f}   差 {tstr_gap:+.2f} pp（門檻 {ae_cfg.gate_tstr_pp}）")
+    print(f"judge 讀重建影像: {judge_accuracy:.4f}   讀真實影像 {judge_reference:.4f}   差 {judge_gap:+.2f} pp（門檻 {ae_cfg.gate_judge_pp}"
+          + ("" if ae_cfg.gate_judge_enforced else "，只記錄") + "）")
 
-    passed = tstr_gap <= 1.0 and judge_gap <= 0.5
-    enforced = profile.ae_train.enforce_gate
+    passed = tstr_ok and (judge_ok or not ae_cfg.gate_judge_enforced)
+    enforced = ae_cfg.enforce_gate
     print(f"閘門：{'通過' if passed else '未通過'}" + ("" if enforced else "（只記錄、不擋：plan.md §4.7 第 7 項）"))
     stats = {
         "reconstruction_tstr": gate_tstr,
@@ -193,7 +199,10 @@ def run_gate(model: Autoencoder, profile, device, train_seed: int) -> tuple[int,
         "judge_accuracy_on_real": judge_reference,
         "judge_gap_pp": judge_gap,
         "reconstruction_fd": reconstruction_fd,
-        "thresholds_pp": {"tstr": 1.0, "judge": 0.5},
+        "thresholds_pp": {"tstr": ae_cfg.gate_tstr_pp, "judge": ae_cfg.gate_judge_pp},
+        "judge_gap_enforced": bool(ae_cfg.gate_judge_enforced),
+        "tstr_gap_passed": bool(tstr_ok),
+        "judge_gap_passed": bool(judge_ok),
         "passed": bool(passed),
         "enforced": bool(enforced),
         "seed_key": f"ae_gate|s{train_seed}",

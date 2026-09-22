@@ -3886,6 +3886,13 @@ CIFAR10_STUDY_CONFIGURATIONS = [
     ("D: DiT ddim50", "ddpm_dit_pixel", "ddim", 50),
     ("D: DiT ancestral1000", "ddpm_dit_pixel", "ancestral", 1000),
 ]
+# Phase 13 的主表：這個階段只有基準，但**兩個協定取樣器都要有一列**（§4.9 Phase 13 第 4 點）。
+# 之後的階段會把 B／C／D 與兩個家族依同樣的「每個模型兩列」加進來。
+CIFAR10_PRIMARY_ROWS = [
+    ("baseline: ancestral1000", "ddpm_unet_pixel", "ancestral", 1000),
+    ("A: ddim50", "ddpm_unet_pixel", "ddim", 50),
+]
+
 CIFAR10_STUDY_ROWS = CIFAR10_STUDY_CONFIGURATIONS + [
     ("E: VAE", "cvae_bern_pixel_sigma", "prior", 1),
     ("F: GAN", "cgan_sn_pixel", "direct", 1),
@@ -4059,6 +4066,9 @@ def write_study_main_table(cells: list[dict], profile) -> tuple[Path, Path]:
     """CIFAR-10 研究的主表（§4.10 的 Phase 12 段）：九列在 `w_main` 與在 w = 1，三種子的 mean ± std、MRD 欄，
     以及重建閘門沒過時的軸向 C 上限列。混到別期預算的格位會讓這裡直接拒絕出表。"""
     evaluation = profile.evaluation
+    primary = run_marker().study == "primary"
+    table_rows = CIFAR10_PRIMARY_ROWS if primary else CIFAR10_STUDY_ROWS
+    configurations = CIFAR10_PRIMARY_ROWS if primary else CIFAR10_STUDY_CONFIGURATIONS
     mismatch = study_budget_mismatch(valid_cells(cells), profile)
     if mismatch:
         raise SystemExit(
@@ -4066,17 +4076,30 @@ def write_study_main_table(cells: list[dict], profile) -> tuple[Path, Path]:
         )
     TABLES_DIR.mkdir(parents=True, exist_ok=True)
     w_main = evaluation.w_main
-    lines = [
-        f"# CIFAR-10 主表（三個訓練種子；擴散設定 {knob_text('w', w_main)}、"
-        f"E {knob_text('tau', main_knob_value('tau', evaluation))}、F {knob_text('psi', main_knob_value('psi', evaluation))}）",
-        "",
-        f"訓練預算 {profile.train.epochs} 個 epoch（{profile.train.epochs * 390:,} 步），是先導的兩倍（plan.md §4.9 Phase 12 第 2 點）；"
-        "先導的 1× 紀錄留在 `runs/cifar10/`，兩者不混。w 網格走 50 步的確定性取樣器，祖先取樣只在 w = 1 與 "
-        f"{knob_text('w', w_main)}，所以潛空間與 DiT 各有兩列。",
-        "",
-    ]
-    rows = main_table_rows(cells, w_main, evaluation, CIFAR10_STUDY_ROWS, CIFAR10_STUDY_COLUMNS)
-    unsharpened = main_table_rows(cells, 1.0, evaluation, CIFAR10_STUDY_CONFIGURATIONS, CIFAR10_STUDY_COLUMNS)
+    if primary:
+        lines = [
+            f"# CIFAR-10 主表（Phase 13，CIFAR-10 為主資料集；三個訓練種子；{knob_text('w', w_main)}）",
+            "",
+            f"訓練預算 {profile.train.epochs} 個 epoch（{profile.train.epochs * 390:,} 步），judge 的門檻與自編碼器的重建閘門"
+            "都依 CIFAR-10 重訂並且會擋（plan.md §4.9 Phase 13）。每個設定有兩列：50 步的確定性取樣器與 1000 步的取樣器，"
+            "同一組權重、同一個操作點，兩列的差就是軸向 A。",
+            "",
+            "與 Phase 11／12 的數字相比時：TSTR 與 `mem_rate` 不經過 judge，可直接比較；TRTS、FD 與 PRDC 經過 judge，"
+            "而這個目錄的 judge 是重訓的，只能近似比較。",
+            "",
+        ]
+    else:
+        lines = [
+            f"# CIFAR-10 主表（三個訓練種子；擴散設定 {knob_text('w', w_main)}、"
+            f"E {knob_text('tau', main_knob_value('tau', evaluation))}、F {knob_text('psi', main_knob_value('psi', evaluation))}）",
+            "",
+            f"訓練預算 {profile.train.epochs} 個 epoch（{profile.train.epochs * 390:,} 步），是先導的兩倍（plan.md §4.9 Phase 12 第 2 點）；"
+            "先導的 1× 紀錄留在 `runs/cifar10/`，兩者不混。w 網格走 50 步的確定性取樣器，祖先取樣只在 w = 1 與 "
+            f"{knob_text('w', w_main)}，所以潛空間與 DiT 各有兩列。",
+            "",
+        ]
+    rows = main_table_rows(cells, w_main, evaluation, table_rows, CIFAR10_STUDY_COLUMNS)
+    unsharpened = main_table_rows(cells, 1.0, evaluation, configurations, CIFAR10_STUDY_COLUMNS)
     seeds = max((row["n"] for row in rows), default=0)
     # MRD 直接放在 mean ± std 底下（§4.7 第 8 項「主表在 mean ± std 旁報 MRD」）：
     # 它是每個指標一個值、不是每一列一個值，所以是表格最後一列而不是一欄。
@@ -4086,7 +4109,7 @@ def write_study_main_table(cells: list[dict], profile) -> tuple[Path, Path]:
         for title, _, spec in CIFAR10_STUDY_COLUMNS
     ] + ["—"] * len(MAIN_SINGLE)
     # `unsharpened=False`：未銳利化那張表在下面自己畫（§6 的七個擴散設定），這裡只要主表與參考列。
-    lines += main_table_body(cells, w_main, evaluation, CIFAR10_STUDY_ROWS, unsharpened=False,
+    lines += main_table_body(cells, w_main, evaluation, table_rows, unsharpened=False,
                              columns=CIFAR10_STUDY_COLUMNS, footer_rows=[mrd_row])
     lines += [
         "", f"## 未銳利化操作點（{knob_text('w', 1.0)}）", "",
@@ -4148,7 +4171,7 @@ def build_study_index(cells: list[dict], profile) -> str:
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         "<title>genlab CIFAR-10 研究</title>",
         f"<style>{STYLE}</style></head><body>",
-        f"<h1>genlab：CIFAR-10 三種子研究（Phase 12，預算 {profile.train.epochs} epoch）</h1>",
+        f"<h1>genlab：CIFAR-10{'（主資料集，Phase 13）' if run_marker().study == 'primary' else ' 三種子研究（Phase 12）'}，預算 {profile.train.epochs} epoch</h1>",
         f'<p class="meta">commit <code>{esc(git_commit())}</code>．產生於 {esc(utc_timestamp())}．'
         "本頁由 <code>scripts/aggregate.py</code> 從這個執行目錄的 <code>results/</code> 產生，請勿手動編輯。</p>",
         pilot_progress_paragraph(cells, profile),
@@ -4217,7 +4240,8 @@ def main() -> int:
     # 先導目錄寫先導表，`study = main` 的研究目錄寫三種子的主表。
     marker = run_marker()
     if marker.dataset == "cifar10":
-        return study_main(args.smoke) if marker.study == "main" else pilot_main(args.smoke)
+        # `main`（Phase 12）與 `primary`（Phase 13）共用同一條輸出路徑，只有列組與標題不同。
+        return study_main(args.smoke) if marker.study in ("main", "primary") else pilot_main(args.smoke)
 
     print("=== 設定 ===")
     print(f"argv    : {' '.join(sys.argv)}")

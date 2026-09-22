@@ -6,7 +6,8 @@
 #   bash scripts/reproduce.sh --dry-run     # 只列出各階段的指令與估時，不執行
 #   bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 #   bash scripts/reproduce.sh --dataset cifar10 [--dry-run] [--from STAGE]      # Phase 11 的先導，在 runs/cifar10/ 裡跑
-#   bash scripts/reproduce.sh --dataset cifar10_b2 [--dry-run] [--from STAGE]   # Phase 12 的三種子研究，在 runs/cifar10_b2/ 裡跑
+#   bash scripts/reproduce.sh --dataset cifar10_b2 [--dry-run] [--from STAGE]      # Phase 12 的三種子研究，在 runs/cifar10_b2/ 裡跑
+#   bash scripts/reproduce.sh --dataset cifar10_primary [--dry-run] [--from STAGE] # Phase 13：CIFAR-10 當主資料集，在 runs/cifar10_primary/ 裡跑
 #
 # 本檔不含任何計算，只是 §3.4 那些指令的固定順序。續跑的語意沿用各腳本自己的：
 # run_matrix.py 跳過已有 JSON 的格位（§2.4 第 3 條，永不覆寫）；train.py、train_vae.py 與
@@ -66,7 +67,7 @@ FROM=env
 ARGV="$0 $*"
 
 usage() {
-  echo "用法：bash scripts/reproduce.sh [--dry-run] [--from STAGE] [--dataset mnist|cifar10|cifar10_b2]；STAGE 在 MNIST 是 ${MNIST_STAGES[*]} 之一，在 cifar10 與 cifar10_b2 是 ${PILOT_STAGES[*]} 之一" >&2
+  echo "用法：bash scripts/reproduce.sh [--dry-run] [--from STAGE] [--dataset mnist|cifar10|cifar10_b2|cifar10_primary]；STAGE 在 MNIST 是 ${MNIST_STAGES[*]} 之一，其餘是 ${PILOT_STAGES[*]} 之一" >&2
 }
 
 while [ $# -gt 0 ]; do
@@ -85,7 +86,7 @@ done
 # 資料集本身都是 CIFAR-10，所以兩者都 export GENLAB_DATASET=cifar10。
 case "$DATASET" in
   mnist) STAGES=("${MNIST_STAGES[@]}"); SCRIPTS=scripts; SRC=src ;;
-  cifar10|cifar10_b2)
+  cifar10|cifar10_b2|cifar10_primary)
     STAGES=("${PILOT_STAGES[@]}"); SCRIPTS=../../scripts; SRC=../../src
     if [ ! -f "runs/$DATASET/dataset.json" ]; then
       echo "缺少 runs/$DATASET/dataset.json（plan.md §3.2 的標記檔）" >&2
@@ -159,6 +160,18 @@ elif stage == "reference":
 elif stage == "ae":
     seconds = (load("results/train/ae_s0.json") or {}).get("ae_train_seconds")
     print(f"  估時：{fmt(seconds)}（實測），再加一次 floors 約 1 分" if seconds else "  估時：無紀錄（計畫的量級是幾分鐘）")
+elif stage == "train" and dataset == "cifar10_primary":
+    from genlab import registry
+
+    runs = [("ddpm_unet_pixel", s) for s in (0, 1, 2)]
+    total, count = 0.0, 0
+    for name, seed in runs:
+        data = load(registry.train_summary_path(name, seed)) or {}
+        if data.get("total_seconds"):
+            total += data["total_seconds"]
+            count += 1
+    tail = "" if count == len(runs) else "（其餘沒有紀錄；開跑前以 dry run 的估時為準）"
+    print(f"  估時：{count}/{len(runs)} 個基準網路有紀錄，合計 {fmt(total)}{tail}")
 elif stage == "train" and dataset == "cifar10_b2":
     from genlab import registry
 
@@ -347,6 +360,14 @@ stage_train() {
     local entry
     for entry in "${PILOT_RUNS[@]}"; do
       train_one "${entry% *}" 0 "${entry#* }"
+    done
+    return
+  fi
+  if [ "$DATASET" = cifar10_primary ]; then
+    # Phase 13：這個階段只有基準，三個種子（plan.md §6 的 Phase 13 矩陣）。
+    local seed
+    for seed in "${SEEDS[@]}"; do
+      train_one ddpm_unet_pixel "$seed" results/train
     done
     return
   fi

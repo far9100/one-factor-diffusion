@@ -139,6 +139,24 @@ def test_cifar10_b2_dry_run_lists_the_study_runs_in_the_study_directory() -> Non
         assert f"--model {probe} " not in train and f"跳過 {probe} " not in train, train
 
 
+def test_cifar10_primary_dry_run_lists_only_the_baseline_training() -> None:
+    """Phase 13（plan.md §5 Phase 13 任務 2）：主資料集目錄是同樣七個階段，訓練只有基準的三個種子。
+
+    釘住「只有基準」：這個階段刻意不含其他五個配方，抄 `cifar10_b2` 的 18 次訓練會讓 ETA 與實際差六倍。
+    """
+    result = _dry_run("--dataset", "cifar10_primary")
+    assert result.returncode == 0, result.stderr
+    positions = [result.stdout.find(f"：{stage} ===") for stage in PILOT_STAGES]
+    assert all(p >= 0 for p in positions) and positions == sorted(positions), result.stdout
+    assert "runs/cifar10_primary" in result.stdout
+    train = result.stdout[result.stdout.find("：train ==="):result.stdout.find("：matrix ===")]
+    for seed in (0, 1, 2):
+        assert (f"--model ddpm_unet_pixel --train-seed {seed}" in train) or (f"跳過 ddpm_unet_pixel s{seed}" in train), train
+    for other in ("fm_unet_pixel", "ddpm_unet_latent", "ddpm_dit_pixel", "cvae_bern_pixel_sigma", "cgan_sn_pixel"):
+        assert other not in train, train
+    assert "/12 格有紀錄" in result.stdout  # Phase 13 的矩陣是 12 格
+
+
 def test_cifar10_rejects_mnist_only_stages_and_unknown_datasets() -> None:
     result = _dry_run("--dataset", "cifar10", "--from", "baselines")
     assert result.returncode != 0 and "baselines" in result.stderr

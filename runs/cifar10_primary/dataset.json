@@ -1,0 +1,1 @@
+{"dataset": "cifar10", "study": "primary", "budget_multiplier": 4, "ae_z_channels": 12}

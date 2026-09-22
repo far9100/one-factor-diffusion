@@ -56,7 +56,9 @@ DATASETS = ("mnist", "cifar10")
 # Phase 12（plan.md §3.2、§4.9）：同一個資料集可以有兩個執行目錄——先導（1× 預算）與研究（2×）。
 # 標記檔多帶這兩個欄位，因為 **cell id 不帶預算**：兩期在同一個目錄裡會有 14 個同名的格位，
 # 而 §2.4 第 3 條是「已有 JSON 就跳過」，於是 2× 的主表會安靜地沿用 1× 的格位。
-STUDIES = ("pilot", "main")
+# Phase 13 再加第三個：`primary` 是「CIFAR-10 當主資料集」的目錄，它的預算與 judge 都與 Phase 12 不同，
+# 格位不能與 `main` 混（同樣是因為 cell id 不帶預算，也不帶 judge）。
+STUDIES = ("pilot", "main", "primary")
 
 
 @dataclass(frozen=True)
@@ -274,12 +276,19 @@ class AETrainConfig:
 
     `enforce_gate`：重建閘門（§5 Phase 3 任務 2）沒過時腳本以非零結束。Phase 11 的先導把它關掉，
     閘門的數字照樣寫進訓練摘要，由作者判定（plan.md §4.7 第 7 項）。
+
+    兩個門檻（pp）本來寫死在 `train_ae.py` 裡，Phase 13 搬到這裡：MNIST 的 1.0／0.5 是為「讀真實影像有 99 %
+    的 judge」寫的，CIFAR-10 的 judge 只有約 0.82，judge 那一項帶著 judge 自己的誤差（§4.9 Phase 13 第 3 點）。
+    `gate_judge_enforced` 因此可以單獨關掉：TSTR 那一項照擋，judge 那一項只記錄。
     """
 
     batch_size: int = 128
     epochs: int = 30
     lr: float = 1e-3
     enforce_gate: bool = True
+    gate_tstr_pp: float = 1.0
+    gate_judge_pp: float = 0.5
+    gate_judge_enforced: bool = True
 
 
 @dataclass(frozen=True)
@@ -712,6 +721,27 @@ def cifar10_profile(budget_multiplier: int = 1, ae_z_channels: int | None = None
     )
 
 
+def cifar10_primary_profile(budget_multiplier: int = 4, ae_z_channels: int | None = 12) -> Profile:
+    """Phase 13：CIFAR-10 當主資料集的 profile（plan.md §4.9 Phase 13）。
+
+    與 `cifar10_profile()` 的差別只有四件事，全部是「不再沿用 MNIST 的值」：
+    1. 預算預設 4 倍（74,880 步、192 個 epoch），由標記檔的 `budget_multiplier` 給。
+    2. judge 的門檻由 MNIST 的 99.0 % 改成 **0.80 並且會擋**——0.80 是由 Phase 11 同配方實測的 0.8224
+       事先訂下的，judge 明顯變差時要停下來，而不是安靜地換掉特徵空間。
+    3. 自編碼器的重建閘門**會擋**，TSTR 差的門檻放寬到 1.5 pp，judge 差那一項只記錄。
+    4. 潛碼通道數預設 12（Phase 12 任務 3(b) 的決定）。
+
+    其餘（網路、optimizer、無增強、EMA、評估常數、`w_main`、`mem_hist_max`）一律沿用。
+    """
+    base = cifar10_profile(budget_multiplier, ae_z_channels)
+    return replace(
+        base,
+        name=f"cifar10_primary_b{budget_multiplier}",
+        judge=replace(base.judge, min_test_accuracy=0.80, enforce_min_accuracy=True),
+        ae_train=replace(base.ae_train, enforce_gate=True, gate_tstr_pp=1.5, gate_judge_enforced=False),
+    )
+
+
 def cifar10_smoke_profile() -> Profile:
     """CIFAR-10 形狀的冒煙設定：smoke profile 的每一個縮小規則照舊，只換形狀並關掉自編碼器的閘門（冒煙打不到）。"""
     base = with_dataset_shapes(smoke_profile(), CIFAR10_DATA)
@@ -724,6 +754,8 @@ def get_profile(smoke: bool) -> Profile:
     if marker.dataset == "cifar10":
         if smoke:
             return cifar10_smoke_profile()
+        if marker.study == "primary":
+            return cifar10_primary_profile(marker.budget_multiplier, marker.ae_z_channels)
         return cifar10_profile(marker.budget_multiplier, marker.ae_z_channels)
     return smoke_profile() if smoke else default_profile()
 

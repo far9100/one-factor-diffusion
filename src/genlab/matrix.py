@@ -441,11 +441,32 @@ def memorization_split_seed() -> int:
 def build_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
     """工作目錄的矩陣（plan.md §3.2 的標記決定）：倉庫根目錄是 §6 的主矩陣（`build_main_matrix`），
     CIFAR-10 的先導目錄是 `build_pilot_matrix`，CIFAR-10 且 `study = main` 的目錄是 Phase 12 的
-    `build_cifar10_study_matrix`。執行、盤點與彙整都讀這一個。"""
+    `build_cifar10_study_matrix`，`study = primary` 的目錄是 Phase 13 的 `build_cifar10_primary_matrix`。
+    執行、盤點與彙整都讀這一個。"""
     marker = run_marker()
     if marker.dataset == "cifar10":
+        if marker.study == "primary":
+            return build_cifar10_primary_matrix(evaluation)
         return build_cifar10_study_matrix(evaluation) if marker.study == "main" else build_pilot_matrix(evaluation)
     return build_main_matrix(evaluation)
+
+
+def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
+    """Phase 13 的 12 格（plan.md §6），三個訓練種子，寫到 `runs/cifar10_primary/results/cells/`。
+
+    這個階段只有基準：`ddpm_unet_pixel` 在**兩個協定取樣器**（DDIM-50 與祖先 1000 步）、
+    w = 1 與 w_main 上各三個種子。兩個取樣器並列是 §4.9 Phase 13 第 4 點的決定——同一組權重上，
+    50 步確定性取樣與 1000 步隨機取樣是軸向 A，主表兩列都要有。
+
+    w 網格、步數網格與其餘三個軸向、兩個家族不在這個階段，之後的階段會擴充這張表。
+    """
+    cfg = evaluation if evaluation is not None else get_profile(False).evaluation
+    cells: list[Cell] = []
+    for sampler, steps in (("ddim", PILOT_STEPS), ("ancestral", cfg.ancestral_steps)):
+        for w in (1.0, cfg.w_main):
+            for train_seed in TRAIN_SEEDS:
+                cells.append(Cell("ddpm_unet_pixel", sampler, steps, w, train_seed))
+    return cells
 
 
 def build_main_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
