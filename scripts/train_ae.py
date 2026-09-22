@@ -283,6 +283,11 @@ def main() -> int:
             loss, parts = ae_loss(recon, images, mu, logvar, profile.ae.beta_kl)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
+            # 梯度裁剪（Phase 13）：`None` 是既有行為，不裁剪——MNIST 與 Phase 11／12 的自編碼器都是那樣訓練的。
+            # 這個配方在 30 個 epoch 裡會偶發地被單一批次的巨大梯度打飛（見 CHANGELOG 2026-09-22-05），
+            # 擴散網路一直都裁在 1.0，所以 Phase 13 的 profile 補上同一個值。
+            if cfg.grad_clip is not None:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
             optimizer.step()
             losses.append(parts["loss"])
         elapsed = time.perf_counter() - epoch_start

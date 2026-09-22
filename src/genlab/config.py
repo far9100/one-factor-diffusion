@@ -280,6 +280,12 @@ class AETrainConfig:
     兩個門檻（pp）本來寫死在 `train_ae.py` 裡，Phase 13 搬到這裡：MNIST 的 1.0／0.5 是為「讀真實影像有 99 %
     的 judge」寫的，CIFAR-10 的 judge 只有約 0.82，judge 那一項帶著 judge 自己的誤差（§4.9 Phase 13 第 3 點）。
     `gate_judge_enforced` 因此可以單獨關掉：TSTR 那一項照擋，judge 那一項只記錄。
+
+    `grad_clip`：`None` 是既有行為（不裁剪），MNIST 與 Phase 11／12 的紀錄都是這樣訓練的。Phase 13 的第一次
+    執行在第 26 個 epoch 發散（損失 5.78 → 1.5e13、KL 3,385 → 17,070，重建 TSTR 掉到 0.3724），而 Phase 12
+    的同一份配方在第 22 個 epoch 也爆過一次（87.26）只是回復了——差別只有 GPU 的非確定性。擴散網路一直都用
+    `TrainConfig.grad_clip = 1.0`，自編碼器沒有裁剪是不一致而不是設計，所以 Phase 13 的 profile 補上同一個值
+    （作者 2026-09-22 核准）。目標函式（β_kl）、學習率與 epoch 數都不動。
     """
 
     batch_size: int = 128
@@ -289,6 +295,7 @@ class AETrainConfig:
     gate_tstr_pp: float = 1.0
     gate_judge_pp: float = 0.5
     gate_judge_enforced: bool = True
+    grad_clip: float | None = None
 
 
 @dataclass(frozen=True)
@@ -728,7 +735,8 @@ def cifar10_primary_profile(budget_multiplier: int = 4, ae_z_channels: int | Non
     1. 預算預設 4 倍（74,880 步、192 個 epoch），由標記檔的 `budget_multiplier` 給。
     2. judge 的門檻由 MNIST 的 99.0 % 改成 **0.80 並且會擋**——0.80 是由 Phase 11 同配方實測的 0.8224
        事先訂下的，judge 明顯變差時要停下來，而不是安靜地換掉特徵空間。
-    3. 自編碼器的重建閘門**會擋**，TSTR 差的門檻放寬到 1.5 pp，judge 差那一項只記錄。
+    3. 自編碼器的重建閘門**會擋**，TSTR 差的門檻放寬到 1.5 pp，judge 差那一項只記錄；
+       訓練加上 `grad_clip = 1.0`（與擴散網路相同），因為這個配方在 30 個 epoch 裡會偶發地發散。
     4. 潛碼通道數預設 12（Phase 12 任務 3(b) 的決定）。
 
     其餘（網路、optimizer、無增強、EMA、評估常數、`w_main`、`mem_hist_max`）一律沿用。
@@ -738,7 +746,8 @@ def cifar10_primary_profile(budget_multiplier: int = 4, ae_z_channels: int | Non
         base,
         name=f"cifar10_primary_b{budget_multiplier}",
         judge=replace(base.judge, min_test_accuracy=0.80, enforce_min_accuracy=True),
-        ae_train=replace(base.ae_train, enforce_gate=True, gate_tstr_pp=1.5, gate_judge_enforced=False),
+        ae_train=replace(base.ae_train, enforce_gate=True, gate_tstr_pp=1.5, gate_judge_enforced=False,
+                         grad_clip=1.0),
     )
 
 
