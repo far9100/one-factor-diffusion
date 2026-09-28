@@ -30,6 +30,7 @@
 # Phase 13 加了 --dataset cifar10_primary（plan.md §3.2、§4.9 Phase 13）：同樣七個階段，工作目錄換成 runs/cifar10_primary/，
 # 標記檔的 study=primary、budget_multiplier=4；judge 與每一份參考值在那個目錄重訓、重算，judge 的門檻與自編碼器的
 # 重建閘門會讓腳本以非零結束；train 在 Phase 13 只有基準的三個種子，矩陣是 12 格。
+# Phase 14 在同一個目錄加上 Flow Matching 與 DiT：train 是三個配方 × 三個種子（PRIMARY_MODELS），矩陣是 36 格。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Windows 上 Python 被導向管線時預設用 ANSI 代碼頁寫 stdout，中文會變成另一種編碼；
@@ -64,6 +65,9 @@ STUDY_RUNS=(
   "cvae_bern_pixel_sigma results/phase8/ablation/train"
   "cgan_sn_pixel results/train"
 )
+# Phase 13 起的主資料集（runs/cifar10_primary/）：矩陣用到的配方，各三個種子。Phase 13 是基準，Phase 14 加 Flow Matching 與 DiT；
+# 與 matrix.build_cifar10_primary_matrix 的模型一致（測試釘住）。
+PRIMARY_MODELS=(ddpm_unet_pixel fm_unet_pixel ddpm_dit_pixel)
 DATASET=mnist
 DRY_RUN=0
 FROM=env
@@ -165,8 +169,11 @@ elif stage == "ae":
     print(f"  估時：{fmt(seconds)}（實測），再加一次 floors 約 1 分" if seconds else "  估時：無紀錄（計畫的量級是幾分鐘）")
 elif stage == "train" and dataset == "cifar10_primary":
     from genlab import registry
+    from genlab.matrix import build_matrix
 
-    runs = [("ddpm_unet_pixel", s) for s in (0, 1, 2)]
+    # 要訓練的網路由這個目錄的矩陣決定（Phase 13 是基準，Phase 14 加 Flow Matching 與 DiT），不在這裡另列一份
+    names = list(dict.fromkeys(cell.model for cell in build_matrix()))
+    runs = [(name, s) for name in names for s in (0, 1, 2)]
     total, count = 0.0, 0
     for name, seed in runs:
         data = load(registry.train_summary_path(name, seed)) or {}
@@ -174,7 +181,7 @@ elif stage == "train" and dataset == "cifar10_primary":
             total += data["total_seconds"]
             count += 1
     tail = "" if count == len(runs) else "（其餘沒有紀錄；開跑前以 dry run 的估時為準）"
-    print(f"  估時：{count}/{len(runs)} 個基準網路有紀錄，合計 {fmt(total)}{tail}")
+    print(f"  估時：{count}/{len(runs)} 個主資料集網路有紀錄，合計 {fmt(total)}{tail}")
 elif stage == "train" and dataset == "cifar10_b2":
     from genlab import registry
 
@@ -367,10 +374,12 @@ stage_train() {
     return
   fi
   if [ "$DATASET" = cifar10_primary ]; then
-    # Phase 13：這個階段只有基準，三個種子（plan.md §6 的 Phase 13 矩陣）。
-    local seed
-    for seed in "${SEEDS[@]}"; do
-      train_one ddpm_unet_pixel "$seed" results/train
+    # Phase 13 的基準與 Phase 14 的軸向 B、D，各三個種子（plan.md §6 的主資料集矩陣）。
+    local model seed
+    for model in "${PRIMARY_MODELS[@]}"; do
+      for seed in "${SEEDS[@]}"; do
+        train_one "$model" "$seed" results/train
+      done
     done
     return
   fi

@@ -452,20 +452,29 @@ def build_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
 
 
 def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
-    """Phase 13 的 12 格（plan.md §6），三個訓練種子，寫到 `runs/cifar10_primary/results/cells/`。
+    """Phase 13 起的主資料集矩陣（plan.md §6），三個訓練種子，寫到 `runs/cifar10_primary/results/cells/`。
 
-    這個階段只有基準：`ddpm_unet_pixel` 在**兩個協定取樣器**（DDIM-50 與祖先 1000 步）、
-    w = 1 與 w_main 上各三個種子。兩個取樣器並列是 §4.9 Phase 13 第 4 點的決定——同一組權重上，
-    50 步確定性取樣與 1000 步隨機取樣是軸向 A，主表兩列都要有。
+    每個擴散設定都在**兩個協定取樣器**上（§4.9 Phase 13 第 4 點）：它那一族的 50 步確定性取樣器（DDIM-50；
+    Flow Matching 是 Euler-50）與 1000 步的取樣器（祖先取樣走完 T = 1000；Flow Matching 用同樣步數的 Euler），
+    w = 1 與 w_main 各三個種子。同一組權重上兩個取樣器的差，在基準的權重上就是軸向 A。
 
-    w 網格、步數網格與其餘三個軸向、兩個家族不在這個階段，之後的階段會擴充這張表。
+    順序固定、只往後附加：Phase 13 的基準 12 格在前（它們已有 JSON，`run_matrix.py` 靠 id 跳過，id 與位置都不能動），
+    Phase 14 的 Flow Matching（軸向 B）與 DiT（軸向 D）各 12 格接在後面，共 36 格。
+    w 網格、步數網格、軸向 C 與兩個家族不在這兩個階段，之後的階段會往後擴充這張表。
     """
     cfg = evaluation if evaluation is not None else get_profile(False).evaluation
+    long_steps = cfg.ancestral_steps  # 協定是 T = 1000；冒煙設定的 T 較小，Flow Matching 的 Euler 跟著用同一個步數
+    families = (
+        ("ddpm_unet_pixel", (("ddim", PILOT_STEPS), ("ancestral", long_steps))),  # Phase 13：基準（兩者之差是軸向 A）
+        ("fm_unet_pixel", (("euler", PILOT_STEPS), ("euler", long_steps))),       # Phase 14：軸向 B
+        ("ddpm_dit_pixel", (("ddim", PILOT_STEPS), ("ancestral", long_steps))),   # Phase 14：軸向 D
+    )
     cells: list[Cell] = []
-    for sampler, steps in (("ddim", PILOT_STEPS), ("ancestral", cfg.ancestral_steps)):
-        for w in (1.0, cfg.w_main):
-            for train_seed in TRAIN_SEEDS:
-                cells.append(Cell("ddpm_unet_pixel", sampler, steps, w, train_seed))
+    for model, samplers in families:
+        for sampler, steps in samplers:
+            for w in (1.0, cfg.w_main):
+                for train_seed in TRAIN_SEEDS:
+                    cells.append(Cell(model, sampler, steps, w, train_seed))
     return cells
 
 

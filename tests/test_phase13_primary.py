@@ -82,9 +82,12 @@ def test_both_gates_are_reopened_with_cifar10_thresholds(primary_dir) -> None:
 
 
 def test_the_primary_matrix_is_the_twelve_baseline_cells(primary_dir) -> None:
-    """§6 的 Phase 13 矩陣：一個模型 × 兩個協定取樣器 × w ∈ {1, w_main} × 三個種子。"""
-    cells = build_cifar10_primary_matrix(get_profile(False).evaluation)
-    assert len(cells) == 12 == len(build_matrix(get_profile(False).evaluation))
+    """§6 的 Phase 13 矩陣：一個模型 × 兩個協定取樣器 × w ∈ {1, w_main} × 三個種子。
+
+    Phase 14 把軸向 B 與 D 接在後面（總數由 `test_phase14_axes.py` 釘住），這裡看的是 Phase 13 那 12 格。
+    """
+    cells = build_cifar10_primary_matrix(get_profile(False).evaluation)[:12]
+    assert build_matrix(get_profile(False).evaluation)[:12] == cells
     assert {c.model for c in cells} == {"ddpm_unet_pixel"}
     assert {(c.sampler, c.steps) for c in cells} == {("ddim", 50), ("ancestral", 1000)}
     assert {c.w for c in cells} == {1.0, 2.0}
@@ -95,7 +98,7 @@ def test_the_primary_matrix_is_the_twelve_baseline_cells(primary_dir) -> None:
 
 def test_primary_cell_ids_collide_with_phase12_which_is_why_it_has_its_own_directory(primary_dir) -> None:
     """Phase 13 的 12 個 id 全部也在 Phase 12 的矩陣裡——預算與 judge 都不同，所以必須分目錄。"""
-    primary = {c.cell_id for c in build_cifar10_primary_matrix(get_profile(False).evaluation)}
+    primary = {c.cell_id for c in build_cifar10_primary_matrix(get_profile(False).evaluation)[:12]}
     study = {c.cell_id for c in build_cifar10_study_matrix(cifar10_profile(2, 12).evaluation)}
     assert primary <= study and len(primary) == 12
     assert get_profile(False).train.epochs != cifar10_profile(2, 12).train.epochs
@@ -116,10 +119,10 @@ def test_the_older_directories_are_untouched(tmp_path, monkeypatch) -> None:
 
 
 def test_the_main_table_uses_both_sampler_rows(primary_dir) -> None:
-    """§4.9 Phase 13 第 4 點：主表每個設定兩列（50 步與 1000 步），不是 Phase 12 的九列。"""
+    """§4.9 Phase 13 第 4 點：主表每個設定兩列（50 步與 1000 步），不是 Phase 12 的九列；基準的兩列在最前面。"""
     aggregate = load_script("aggregate")
-    assert [label for label, *_ in aggregate.CIFAR10_PRIMARY_ROWS] == ["baseline: ancestral1000", "A: ddim50"]
-    assert all(model == "ddpm_unet_pixel" for _, model, _, _ in aggregate.CIFAR10_PRIMARY_ROWS)
+    assert [label for label, *_ in aggregate.CIFAR10_PRIMARY_ROWS[:2]] == ["baseline: ancestral1000", "A: ddim50"]
+    assert all(model == "ddpm_unet_pixel" for _, model, _, _ in aggregate.CIFAR10_PRIMARY_ROWS[:2])
 
 
 def _primary_cell(directory, sampler: str, steps: int, w: float, seed: int, *, tstr: float) -> None:
