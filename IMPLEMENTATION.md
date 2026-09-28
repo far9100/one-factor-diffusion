@@ -1,7 +1,8 @@
 # genlab 程式細節與訓練流程
 
 本文件走讀倉庫裡的每一個模組與腳本，說明四個擴散網路是怎麼被程式訓練出來、
-怎麼取樣、怎麼被評估成 108 格的結果（v1.0）；Phase 8 的 VAE 與 GAN、Phase 9 的穩健性與收尾整理見第 16 節。它與其他三份文件的分工：
+怎麼取樣、怎麼被評估成 108 格的結果（v1.0）；Phase 8 的 VAE 與 GAN、Phase 9 的穩健性與收尾整理見第 16 節，
+Phase 11 的 CIFAR-10 先導、Phase 12 的三種子研究與 Phase 13 起的主資料集見第 17 到 19 節。它與其他三份文件的分工：
 
 | 文件 | 角色 |
 |---|---|
@@ -1587,6 +1588,10 @@ F 系列各圖讀什麼（`valid_cells()` 先排除 `valid: false`）：
    儲存後，續跑時先 `.to("cpu")` 再 `set_state`；`peak_vram_bytes` 在 CPU 上是 None。
 10. **`end_timestamp`** 在 Phase 7 之前寫出的 108 格 JSON 落在評估之前（約提早 40 秒），
     `build_cell_report` 已修，但依 §2.4 第 3 條不為時間戳重跑格位（CHANGELOG `-74`）。
+11. **MRD 的 t 值**（Phase 12 起）：plan.md §4.7 第 8 項寫 MRD = t(0.975, 2n − 2)·s·√(2/n)（n = 3 時 2.27 s），
+    `aggregate.minimum_resolvable_difference` 在主表裡用的是合併 s 的自由度（各列 n − 1 的和），所以 Phase 12 的主表標
+    自由度 32、Phase 13 的標 8；`T_975` 只列到自由度 20，超過時取自由度 20 的 2.086（自由度 32 的正確值約 2.037，
+    MRD 因此偏保守約 2.4 %）。兩點都等作者決定，程式與已產生的表維持原樣。
 
 ---
 
@@ -1890,3 +1895,50 @@ V 系列原本寫死 MNIST 的 (1, 28, 28)（先導只畫 V2，所以沒暴露�
 `train` 階段是六個配方 × 三個種子、沒有預算探針；`matrix` 是 150 格。judge 的 checkpoint 與參考 JSON 由先導複製而來
 （同一個特徵空間），其中 `loss_floors.json` 在換成 z_ch = 12 的自編碼器之後重算。
 
+
+## 19. Phase 13 的增補：CIFAR-10 成為主資料集
+
+Phase 13 不再讓 CIFAR-10 沿用 MNIST 的協定：訓練預算、judge 的門檻、自編碼器的重建閘門與取樣器協定都改由 CIFAR-10 的
+量測訂出（plan.md §4.9 Phase 13），基準 DDPM 在第三個執行目錄 `runs/cifar10_primary/` 從零重訓。倉庫根目錄（MNIST）、
+先導目錄與 Phase 12 研究目錄的每一個行為都不變。本節只描述程式行為，量測值在 `runs/cifar10_primary/results/` 與 CHANGELOG。
+
+### 19.1 標記檔的第三個期別：`config.STUDIES`、`get_profile`
+
+`study` 的合法值多一個 `primary`。`get_profile()` 看到 `dataset = cifar10` 且 `study = primary` 時回傳
+`cifar10_primary_profile(budget_multiplier, ae_z_channels)`，其餘分派照舊。新目錄的標記檔是
+`{"dataset": "cifar10", "study": "primary", "budget_multiplier": 4, "ae_z_channels": 12}`，`data/` 是指向先導目錄的 junction
+（同一份下載好的 CIFAR-10，不重下）。為什麼又要一個目錄：Phase 13 的 12 個 cell id 全部也在 Phase 12 的研究矩陣裡——
+cell id 不帶預算，也不帶 judge——同一個目錄會讓 4× 的執行在「已有 JSON 就跳過」的規則下沿用 2× 的格位；
+`tests/test_phase13_primary.py` 把這 12 個相撞的 id 釘成測試。標記檔要用 Python 寫：PowerShell 的
+`Out-File -Encoding utf8` 會帶 BOM，`json.loads` 直接失敗。
+
+### 19.2 Phase 13 的 profile：`config.cifar10_primary_profile`
+
+由 `cifar10_profile()` 出發，只改四件事：預算預設 4 倍（192 個 epoch、74,880 步，GAN 的更新數同樣放大）；judge 的
+`min_test_accuracy` 改成 0.80 並且 `enforce_min_accuracy = True`；自編碼器的重建閘門重新打開（TSTR 差的門檻 1.5 pp 會擋，
+judge 差只記錄）；自編碼器訓練加上 `grad_clip = 1.0`。潛碼通道數預設 12。profile 的 `name` 是 `cifar10_primary_b4`，
+每份紀錄的 `metadata.config` 自己說得出是哪一期。網路、optimizer、EMA、評估常數、`w_main` 與 `mem_hist_max` 都沿用。
+
+### 19.3 自編碼器的閘門門檻進設定、梯度裁剪：`AETrainConfig`、`scripts/train_ae.py`
+
+`AETrainConfig` 多四個欄位：`gate_tstr_pp`、`gate_judge_pp`、`gate_judge_enforced` 與 `grad_clip`。`train_ae.py` 不再寫死
+1.0／0.5 pp，閘門讀設定判定；摘要的 `gate` 區塊另記 `judge_gap_enforced`、`tstr_gap_passed` 與 `judge_gap_passed`，
+哪一半沒過看得出來。judge 差可以單獨不擋，是因為 CIFAR-10 的 judge 讀真實影像本身只有八成多，擋那一項說的是 judge
+而不是自編碼器。`grad_clip` 是 `None` 時不裁剪——MNIST 與 Phase 11、12 的自編碼器都是這樣訓練的，那些紀錄逐位元不變；
+Phase 13 的 profile 設 1.0，與擴散網路的 `TrainConfig.grad_clip` 相同。第一次訓練在第 26 個 epoch 發散
+（CHANGELOG `2026-09-22-05`），那一次的摘要留在 `results/phase13/ae_diverged_no_grad_clip.json`，不被覆寫。
+
+### 19.4 基準矩陣與每個設定兩列的主表：`matrix.build_cifar10_primary_matrix`、`aggregate.CIFAR10_PRIMARY_ROWS`
+
+矩陣是 §6 的 12 格：`ddpm_unet_pixel` 在 DDIM-50 與祖先取樣 1000 步兩個取樣器、w ∈ {1, w_main}、三個種子。
+`build_matrix()` 依標記分派（倉庫根目錄 153、先導 22、研究 150、主資料集 12）。`aggregate.py` 讓 `primary` 與 `main`
+走同一條 `study_main()`，差別只有列組、標題與說明：`CIFAR10_PRIMARY_ROWS` 每個設定兩列（1000 步與 50 步），同一組權重上
+兩列的差是取樣器；表頭寫明 TSTR 與 `mem_rate` 不經過 judge、可與 Phase 11／12 直接比較，TRTS、FD 與 PRDC 經過重訓的
+judge、只能近似比較；未銳利化那一節的說明依期別寫，主資料集的表只有擴散設定。MRD 與 Phase 12 相同（§18.4），
+合併的自由度是列數乘上種子數減一。F11（預算探針）只在 `study = main` 的目錄畫。
+
+### 19.5 重現：`reproduce.sh --dataset cifar10_primary`
+
+同樣七個階段，工作目錄換成 `runs/cifar10_primary/`，`GENLAB_DATASET` 仍是 `cifar10`。`reference` 在這個目錄重訓 judge、
+重算每一份參考值（不從別的目錄複製），judge 的 0.80 與自編碼器的 TSTR 閘門會讓腳本以非零結束；`train` 在 Phase 13
+只訓練基準的三個種子，估時依那三個網路的摘要算；`matrix` 是 12 格。

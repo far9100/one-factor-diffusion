@@ -27,6 +27,9 @@
 # Phase 12 加了 --dataset cifar10_b2（plan.md §3.2、§4.9）：同樣七個階段，工作目錄換成 runs/cifar10_b2/，
 # 資料集仍是 CIFAR-10，差別在標記檔的 study=main 與 budget_multiplier=2 —— 六個配方 × 三個種子、沒有預算探針，
 # 矩陣是 150 格。judge 與參考值是從先導目錄複製過來的（§4.9），這個階段重跑會用同樣的種子重新產生它們。
+# Phase 13 加了 --dataset cifar10_primary（plan.md §3.2、§4.9 Phase 13）：同樣七個階段，工作目錄換成 runs/cifar10_primary/，
+# 標記檔的 study=primary、budget_multiplier=4；judge 與每一份參考值在那個目錄重訓、重算，judge 的門檻與自編碼器的
+# 重建閘門會讓腳本以非零結束；train 在 Phase 13 只有基準的三個種子，矩陣是 12 格。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Windows 上 Python 被導向管線時預設用 ANSI 代碼頁寫 stdout，中文會變成另一種編碼；

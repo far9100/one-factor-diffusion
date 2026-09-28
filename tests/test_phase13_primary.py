@@ -120,3 +120,42 @@ def test_the_main_table_uses_both_sampler_rows(primary_dir) -> None:
     aggregate = load_script("aggregate")
     assert [label for label, *_ in aggregate.CIFAR10_PRIMARY_ROWS] == ["baseline: ancestral1000", "A: ddim50"]
     assert all(model == "ddpm_unet_pixel" for _, model, _, _ in aggregate.CIFAR10_PRIMARY_ROWS)
+
+
+def _primary_cell(directory, sampler: str, steps: int, w: float, seed: int, *, tstr: float) -> None:
+    """一格合成的主資料集格位：`write_study_main_table` 讀得到的欄位，預算是 Phase 13 的 192 個 epoch。"""
+    from genlab.matrix import Cell
+    from genlab.utils import write_json
+
+    cell = Cell("ddpm_unet_pixel", sampler, steps, w, seed)
+    identity = [[1 if i == j else 0 for j in range(10)] for i in range(10)]
+    write_json(directory / "results/cells" / f"{cell.cell_id}.json", {
+        "cell_id": cell.cell_id, "model": cell.model, "axis": cell.axis, "sampler": sampler, "steps": steps,
+        "w": w, "train_seed": seed, "valid": True,
+        "metadata": {"git_commit": "0" * 40, "config": {"train": {"epochs": 192}, "data": {"name": "cifar10"}}},
+        "generation": {"generation_seconds": 1.0, "nonfinite_count": 0, "max_abs": 1.0},
+        "tstr": {"accuracy": tstr, "train_accuracy": tstr + 0.2, "per_class": [tstr] * 10, "confusion": identity},
+        "trts": {"accuracy": 0.9, "per_class": [0.9] * 10, "confusion": identity},
+        "features": {"fd": 5.0, "prdc": {"density": 1.0, "coverage": 0.9, "precision": 0.9, "recall": 0.8}},
+        "memorization": {"mem_rate": 0.01, "tau": 4.185, "min_dist": 5.0, "median_dist": 9.0, "hist": [0] * 64},
+        "efficiency": {"params": 1000, "gflops_forward": 1.0, "nfe": cell.nfe, "train_seconds": 100.0,
+                       "gen_seconds": 1.0, "gen_seconds_per_image": 1e-4},
+    })
+
+
+def test_the_primary_table_describes_only_the_rows_it_has(primary_dir) -> None:
+    """未銳利化那一節的說明只講這個目錄有的列：Phase 13 任務 6 之前它照抄 Phase 12，提到這裡沒有的 E、F、C-link。"""
+    aggregate = load_script("aggregate")
+    for seed, tstr in zip(TRAIN_SEEDS, (0.700, 0.706, 0.694)):
+        for sampler, steps in (("ddim", 50), ("ancestral", 1000)):
+            for w in (1.0, 2.0):
+                _primary_cell(primary_dir, sampler, steps, w, seed, tstr=tstr)
+    text = aggregate.write_study_main_table(aggregate.load_cells(), get_profile(False))[0].read_text(encoding="utf-8")
+    header = text[:text.index("## 參考列")]
+    unsharpened = text[text.index("## 未銳利化操作點"):text.index("## 可分辨的差距")]
+    assert "baseline: ancestral1000 (n=3)" in unsharpened and "A: ddim50 (n=3)" in unsharpened
+    for absent in ("E 與", "F ψ", "C-link"):
+        assert absent not in unsharpened, absent
+    # 表頭同樣只講有的列，並說明效率欄取的是種子 0 那一格（wall-clock，不是三種子的平均）
+    assert "E（VAE）" not in header and "種子 0" in header
+    assert "192 個 epoch" in text and "| 8 |" in text  # 四列 × 兩個自由度 = 合併的自由度 8

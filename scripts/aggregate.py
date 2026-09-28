@@ -643,13 +643,22 @@ def main_table_body(cells: list[dict], w_main: float, evaluation=None, table_row
     single = MAIN_SINGLE
     rows = main_table_rows(cells, w_main, evaluation, table_rows, columns)
     tau_main, psi_main = main_knob_value("tau", evaluation), main_knob_value("psi", evaluation)
+    # 列組裡有 VAE／GAN（旋鈕不是 w）才講三個旋鈕與家族的尺度；只有擴散設定的表（Phase 13 起的主資料集）不提不存在的列。
+    has_families = any(
+        KNOB_BY_SAMPLER[sampler] != "w" for _, _, sampler, _ in (table_rows if table_rows is not None else MAIN_TABLE_ROWS)
+    )
 
-    lines = [
-        "數字為三個訓練種子的 mean ± std；只有一個種子時不顯示 ±。",
-        f"擴散設定在 {knob_text('w', w_main)} 上；E（VAE）在 {knob_text('tau', tau_main)}、"
-        f"F（GAN）在 {knob_text('psi', psi_main)}（不截斷）上，各是自己家族的未銳利化點。",
-        "三個旋鈕的值不互相比較，比較的是同一套協定下的指標（plan.md §4.2）；E、F 與擴散模型",
-        "不配平參數量，是各自家族的典型規模（§1.2）；訓練預算則相同（§4.5）。",
+    lines = ["數字為三個訓練種子的 mean ± std；只有一個種子時不顯示 ±。"]
+    if has_families:
+        lines += [
+            f"擴散設定在 {knob_text('w', w_main)} 上；E（VAE）在 {knob_text('tau', tau_main)}、"
+            f"F（GAN）在 {knob_text('psi', psi_main)}（不截斷）上，各是自己家族的未銳利化點。",
+            "三個旋鈕的值不互相比較，比較的是同一套協定下的指標（plan.md §4.2）；E、F 與擴散模型",
+            "不配平參數量，是各自家族的典型規模（§1.2）；訓練預算則相同（§4.5）。",
+        ]
+    else:
+        lines += [f"每一列都在 {knob_text('w', w_main)} 上，訓練預算相同（§4.5）。"]
+    lines += [
         "",
         f"指標的注意事項（plan.md §4.7 第 3 項）：FD 與 PRDC 量在本專案自己訓練的 {judge_dataset_name()} 分類器的",
         "256 維特徵空間裡，只在本專案內部可比，**不能**與論文的 Inception-FID 或 DINO 數字比較。",
@@ -4087,6 +4096,9 @@ def write_study_main_table(cells: list[dict], profile) -> tuple[Path, Path]:
             "與 Phase 11／12 的數字相比時：TSTR 與 `mem_rate` 不經過 judge，可直接比較；TRTS、FD 與 PRDC 經過 judge，"
             "而這個目錄的 judge 是重訓的，只能近似比較。",
             "",
+            "參數到生成秒數的效率欄取每一列的第一格（種子 0），不是三個種子的平均；訓練秒數與生成秒數是 wall-clock，"
+            "含同一時段其他程式對 GPU 的佔用（各格的秒數在 `results/cells/` 的 JSON 與 CHANGELOG）。",
+            "",
         ]
     else:
         lines = [
@@ -4111,14 +4123,22 @@ def write_study_main_table(cells: list[dict], profile) -> tuple[Path, Path]:
     # `unsharpened=False`：未銳利化那張表在下面自己畫（§6 的七個擴散設定），這裡只要主表與參考列。
     lines += main_table_body(cells, w_main, evaluation, table_rows, unsharpened=False,
                              columns=CIFAR10_STUDY_COLUMNS, footer_rows=[mrd_row])
-    lines += [
-        "", f"## 未銳利化操作點（{knob_text('w', 1.0)}）", "",
-        f"同一批網路在自己旋鈕的恆等值上（plan.md §4.2）：擴散設定 {knob_text('w', 1.0)}（不做 CFG）、"
-        f"E 與 C-link {knob_text('tau', main_knob_value('tau', evaluation))}、F {knob_text('psi', main_knob_value('psi', evaluation))}（不截斷）。",
-        "上面的主表把擴散設定放在銳利化過的點，這張表把每個家族放回未銳利化點；E 與 F 兩列與主表相同。",
-        "C-link 的 prior 格是無條件取樣，沒有 TSTR／TRTS。",
-        "",
-    ]
+    lines += ["", f"## 未銳利化操作點（{knob_text('w', 1.0)}）", ""]
+    if primary:
+        # 主資料集目錄的表只有擴散設定（§6 的 Phase 13 矩陣），說明不提這個目錄還沒有的 E、F、C-link 列。
+        lines += [
+            f"同一批網路在 {knob_text('w', 1.0)}（不做 CFG，plan.md §4.2 的恆等值）；上面的主表在銳利化過的 "
+            f"{knob_text('w', w_main)}。這張表每個設定同樣是兩列。",
+            "",
+        ]
+    else:
+        lines += [
+            f"同一批網路在自己旋鈕的恆等值上（plan.md §4.2）：擴散設定 {knob_text('w', 1.0)}（不做 CFG）、"
+            f"E 與 C-link {knob_text('tau', main_knob_value('tau', evaluation))}、F {knob_text('psi', main_knob_value('psi', evaluation))}（不截斷）。",
+            "上面的主表把擴散設定放在銳利化過的點，這張表把每個家族放回未銳利化點；E 與 F 兩列與主表相同。",
+            "C-link 的 prior 格是無條件取樣，沒有 TSTR／TRTS。",
+            "",
+        ]
     lines += main_table_grid(unsharpened, CIFAR10_STUDY_COLUMNS, [])
     lines += ["", coverage_recall_note(rows)]
 
