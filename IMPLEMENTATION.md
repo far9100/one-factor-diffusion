@@ -2,7 +2,7 @@
 
 本文件走讀倉庫裡的每一個模組與腳本，說明四個擴散網路是怎麼被程式訓練出來、
 怎麼取樣、怎麼被評估成 108 格的結果（v1.0）；Phase 8 的 VAE 與 GAN、Phase 9 的穩健性與收尾整理見第 16 節，
-Phase 11 的 CIFAR-10 先導、Phase 12 的三種子研究與 Phase 13 起的主資料集見第 17 到 19 節。它與其他三份文件的分工：
+Phase 11 的 CIFAR-10 先導、Phase 12 的三種子研究、Phase 13 起的主資料集與 Phase 14 的軸向 B、D 見第 17 到 20 節。它與其他三份文件的分工：
 
 | 文件 | 角色 |
 |---|---|
@@ -1590,8 +1590,8 @@ F 系列各圖讀什麼（`valid_cells()` 先排除 `valid: false`）：
     `build_cell_report` 已修，但依 §2.4 第 3 條不為時間戳重跑格位（CHANGELOG `-74`）。
 11. **MRD 的 t 值**（Phase 12 起）：plan.md §4.7 第 8 項寫 MRD = t(0.975, 2n − 2)·s·√(2/n)（n = 3 時 2.27 s），
     `aggregate.minimum_resolvable_difference` 在主表裡用的是合併 s 的自由度（各列 n − 1 的和），所以 Phase 12 的主表標
-    自由度 32、Phase 13 的標 8；`T_975` 只列到自由度 20，超過時取自由度 20 的 2.086（自由度 32 的正確值約 2.037，
-    MRD 因此偏保守約 2.4 %）。兩點都等作者決定，程式與已產生的表維持原樣。
+    自由度 32、Phase 13 的標 8、Phase 14 的標 24；`T_975` 只列到自由度 20，超過時取自由度 20 的 2.086（自由度 32 的
+    正確值約 2.037、24 約 2.064，MRD 因此偏保守約 2.4 % 與 1.1 %）。兩點都等作者決定，程式與已產生的表維持原樣。
 
 ---
 
@@ -1942,3 +1942,30 @@ judge、只能近似比較；未銳利化那一節的說明依期別寫，主資
 同樣七個階段，工作目錄換成 `runs/cifar10_primary/`，`GENLAB_DATASET` 仍是 `cifar10`。`reference` 在這個目錄重訓 judge、
 重算每一份參考值（不從別的目錄複製），judge 的 0.80 與自編碼器的 TSTR 閘門會讓腳本以非零結束；`train` 在 Phase 13
 只訓練基準的三個種子，估時依那三個網路的摘要算；`matrix` 是 12 格。
+
+## 20. Phase 14 的增補：軸向 B 與 D 在新協定下
+
+Phase 14 在 Phase 13 的執行目錄裡訓練 Flow Matching 與 DiT（各三個種子，同樣 74,880 步），用它們那一族的兩個協定取樣器
+評估，與基準的兩列並排。沒有新的常數（plan.md §4.9 Phase 14）；Phase 13 的 12 格、MNIST、先導與 Phase 12 的目錄都不動。
+本節只描述程式行為，量測值在 `runs/cifar10_primary/results/` 與 CHANGELOG。
+
+### 20.1 只往後附加的矩陣：`matrix.build_cifar10_primary_matrix`
+
+矩陣由三個「模型 × 兩個取樣器」的族依序組成：基準（DDIM-50、祖先 1000）、Flow Matching（Euler-50、Euler-1000）、DiT
+（DDIM-50、祖先 1000），每個取樣器 w ∈ {1, w_main} × 三個種子，共 36 格。Phase 13 的 12 格仍在最前面、id 與位置都沒變：
+它們已有 JSON，`run_matrix.py` 靠 id 跳過，所以擴充只能往後接，`tests/test_phase14_axes.py` 把前 12 個 id 逐字釘住。
+Flow Matching 的 1000 步取樣器是 1000 個等距 Euler 步（§4.9 Phase 13 第 4 點），步數取 `EvalConfig.ancestral_steps`，
+冒煙設定因此跟著變小；它的 NFE 在 w = 1 是 1000、w = 2 是 2000，與祖先取樣相同。取樣器本身不必改：
+`registry.diffusion_sampler` 的 Euler 本來就從格位讀步數。
+
+### 20.2 主表的六列：`aggregate.CIFAR10_PRIMARY_ROWS`
+
+每個模型兩列，1000 步在前、50 步在後（基準、B、D），列組的 (模型, 取樣器, 步數) 與矩陣一致（測試釘住）。
+同一組權重上兩列的差是取樣器；軸向 B 的比較對象是同步數的基準權重（Euler-50 對 DDIM-50、Euler-1000 對祖先 1000，
+目標、機率路徑與積分器一起換，§1.2），軸向 D 的比較對象是同取樣器的基準。MRD 合併主表與未銳利化兩張表所有有資料的列；
+列數變多之後自由度是 24，超過 `T_975` 列到的 20，程式取 20 的 t 值（第 14 節第 11 條）。
+
+### 20.3 重現：`reproduce.sh --dataset cifar10_primary`
+
+`PRIMARY_MODELS=(ddpm_unet_pixel fm_unet_pixel ddpm_dit_pixel)`：`train` 階段是三個配方 × 三個種子，已有 checkpoint 與摘要
+的跳過（Phase 13 的基準）；估時的網路清單由這個目錄的矩陣決定。`matrix` 是 36 格，Phase 13 的 12 格被跳過。
