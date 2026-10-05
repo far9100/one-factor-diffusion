@@ -1,7 +1,7 @@
 # 訓練設定 E 的類別條件 VAE，並算它的閘門統計量與測試集似然（plan.md §4.4、§4.5、§5 Phase 8 任務 2）。
-"""設定 E（`cvae_bern_pixel`：Bernoulli 配動態二值化）與它的消融變體共用這一支腳本。
+"""設定 E（`cvae_bern_pixel`：Bernoulli 配動態二值化）與它的消融變體共用這一支腳本；CIFAR-10 的 E 是其中高斯似然的變體 `cvae_bern_pixel_sigma`。
 
-訓練走 `training.train()`（§4.5）：同一個預算（batch 128、40 個 epoch、18,720 步）、同一套種子規則，
+訓練走 `training.train()`（§4.5）：同一個預算（batch 128；MNIST 是 40 個 epoch、18,720 步，CIFAR-10 依執行目錄是 48／96／192 個 epoch）、同一套種子規則，
 只換三件事——損失是每張影像的 −ELBO、學習率 1e-3、不裁梯度也不用 EMA（`Profile.vae_train`）。
 `ema_decay = 0` 讓 checkpoint 的 `ema` 就是最終權重，所以 `evaluate.py`、`figures.py` 讀 VAE 的方式
 與讀擴散網路完全相同。變體（`cvae_bern_pixel_dz2`、`cvae_cb_pixel` 等）由登錄表把覆寫套進 profile，
@@ -231,7 +231,7 @@ def main() -> int:
     parser.add_argument("--train-seed", type=int, required=True, choices=list(TRAIN_SEEDS))
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--likelihood", action="store_true", help="對已訓練的 checkpoint 算測試集 ELBO 與 IWAE，不訓練")
-    parser.add_argument("--iwae-k", type=int, default=None, help="IWAE 的樣本數；預設取 profile（正式 1000，開發用 100）")
+    parser.add_argument("--iwae-k", type=int, default=None, help="IWAE 的樣本數；預設取 profile（主設定 1000；E-lik 的變體由 reproduce.sh 傳 100）")
     parser.add_argument("--gate", action="store_true", help="只算閘門 G-E(ii) 的統計量與保險絲並寫回既有的摘要，不訓練")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()

@@ -5,6 +5,8 @@
 生成器 z ∈ R¹²⁸ → FC 256·7·7 → CBN → ReLU → convT 4×4 s2 (128) → CBN → ReLU → convT 4×4 s2 (64) → CBN → ReLU
 → conv 3×3 (1) → tanh；判別器 conv 4×4 s2 (64) → LReLU 0.1 → conv 4×4 s2 (128) → LReLU → conv 3×3 (256) → LReLU
 → 全域平均 φ → ψ(φ) + e_yᵀ V φ，每一個權重（含投影表 V）都做 spectral norm；判別器沒有 BatchNorm。
+上面是 MNIST 的形狀。生成器的起始邊長是影像邊長的四分之一、輸出通道數等於影像的通道數，判別器的輸入通道同理：
+CIFAR-10 是 FC 256·8·8 與 conv 3×3 (3)（Phase 11）。
 
 **Spectral norm 自己寫**（§2.1）：W 攤成 (out, −1) 的矩陣，持久的 u、v 以一輪 power iteration 逼近奇異向量，
 σ = uᵀ W̃ v，W̄ = W / σ。訓練前向每次更新 u、v，eval 不更新；u、v 視為常數，梯度只穿過 W。

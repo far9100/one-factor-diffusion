@@ -6,8 +6,8 @@
 checkpoint 的命名與播種規則——所以 checkpoint 的 `ema` 就是 G-EMA，`load_ema_model(Generator(cfg), path)`
 直接可用，D 與它的優化器放在額外的鍵裡。
 
-預算以 G 的更新數計（18,720，與其他網路的參數更新數相同）；一個 epoch 是 468 次 G 更新，
-n_dis = 2 時恰好是兩遍資料——資料由 `BatchCycler` 供應，用完就重新排列，(order, cursor) 進 checkpoint。
+預算以 G 的更新數計，與其他網路的參數更新數相同（MNIST 是 18,720 次、一個 epoch 468 次；CIFAR-10 一個 epoch 390 次，
+主資料集共 74,880 次）；n_dis = 2 時一個 epoch 恰好是兩遍資料——資料由 `BatchCycler` 供應，用完就重新排列，(order, cursor) 進 checkpoint。
 每次 G 更新：n_dis 次 D 步，各一批真實影像配一批生成影像（生成的標籤用真實批次的標籤），
 再一批新的 z 做 G 步（標籤沿用最後一批真實的）。
 

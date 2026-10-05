@@ -1,7 +1,7 @@
 # 訓練設定 F 的 SN-GAN 與診斷 F0 的 2014 年 MLP GAN（plan.md §4.4、§4.5、§5 Phase 8 任務 3 與 4）。
 """兩代 GAN 與它們的消融變體共用這一支腳本；差別全在 `GANConfig`（`Profile.gan` 與 `Profile.gan2014`）。
 
-迴圈是 `training_gan.train_gan`（§4.5）：預算 18,720 次 G 更新、一個 epoch 468 次、n_dis 次 D 步配一次 G 步、
+迴圈是 `training_gan.train_gan`（§4.5）：預算以 G 的更新數計（MNIST 是 18,720 次、一個 epoch 468 次；CIFAR-10 一個 epoch 390 次）、n_dis 次 D 步配一次 G 步、
 G-EMA、每個 epoch 一次 FD 探針（judge 的特徵空間、2,000 張、固定的 z），結束前重算 EMA 生成器的
 standing statistics。checkpoint 的 `ema` 是 G-EMA（F0 沒有 EMA 時就是最終權重），所以 `evaluate.py`
 與 `figures.py` 讀 GAN 的方式與讀其他網路完全相同。

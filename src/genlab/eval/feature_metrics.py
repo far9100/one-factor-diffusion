@@ -10,8 +10,9 @@
 recall／coverage 問「真實資料的每個區域都有生成樣本嗎」（多樣性）。模式崩潰會讓
 precision 上升而 coverage 下降，這個特徵在 FD 上看不出來。
 
-§4.7 的告誡照抄一次：這是 MNIST 專屬、由本專案自己訓練的分類器導出的特徵空間，
-數字只在本專案內部可比，**不能**與論文上的 Inception-FID 或 DINO 數字相提並論。
+§4.7 的告誡照抄一次：這是由本專案自己訓練的分類器導出的特徵空間，而且綁在訓練它的資料集上
+（根目錄是 MNIST 的 judge，CIFAR-10 的執行目錄各用自己那裡的 judge），
+數字只在本專案、同一個 judge 之內可比，**不能**與論文上的 Inception-FID 或 DINO 數字相提並論。
 """
 
 from __future__ import annotations

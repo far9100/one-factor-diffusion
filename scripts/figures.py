@@ -1142,7 +1142,7 @@ PILOT_FIGURES = ["V2"]
 
 
 def figure_ids(only: str | None) -> list[str]:
-    """這次要畫的圖：CIFAR-10 的**先導**目錄只有 `PILOT_FIGURES`，其餘（倉庫根目錄與 Phase 12 的研究目錄）
+    """這次要畫的圖：CIFAR-10 的**先導**目錄只有 `PILOT_FIGURES`，其餘（倉庫根目錄、Phase 12 的研究目錄與 Phase 13 起的主資料集目錄）
     是 `REGISTRY` 的全部；`--only` 只能挑其中一張。研究目錄要完整的 V 系列，因為它有三個種子與整條 w 曲線。"""
     marker = run_marker()
     pilot = marker.dataset == "cifar10" and marker.study == "pilot"

@@ -1646,11 +1646,11 @@ Phase 8 之後加的測試檔（各檔的檔頭有更完整的說明）：
 1. **`ScheduleConfig.for_timesteps` 的 docstring 說 `NoiseSchedule` 仍會檢查 ᾱ_T 是否夠小**，
    程式裡 `NoiseSchedule.__init__` 只檢查每個 β 落在 (0, 1)，沒有 ᾱ_T 大小的檢查。
    smoke 排程是否到雜訊由 `test_smoke.py` 的斷言（`sqrt_alphas_cumprod[-1] < 0.01`）把關。
-2. **`reference.py --all` 的順序**：`main()` 裡的註解寫 judge → ceiling → sanity，程式實際是
-   judge → ceiling → floors → sanity，Phase 8 起後面再接 binarise → probe_null → blur。對結果無影響（floors 不依賴 judge），但讀日誌時要知道。
+2. **（已解決）`reference.py --all` 的順序**：`main()` 裡的註解原本只寫 judge → ceiling → sanity，程式實際是
+   judge → ceiling → floors → sanity，Phase 8 起後面再接 binarise → probe_null → blur；註解已改成實際的順序。編號保留。
 3. **`generation_batch = 250`**：理由記在 `EvalConfig` 的 docstring，實際批次寫進每格的
-   `generation.generation_batch`。plan.md 的 §3.1 與 §4.6 原本寫 1000，Phase 9 改成 250，所以 plan.md 與程式已經一致；
-   剩下的是 `config.py` 那段 docstring 仍寫「而非 §4.6 寫的 1000」。
+   `generation.generation_batch`。plan.md 的 §3.1 與 §4.6 原本寫 1000，Phase 9 改成 250，`config.py` 的 docstring 也已跟著改寫，
+   所以這一條不再是出入。編號保留。
 4. **smoke 的訓練子集是 510 張不是 512**：`train_images = 512` 經 `// 10` 後每類 51 張。
    `train_ae.py` 的 smoke 子集是另外寫死的每類 32 / 16 張，不讀 `train_images`。
 5. **（已解決，Phase 11）`LatentWrapper.latent_shape` 的 7×7 寫死**：現在由自編碼器設定的 `image_size // 4` 算出，

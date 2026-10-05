@@ -1,4 +1,4 @@
-# 表格、F 系列圖與 figures/index.html（plan.md §4.10）。
+# 表格、F 系列圖、figures/index.html 與可攜版的檢視頁，並改寫 README 的兩個標記區塊；CIFAR-10 的執行目錄各寫自己的表與頁（plan.md §4.10）。
 """只讀 `results/`，把已經記錄下來的數字整理成表格與檢視頁。
 
 與 `figures.py` 嚴格分工（plan.md §4.10 規則 1）：這支腳本**永遠不載入 checkpoint
@@ -4291,7 +4291,7 @@ def build_study_index(cells: list[dict], profile) -> str:
 
 
 def study_main(smoke: bool) -> int:
-    """`study = main` 的 CIFAR-10 目錄：主表與檢視頁（plan.md §4.10 的 Phase 12 段）。"""
+    """`study = main`（Phase 12）與 `study = primary`（Phase 13 起）的 CIFAR-10 目錄：主表與檢視頁（plan.md §4.10 的 Phase 12 與 Phase 13 到 16 段）。"""
     profile = get_profile(smoke)
     print("=== 設定 ===")
     print(f"argv    : {' '.join(sys.argv)}")
@@ -4314,7 +4314,7 @@ def study_main(smoke: bool) -> int:
 
 
 def pilot_main(smoke: bool) -> int:
-    """在標記為 CIFAR-10 的目錄裡只寫先導的輸出（plan.md §4.10）：`pilot.{md,csv}` 與先導的 `index.html`。"""
+    """在 `study = pilot` 的 CIFAR-10 目錄裡只寫先導的輸出（plan.md §4.10）：`pilot.{md,csv}` 與先導的 `index.html`。"""
     profile = get_profile(smoke)
     print("=== 設定 ===")
     print(f"argv    : {' '.join(sys.argv)}")

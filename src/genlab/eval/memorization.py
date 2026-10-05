@@ -1,7 +1,7 @@
 # 記憶化檢查：生成影像與訓練集的像素距離（plan.md §4.7 第 4 項）。
 """生成模型有沒有只是把訓練影像背下來？
 
-做法是對每張生成影像，找出它在 60,000 張訓練影像裡的最近鄰，量像素空間的 L2 距離
+做法是對每張生成影像，找出它在訓練影像（MNIST 60,000 張、CIFAR-10 50,000 張）裡的最近鄰，量像素空間的 L2 距離
 （[0, 1] 尺度）。距離特別小的就是「幾乎是複製品」。
 
 門檻 τ_mem 不能憑感覺定，所以拿真實資料校準：真實測試影像對訓練集的距離，取第 1 百分位。
@@ -49,7 +49,7 @@ def nearest_neighbour(
     argmin 全部正確指回自己。就算偶爾選到第二近的鄰居，回報的仍是一個真實存在的
     近鄰距離，對結論沒有影響。
 
-    分塊是必要的：10,000 × 60,000 的 float32 距離矩陣是 2.4 GB。
+    分塊是必要的：MNIST 的 10,000 × 60,000 float32 距離矩陣是 2.4 GB。
     """
     ref = reference.to(torch.float32)
     ref_sq = (ref * ref).sum(dim=1)
@@ -93,7 +93,7 @@ def calibrate(
 
     回傳 `tau`、`null_rate`、`null_hist`（量測那半的分布，供 F7 當背景）與兩半的大小，
     加上兩半合併的最近鄰距離分位數 `distance_quantiles`——Phase 11 訂 `mem_hist_max` 的規則讀它（plan.md §4.7 第 7 項）。
-    `hist_max` 是 None（CIFAR-10 的上界還沒訂）時 `null_hist` 記 None：分箱還不存在，不能先用一個猜的上界分。
+    `hist_max` 是 None（上界還沒依規則訂出來；CIFAR-10 的已在 Phase 11 訂為 16.0）時 `null_hist` 記 None：分箱還不存在，不能先用一個猜的上界分。
     """
     test = to_unit_scale(test_images)
     train = to_unit_scale(train_images)

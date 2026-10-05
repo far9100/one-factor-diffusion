@@ -82,7 +82,7 @@ class Attention(nn.Module):
     介面與職責都不同，硬要共用會讓兩邊都多出用不到的分支。
 
     這裡同樣不呼叫 `F.scaled_dot_product_attention`（§2.1），
-    所以 (B, heads, L, L) 的分數矩陣是實體張量；L = 196 時每個頭是 196²。
+    所以 (B, heads, L, L) 的分數矩陣是實體張量；MNIST 的 L = 196 時每個頭是 196²（CIFAR-10 的 L 是 256）。
     """
 
     def __init__(self, dim: int, num_heads: int) -> None:

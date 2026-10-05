@@ -1,6 +1,6 @@
 # scripts/reproduce.sh 的骨架（plan.md §3.4、§5 Phase 7 任務 2）。
-"""重現腳本本身不含計算，要測的是它的骨架：十一個階段的順序、每個階段都有估時、
-`--from` 從指定的階段接續、未知的階段被拒絕。用 subprocess 跑真正的 bash，因為要測的
+"""重現腳本本身不含計算，要測的是它的骨架：MNIST 十一個階段的順序、每個階段都有估時、
+`--from` 從指定的階段接續、未知的階段被拒絕；`--dataset` 的三個 CIFAR-10 目錄各是七個階段與各自的訓練清單。用 subprocess 跑真正的 bash，因為要測的
 是 shell 的行為；找不到 bash 的機器跳過。Windows 上 PATH 裡可能先出現 WSL 的
 System32\bash.exe（另一個作業系統，沒有 uv），所以優先用 Git 自帶的 bash。
 """

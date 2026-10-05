@@ -198,7 +198,7 @@ def build_network(name: str, profile: Profile) -> nn.Module:
     """依 profile 建網路（不載權重）。`profile` 應是 `config_for(name, ...)` 的結果。
 
     擴散模型照 §4.4：像素 U-Net、潛空間 U-Net（只換進出通道）、DiT。
-    設定 E／F 的網路在 Phase 8 任務 2 與 3 加入；在那之前這裡明說，而不是建錯的東西。
+    設定 E／F 的網路是 Phase 8 任務 2 與 3 加入的；沒有自己網路的模型（C-link 讀自編碼器）在這裡明說，而不是建錯的東西。
     """
     s = spec(name)
     if s.family == "diffusion":

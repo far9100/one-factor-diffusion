@@ -167,7 +167,7 @@ def main() -> int:
     if matching is not None:
         payload["matching"] = matching
 
-    # §4.8 只列舉五個參考 JSON，本腳本負責其中兩個：基準 U-Net 的規模，
+    # §4.8 列舉的參考 JSON 裡，本腳本負責其中兩個：基準 U-Net 的規模，
     # 以及 Phase 5 的 DiT 配對記錄。其他模型可以量測但不寫檔——§8 禁止產出
     # 計畫沒有要求的檔案，而且共用一個檔名會讓後一次執行覆寫掉前一次的結果。
     filenames = {"ddpm_unet_pixel": "unet_params.json", "ddpm_dit_pixel": "dit_matching.json"}

@@ -1,4 +1,5 @@
-# 實驗矩陣：§6 的 153 個格位（Phase 8 之前的 108 格在前，Phase 9 的 6 格在最後）、cell id 的文法、消融格位，以及全部推導種子。
+# 實驗矩陣：MNIST 的 §6 主矩陣 153 格（Phase 8 之前的 108 格在前，Phase 9 的 6 格在最後）與消融格位、CIFAR-10 三個執行目錄的矩陣
+# （先導 22 格、研究 150 格、主資料集 156 格；`build_matrix()` 依工作目錄的標記分派）、cell id 的文法，以及全部推導種子。
 """每個 cell 的身分與它用到的種子。
 
 cell id 是整個專案的主鍵：檔名（`generated/{cell_id}.pt`、`results/cells/{cell_id}.json`）、
@@ -579,7 +580,7 @@ def build_ablation_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
     """§6 的 72 個消融格位：每個變體在旋鈕主值與一個銳利化點各一格；E-lik 的五列改為 τ = 1 的 prior 與 gmm、三個種子各一格，C-cov 三個種子，F0 系只在主值。
 
     它們寫到 `results/phase8/ablation/`，不進主表、F1 到 F10 與等效 w 表。
-    CIFAR-10 的先導沒有消融格位（plan.md §6），在那個目錄裡回傳空清單。
+    CIFAR-10 沒有消融格位（plan.md §6），在三個 CIFAR-10 的執行目錄裡都回傳空清單。
     """
     if dataset_name() == "cifar10":
         return []
@@ -626,10 +627,11 @@ PILOT_STEPS = 50
 
 
 def build_pilot_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
-    """Phase 11 的 20 個先導格位（plan.md §6），訓練種子 0，順序固定。
+    """先導目錄的 22 個格位（plan.md §6）：Phase 11 的 20 格，加上 Phase 12 任務 3(c) 的 DiT 4× 探針兩格；訓練種子 0，順序固定。
 
     四個擴散設定都用 50 步的確定性取樣器（基準、潛空間、DiT 的權重走 DDIM，Flow Matching 走 Euler），在 w = 1 與 w_main；
-    E 是高斯似然的 `cvae_bern_pixel_sigma`（prior 與 gmm，τ_main）；F 在 ψ_main；C-link 三個先驗；最後是預算探針的三個網路。
+    E 是高斯似然的 `cvae_bern_pixel_sigma`（prior 與 gmm，τ_main）；F 在 ψ_main；C-link 三個先驗；最後是預算探針的四個網路
+    （Phase 11 的三個與 Phase 12 加的 `ddpm_dit_pixel_b4`）。
     """
     cfg = evaluation if evaluation is not None else get_profile(False).evaluation
     w_values = (1.0, cfg.w_main)

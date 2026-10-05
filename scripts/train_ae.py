@@ -2,7 +2,7 @@
 """第一階段：把影像壓成潛碼，並量出擴散階段要用的 `scale_factor`。
 
 這支不共用 `training.train()`，因為兩者的配方**刻意不同**（§4.5）：自編碼器沒有 EMA、
-用 Adam 而不是 AdamW、跑 30 個 epoch 而不是 40，而且損失的簽章也不一樣（它要 μ 與 log σ²，
+用 Adam 而不是 AdamW、跑 30 個 epoch 而不是擴散的預算（MNIST 是 40 個），而且損失的簽章也不一樣（它要 μ 與 log σ²，
 不只要一個純量）。硬套同一個迴圈只會讓「這裡到底用了哪份配方」變成要讀兩個檔案才知道的事。
 共用的是真正共用的部分：`iter_batches` 的批次順序與 `seed_everything` 的播種。
 
@@ -126,8 +126,9 @@ def reconstruct(model: Autoencoder, images, *, generator, batch_size: int = 512)
 def run_gate(model: Autoencoder, profile, device, train_seed: int) -> tuple[int, dict | None]:
     """§5 Phase 3 任務 2 的重建閘門。
 
-    兩個條件：重建後的真實影像拿去跑 TSTR，要落在真實天花板 1.0 pp 以內；
-    judge 讀重建後的測試影像，要落在它讀真實影像時的 0.5 pp 以內。
+    兩個條件，門檻在設定裡（`AETrainConfig`）：重建後的真實影像拿去跑 TSTR，要落在真實天花板的門檻以內
+    （MNIST 1.0 pp，CIFAR-10 主資料集 1.5 pp）；judge 讀重建後的測試影像，要落在它讀真實影像時的 0.5 pp 以內
+    （主資料集這一項只記錄不擋；先導與 Phase 12 兩項都只記錄）。
 
     閘門的用途不是「自編碼器好不好」，而是**把軸向 C 的變因隔離乾淨**。潛空間擴散
     如果分數低，原因可能是擴散難做，也可能只是第一階段丟了太多資訊。閘門通過就代表

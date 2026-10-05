@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 從乾淨的 clone 重現整個專案（plan.md §3.4、§5 Phase 7 任務 2）。
+# 從乾淨的 clone 重現專案（plan.md §3.4、§5 Phase 7 任務 2）：不帶 --dataset 重現 MNIST，CIFAR-10 的三個執行目錄各用 --dataset 重現。
 #
-# 階段（依序）：env → reference → ae → train → baselines → matrix → ablation → robustness → train_cost → figures → aggregate
-#   bash scripts/reproduce.sh               # 從頭跑到尾
+# MNIST 的階段（依序）：env → reference → ae → train → baselines → matrix → ablation → robustness → train_cost → figures → aggregate
+#   bash scripts/reproduce.sh               # MNIST 從頭跑到尾
 #   bash scripts/reproduce.sh --dry-run     # 只列出各階段的指令與估時，不執行
 #   bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 #   bash scripts/reproduce.sh --dataset cifar10 [--dry-run] [--from STAGE]      # Phase 11 的先導，在 runs/cifar10/ 裡跑
@@ -43,7 +43,7 @@ MNIST_STAGES=(env reference ae train baselines matrix ablation robustness train_
 PILOT_STAGES=(env reference ae train matrix figures aggregate)
 MODELS=(ddpm_unet_pixel fm_unet_pixel ddpm_unet_latent ddpm_dit_pixel)
 SEEDS=(0 1 2)
-# Phase 8 的主模型：訓練腳本與是否要算似然。
+# Phase 8 的主模型（訓練腳本由 train_script_for 依名字挑；E 的似然在 baselines 階段另算）。
 BASELINE_MODELS=(cvae_bern_pixel cgan_sn_pixel cgan_mlp2014_pixel)
 # Phase 11 的先導：種子 0 的網路與它的訓練摘要目錄，依 plan.md Phase 11 任務 7 的順序。E 是 §6 的變體，
 # 摘要在消融的訓練目錄（registry.train_summary_path）；三個預算探針最後跑，因為它們接著前一個網路訓練。
@@ -98,9 +98,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# 資料集決定階段清單與工作目錄。MNIST 在倉庫根目錄；CIFAR-10 的兩個執行目錄在 runs/ 底下，
-# 腳本與原始碼從那裡往上兩層找。`--dataset` 的值是**執行目錄**的名字（cifar10 先導、cifar10_b2 研究），
-# 資料集本身都是 CIFAR-10，所以兩者都 export GENLAB_DATASET=cifar10。
+# 資料集決定階段清單與工作目錄。MNIST 在倉庫根目錄；CIFAR-10 的三個執行目錄在 runs/ 底下，
+# 腳本與原始碼從那裡往上兩層找。`--dataset` 的值是**執行目錄**的名字（cifar10 先導、cifar10_b2 研究、cifar10_primary 主資料集），
+# 資料集本身都是 CIFAR-10，所以三者都 export GENLAB_DATASET=cifar10。
 case "$DATASET" in
   mnist) STAGES=("${MNIST_STAGES[@]}"); SCRIPTS=scripts; SRC=src ;;
   cifar10|cifar10_b2|cifar10_primary)
@@ -326,9 +326,9 @@ stage_reference() {
   run uv run python "$SCRIPTS/reference.py" --ceiling
   run uv run python "$SCRIPTS/reference.py" --sanity
   run uv run python "$SCRIPTS/reference.py" --floors
-  # Phase 8：E 家族的兩個參考數字（二值化的域偏移地板與 TSTR 天花板）；先導的 E 是高斯似然，不做二值化（§4.4）
+  # Phase 8：E 家族的兩個參考數字（二值化的域偏移地板與 TSTR 天花板）；CIFAR-10 的 E 是高斯似然，不做二值化（§4.4）
   if [ "$DATASET" = mnist ]; then run uv run python "$SCRIPTS/reference.py" --binarise; fi
-  # Phase 8：GAN 探針的 null 分布與閘門 G-F(iii) 的門檻（CPU 幾十秒；train_gan.py 讀它）
+  # Phase 8：GAN 探針的 null 分布（探針的地板與抽樣雜訊的上界；G-F(iii) 的門檻是固定的，不由它定。CPU 幾十秒；train_gan.py 讀它）
   run uv run python "$SCRIPTS/reference.py" --probe-null
   # Phase 8：模糊的真實影像在 judge 空間的 PRDC（讀 VAE 的 density 用；CPU／GPU 幾秒）
   run uv run python "$SCRIPTS/reference.py" --blur
@@ -343,7 +343,7 @@ train_script_for() {
   esac
 }
 
-# 訓練一個網路（主模型或變體），沿用 train 階段的跳過／續訓語意；摘要目錄由 --summary-dir 給。
+# 訓練一個網路（主模型或變體），沿用 train 階段的跳過／續訓語意；第三個引數是它的訓練摘要所在的目錄（只用來判斷摘要在不在）。
 train_one() {
   local model="$1" seed="$2" summary_dir="$3"
   local script
@@ -433,7 +433,7 @@ stage_matrix() {
 }
 
 stage_ablation() {
-  # 變體清單來自登錄表，種子來自消融矩陣（§6）：名字、是不是 E-lik（每個種子都算 k = 100 的似然）、要訓練的種子。
+  # 變體清單來自 matrix.VARIANTS，種子來自消融矩陣（§6）：名字、是不是 E-lik（每個種子都算 k = 100 的似然）、要訓練的種子。
   local lines
   lines="$(uv run python - <<'PY'
 import sys

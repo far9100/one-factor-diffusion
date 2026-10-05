@@ -4,6 +4,10 @@
 **主設定：Bernoulli 配動態二值化**（Kingma et al. 2014 M2；Burda et al. 2016）。每批用 Bernoulli(x) 重抽一次
 二值影像，編碼器看到的也是二值影像（映回 [-1, 1]），與文獻的 MNIST VAE 一致；log p ≤ 0，ELBO 有界。
 解碼器均值的最佳解 λ = E[x_b | z] 就是灰階強度本身，所以生成影像仍在灰階域。
+這是 MNIST 的主設定；Bernoulli 配二值化對彩色影像沒有意義，CIFAR-10 的 E 用下面的高斯似然（plan.md §1.2）。
+
+**高斯似然**（Rybkin et al. 2021；E-lik 的變體 `cvae_bern_pixel_sigma`，也是 CIFAR-10 三個執行目錄裡的 E）。
+解碼器的均值是 σ(ℓ)，標準差是一個全域可學的純量；資料是 [0, 1] 的強度本身，不做二值化（`gaussian_log_prob`）。
 
 **Continuous Bernoulli**（Loaiza-Ganem & Cunningham 2019；E-lik 的消融）。對 [0, 1] 的灰階像素，
 Bernoulli 的 x log λ + (1 − x) log(1 − λ) 漏了正規化常數 C(λ) = 2 atanh(1 − 2λ) / (1 − 2λ)（λ = 1/2 時為 2）。

@@ -1,4 +1,4 @@
-# 時間步嵌入與條件向量。所有網路（U-Net 與 DiT）共用同一套。
+# 時間步嵌入與條件向量，所有網路（U-Net 與 DiT）共用同一套；DiT 的 2-D sin-cos 位置嵌入也在這裡。
 """把「現在是第幾步」與「要生成哪個類別」變成網路能用的向量。
 
 擴散網路必須知道自己在雜訊排程的哪個位置：同一張帶雜訊的影像，在 t = 10 與 t = 900
@@ -43,7 +43,7 @@ class TimestepEmbedding(nn.Module):
     使用時間資訊。U-Net 的輸出維度就是 §4.4 的 256。
 
     `sin_dim` 讓正弦嵌入的維度與輸出維度分開：§4.4 規定 DiT 是「sinusoidal 256-d
-    followed by an MLP to d」，而 Phase 5 可能為了配參數量而動 d。預設兩者相同，
+    followed by an MLP to d」，而 d 可以為了配參數量而不是 256（Phase 5 定案的 DiT 是 d = 256）。預設兩者相同，
     所以 U-Net 那條路徑一個位元都沒變。
     """
 
@@ -97,7 +97,7 @@ class ConditioningEmbedding(nn.Module):
 def sincos_2d_embedding(height: int, width: int, dim: int, device=None) -> Tensor:
     """固定的 2-D sin-cos 位置嵌入，形狀 (height·width, dim)（§4.4 的 DiT）。
 
-    Transformer 對 token 的順序一無所知：把 196 個 patch 洗牌，自注意力算出來的東西
+    Transformer 對 token 的順序一無所知：把 patch（MNIST 是 196 個，CIFAR-10 是 256 個）洗牌，自注意力算出來的東西
     完全一樣。位置嵌入就是把「這個 patch 在圖上的哪裡」重新告訴它。
 
     做法是把維度切一半，前半編碼列座標、後半編碼行座標，兩半各自走與時間步同一個

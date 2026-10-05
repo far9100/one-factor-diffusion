@@ -1,4 +1,4 @@
-# 設定 F 與 F0 的損失、正則與排程（plan.md §4.4、§4.5）：hinge／非飽和／minimax、R1、正交正則、F0 的學習率與動量。
+# 設定 F 與 F0 的損失、正則與排程（plan.md §4.4、§4.5）：hinge／非飽和／minimax、R1、正交正則、F0 的學習率與動量，以及閘門 G-F(iii) 的漂移統計量。
 """GAN 的「怎麼打分」。網路在 `nn/gan.py`，迴圈在 `training_gan.py`。
 
 - hinge（Miyato et al. 2018 Eq. 16–17；Miyato & Koyama 2018 Eq. 11）：

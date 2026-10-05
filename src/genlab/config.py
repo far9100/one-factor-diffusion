@@ -1,5 +1,5 @@
-# 全專案的設定值。plan.md §4 的每個數字都只在這裡出現一次，其他模組一律讀這裡。
-"""模型、訓練與評估的設定，以及 smoke profile。
+# 全專案的設定值。plan.md §4 的數字原則上只在這裡定義，其他模組讀這裡；少數協定常數住在用到它的模組（穩健性空間、訓練成本量測、閘門 G-E(ii)）。
+"""模型、訓練與評估的設定、smoke profile，以及執行目錄的標記與 CIFAR-10 三個目錄的 profile。
 
 為什麼集中在一個檔案：plan.md §4.9 把一批數值標為 protocol constant，只有作者能改。
 如果同一個常數散落在多處，改一處而漏掉另一處就會產生無法追溯的結果。這裡讓每個常數
@@ -166,8 +166,8 @@ class UNetConfig:
     收支剛好平衡，initial conv 的輸出不當 skip。這是 §4.4「每層兩個 residual block」
     最直接的讀法，也讓 skip 的記帳沒有特例。
 
-    同一個類別要同時吃 28×28（像素）與 7×7（潛空間），所以上採樣是插值到對應 skip 的
-    空間大小，而不是固定放大兩倍：28→14→7 與 7→4→2 都能還原回去。
+    同一個類別要同時吃像素與潛空間的形狀（MNIST 是 28×28 與 7×7，CIFAR-10 是 32×32 與 8×8），所以上採樣是插值到對應 skip 的
+    空間大小，而不是固定放大兩倍：MNIST 的 28→14→7 與 7→4→2 都能還原回去。
     """
 
     in_channels: int = 1
@@ -208,7 +208,7 @@ class DiTConfig:
 class AEConfig:
     """軸向 C 第一階段的 KL 正規化自編碼器。
 
-    β_kl = 1e-4 對上「在 784 個像素上加總」的重建 MSE，等於讓重建項主導，
+    β_kl = 1e-4 對上「在每個像素上加總」的重建 MSE（MNIST 是 784 項），等於讓重建項主導，
     這正是 LDM 的作法：潛空間要好解碼，不必真的接近標準常態，
     分布的尺度改由 `scale_factor` 事後校正。
     解碼器最後一層是線性的（不接 tanh），因為目標本來就落在 [-1, 1]，MSE 直接比對即可。
@@ -226,9 +226,9 @@ class AEConfig:
 class ClassifierConfig:
     """judge，同時是 TSTR／TRTS 的分類器與 FD／PRDC 的特徵空間。
 
-    只在前兩個 block 之後做 max-pool（28 → 14 → 7），第三個 block 維持 7×7。
-    若三個 block 都 pool 會得到 3×3，接著 adaptive pool 到 4×4 就變成上採樣：
-    不增加任何資訊，卻讓這個 256 維空間實際是從 3×3 導出的——而兩個矩陣每一格的
+    只在前兩個 block 之後做 max-pool（MNIST 是 28 → 14 → 7，CIFAR-10 是 32 → 16 → 8），第三個 block 不再 pool。
+    在 MNIST 上若三個 block 都 pool 會得到 3×3，接著 adaptive pool 到 4×4 就變成上採樣：
+    不增加任何資訊，卻讓這個 256 維空間實際是從 3×3 導出的——而每個矩陣每一格的
     FD 與 PRDC 都活在這個空間裡。
     """
 
@@ -267,7 +267,7 @@ class TrainConfig:
     ema_decay: float = 0.999
     p_uncond: float = 0.1  # 訓練時逐樣本獨立把標籤換成 null token 的機率（§4.2）
     drop_last: bool = True
-    train_images: int | None = None  # None 代表用完整的 60,000 張
+    train_images: int | None = None  # None 代表用完整的訓練集（MNIST 60,000 張、CIFAR-10 50,000 張）
 
 
 @dataclass(frozen=True)
@@ -353,8 +353,8 @@ class GANConfig:
     非飽和損失、SGD 加動量與指數衰減的學習率、k = 1、batch 100、無 EMA。
     F0 專用的欄位（`mlp_*`、`maxout_*`、`lr_decay`、`momentum_*`）對 F 沒有作用。
 
-    預算以 G 的更新數計（18,720，與其他網路的參數更新數相同）；一個 epoch 是
-    `budget_updates // epochs` = 468 次 G 更新，n_dis = 2 時恰好是兩遍資料（§4.5）。
+    預算以 G 的更新數計，與其他網路的參數更新數相同（預設值是 MNIST 的 18,720）；一個 epoch 是
+    `budget_updates // epochs` 次 G 更新（MNIST 是 468，CIFAR-10 是 390），n_dis = 2 時恰好是兩遍資料（§4.5）。
     `ema_decay = 0` 代表不用 EMA。`standing_stats_batches` 是訓練結束後重算 EMA
     生成器的 BatchNorm 統計量所用的批數（§4.4）；0 代表不重算（F0 沒有 BatchNorm）。
     """
@@ -454,7 +454,7 @@ class GMMConfig:
 class EvalConfig:
     """生成與評估的協定常數。
 
-    `generation_batch` 預設 250 而非 §4.6 寫的 1000。原本的理由是記憶體：
+    `generation_batch` 預設 250（plan.md 的第一版寫 1000，Phase 9 已把 §3.1 與 §4.6 改成 250）。原本的理由是記憶體：
     §2.1 禁用 `F.scaled_dot_product_attention`，注意力分數矩陣要顯式生成，
     在 14×14 那一層形狀是 (B·heads, 196, 196)，有 guidance 時等效批次翻倍。
 
@@ -491,7 +491,8 @@ class EvalConfig:
     # 記憶化距離直方圖的分箱（plan.md §4.8）。邊界定在這裡一次，之後不再更動：
     # 換了邊界，跨格位的直方圖就不能再互相比較。
     #
-    # 上界取 8 而不是 16，是量過真實資料的結果：測試集對訓練集的最近鄰 L2
+    # 這是 MNIST 的上界（CIFAR-10 的依 §4.7 第 7 項的規則另訂為 `CIFAR10_MEM_HIST_MAX` = 16.0）。
+    # 取 8 而不是 16，是量過真實資料的結果：測試集對訓練集的最近鄰 L2
     # （[0,1] 尺度）落在 0.83 到 8.20，τ_mem（第 1 百分位）約 1.26。
     # 0 到 16 會讓 64 個箱子有 35 個永遠是空的，校準區只剩約 5 個箱子；
     # 0 到 8 用到 55 個，把解析度放在真正要看的地方。
@@ -635,7 +636,7 @@ def smoke_profile() -> Profile:
             tstr_epochs=2,
             step_grid=(10,),
             # 必須等於 schedule 的 T：§4.6 規定祖先取樣走完全部 T 步，
-            # 而 `evaluate.build_sampler` 會擋下不相符的格位。兩者原本是 10 對 50，
+            # 而 `registry.diffusion_sampler` 會擋下不相符的格位。兩者原本是 10 對 50，
             # 於是 `evaluate.py --smoke` 對任何祖先取樣的格位都直接失敗（見 `-61`）。
             ancestral_steps=50,
         ),

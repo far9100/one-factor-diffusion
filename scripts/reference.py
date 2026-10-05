@@ -1,4 +1,4 @@
-# 參考數值：judge、真實天花板、指標健全性檢查、訓練目標的損失地板（plan.md §3.4、§4.7、§4.8）。
+# 參考數值：judge、真實天花板、指標健全性檢查、訓練目標的損失地板；Phase 8 的二值化參考、GAN 探針的 null 與模糊參考，Phase 9 的穩健性空間（plan.md §3.4、§4.7、§4.8）。
 """所有比較的刻度都來自這裡。
 
 沒有這些參考線，TSTR 的數字是沒有意義的：92% 是好是壞，取決於同樣資料量下
@@ -973,8 +973,9 @@ def main() -> int:
     print(f"device  : {device}")
     print()
 
-    # 逐旗標分派。順序固定為 judge → ceiling → sanity：後兩者都要載入 judge 的權重，
-    # 所以 --all 必須先把它訓練出來。任何一步非零就停下並回傳該碼。
+    # 逐旗標分派。judge 固定排第一：ceiling 與 sanity 都要載入它的權重，所以 --all 必須先把它訓練出來。
+    # --all 的完整順序是 judge → ceiling → floors → sanity → binarise → probe_null → blur（--robust-spaces 不在 --all 裡）。
+    # 任何一步非零就停下並回傳該碼。
     steps = []
     if args.judge or args.all:
         steps.append(("judge", build_judge))

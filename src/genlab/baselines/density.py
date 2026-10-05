@@ -3,12 +3,12 @@
 （Dai & Wipf 2019）。事後密度估計不改模型，只把先驗換成「在訓練影像的後驗均值上擬合出來的
 分布」：每個類別一個全共變異高斯（`gauss`）或一個 K 分量的對角 GMM（`gmm`）。
 
-擬合在生成時就地進行（§4.6）：60,000 個後驗均值、20 或 196 維、K = 10，EM 100 步在 GPU 上
+擬合在生成時就地進行（§4.6）：MNIST 是 60,000 個後驗均值、20 或 196 維（CIFAR-10 是 50,000 個，E 的 20 維或自編碼器的 256、768 維）、K = 10，EM 100 步在 GPU 上
 是幾秒的事，不值得多一個快取檔與一條「快取是不是過期」的判斷。種子是
 `fit_seed(model, train_seed)`（§4.8），寫進 cell JSON 的 `metadata.seeds.fit`。
 
 EM 自寫（§2.1 不允許 sklearn／`torch.distributions`）。全程 float64：對數似然是幾千個
-196 維高斯密度的 log-sum-exp，float32 的累積誤差會讓「單調不減」這條性質在測試裡失效。
+幾百維高斯密度的 log-sum-exp，float32 的累積誤差會讓「單調不減」這條性質在測試裡失效。
 """
 
 from __future__ import annotations

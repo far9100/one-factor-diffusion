@@ -1,9 +1,10 @@
-# MNIST 載入、[-1, 1] 與 uint8 的互換、類別平衡子集、以及訓練用的批次迭代。
+# MNIST 與 CIFAR-10 的載入、[-1, 1] 與 uint8 的互換、類別平衡子集、以及訓練用的批次迭代。
 """資料層。
 
 三件事在這裡定案，之後所有模組都依賴它們：
 
-1. **數值範圍。** 影像一律是 float32 的 (N, 1, 28, 28) 落在 [-1, 1]。擴散的前向過程
+1. **數值範圍。** 影像一律是 float32、落在 [-1, 1]，形狀由資料集決定（MNIST 是 (N, 1, 28, 28)，
+   CIFAR-10 是 (N, 3, 32, 32)）。擴散的前向過程
    `x_t = √ᾱ_t·x_0 + √(1−ᾱ_t)·ε` 假設 x_0 的尺度與標準常態相當；[0, 1] 會讓訊號有
    非零均值而與雜訊不對稱，[-1, 1] 才是 DDPM 原文的設定。
 
@@ -11,9 +12,9 @@
    程式路徑」映回 [-1, 1]。如果生成影像和真實影像走不同的轉換，TSTR 與 FD 量到的
    就會有一部分是量化差異，而不是模型差異。
 
-3. **不經過 DataLoader。** MNIST 只有 47 MB，整個 split 常駐記憶體即可。Windows 上
-   worker 是 spawn 而非 fork，`num_workers > 0` 每個 epoch 都要重啟行程；12 個網路
-   各 40 個 epoch 下累積開銷可觀，而且多一個再現性表面。這裡改用由訓練種子推導的
+3. **不經過 DataLoader。** MNIST 只有 47 MB（CIFAR-10 的訓練集是 154 MB），整個 split 常駐記憶體即可。Windows 上
+   worker 是 spawn 而非 fork，`num_workers > 0` 每個 epoch 都要重啟行程；每個網路幾十到
+   上百個 epoch 下累積開銷可觀，而且多一個再現性表面。這裡改用由訓練種子推導的
    permutation 直接切批次（plan.md §0.4 的沉默處決定）。
 """
 
@@ -106,7 +107,7 @@ def load_split(
     download: bool = True,
     device: torch.device | str | None = None,
 ) -> Split:
-    """載入工作目錄資料集的一個切分：倉庫根目錄是 MNIST，`runs/cifar10/` 是 CIFAR-10（plan.md §3.2、§4.1）。
+    """載入工作目錄資料集的一個切分：倉庫根目錄是 MNIST，`runs/` 下標記為 CIFAR-10 的三個執行目錄是 CIFAR-10（plan.md §3.2、§4.1）。
 
     以下說明 MNIST 的作法；CIFAR-10 見 `_load_cifar10`。
 
@@ -231,8 +232,8 @@ def iter_batches(
 
     `generator` 由呼叫端從訓練種子建立並在 epoch 之間持續使用，所以整個訓練過程的
     資料順序都由那一個種子決定（§2.3 第 3 條）。`drop_last` 預設為真，這樣
-    每個 epoch 的 optimiser 步數固定為 ⌊N / batch⌋，訓練預算才是精確的
-    40 × ⌊60000/128⌋ = 18,720 步（§4.5）。
+    每個 epoch 的 optimiser 步數固定為 ⌊N / batch⌋，訓練預算才是精確的步數
+    （MNIST 是 40 × ⌊60000/128⌋ = 18,720 步，§4.5）。
     """
     n = len(split)
     if shuffle:

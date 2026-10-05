@@ -2,7 +2,8 @@
 """四個模型共用這一支腳本。
 
 四個模型都在：基準 `ddpm_unet_pixel`、Flow Matching 的 `fm_unet_pixel`、
-潛空間的 `ddpm_unet_latent`、DiT 骨幹的 `ddpm_dit_pixel`。
+潛空間的 `ddpm_unet_latent`、DiT 骨幹的 `ddpm_dit_pixel`。Phase 11 起 `--model` 另接受 `matrix.PILOT_VARIANTS` 的四個
+預算探針（只在 CIFAR-10 的先導目錄有意義）：它們從前一個網路的 `_last.pt` 接著訓練到更長的預算（plan.md §4.5）。
 
 軸向 B 與 C 的接法本身就是「單一變因」的示範：`training.train()` 一行都沒改。
 軸向 B 只換掉損失那一行（ε 預測換成速度回歸）與訓練途中快照的取樣器；
