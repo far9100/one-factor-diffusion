@@ -45,9 +45,12 @@ def test_the_first_twelve_cells_are_phase13s_in_the_same_order(primary_dir) -> N
 
 
 def test_phase14_appends_axes_b_and_d_with_both_protocol_samplers(primary_dir) -> None:
-    """§6 的 Phase 14 表：兩個模型 × 各自的兩個協定取樣器 × w ∈ {1, w_main} × 三個種子。"""
-    cells = build_cifar10_primary_matrix(get_profile(False).evaluation)
-    assert len(cells) == 36 == len(build_matrix(get_profile(False).evaluation))
+    """§6 的 Phase 14 表：兩個模型 × 各自的兩個協定取樣器 × w ∈ {1, w_main} × 三個種子。
+
+    Phase 15 把軸向 C 與兩個家族接在後面（總數由 `test_phase15_families.py` 釘住），這裡看的是前 36 格。
+    """
+    cells = build_cifar10_primary_matrix(get_profile(False).evaluation)[:36]
+    assert build_matrix(get_profile(False).evaluation)[:36] == cells
     assert len({c.cell_id for c in cells}) == 36
     added = cells[12:]
     assert {(c.model, c.sampler, c.steps) for c in added} == {
@@ -67,16 +70,18 @@ def test_euler1000_costs_one_or_two_thousand_network_calls(primary_dir) -> None:
 
 
 def test_only_the_euler1000_ids_are_new_to_cifar10(primary_dir) -> None:
-    """其餘 30 個 id 也在 Phase 12 的研究矩陣裡（預算與 judge 不同，所以主資料集自成一個目錄）；Euler-1000 是新的。"""
+    """其餘的 id（Phase 15 加的 18 個也是）都在 Phase 12 的研究矩陣裡（預算與 judge 不同，所以主資料集自成一個目錄）；Euler-1000 是新的。"""
     primary = {c.cell_id for c in build_cifar10_primary_matrix(get_profile(False).evaluation)}
     study = {c.cell_id for c in build_cifar10_study_matrix(cifar10_profile(2, 12).evaluation)}
     assert primary - study == {f"fm_unet_pixel-euler1000-w{w}-s{s}" for w in ("1.0", "2.0") for s in TRAIN_SEEDS}
 
 
 def test_the_main_table_has_two_rows_for_each_configuration_of_the_matrix() -> None:
+    """基準、B、D 各兩列、1000 步在前；Phase 15 把軸向 C 的兩列插在 B 與 D 之間，這六列彼此的順序不變。"""
     aggregate = load_script("aggregate")
     rows = aggregate.CIFAR10_PRIMARY_ROWS
-    assert [label for label, *_ in rows] == [
+    phase14_models = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_dit_pixel")
+    assert [label for label, model, *_ in rows if model in phase14_models] == [
         "baseline: ancestral1000", "A: ddim50", "B: euler1000", "B: euler50", "D: DiT ancestral1000", "D: DiT ddim50",
     ]
     matrix = build_cifar10_primary_matrix(cifar10_profile(4, 12).evaluation)
@@ -84,8 +89,9 @@ def test_the_main_table_has_two_rows_for_each_configuration_of_the_matrix() -> N
 
 
 def test_reproduce_trains_exactly_the_recipes_of_the_matrix() -> None:
-    """`reproduce.sh` 的 PRIMARY_MODELS 就是矩陣用到的模型，順序與矩陣相同。"""
+    """`reproduce.sh` 的 PRIMARY_RUNS 就是矩陣用到的模型，順序與矩陣相同（每一行是「模型 摘要目錄」）。"""
     text = (ROOT / "scripts" / "reproduce.sh").read_text(encoding="utf-8")
-    listed = re.search(r"^PRIMARY_MODELS=\(([^)]*)\)", text, re.MULTILINE).group(1).split()
+    block = re.search(r"^PRIMARY_RUNS=\(\n(.*?)^\)", text, re.MULTILINE | re.DOTALL).group(1)
+    listed = [line.strip().strip('"').split()[0] for line in block.splitlines() if line.strip()]
     matrix = build_cifar10_primary_matrix(cifar10_profile(4, 12).evaluation)
     assert listed == list(dict.fromkeys(c.model for c in matrix))

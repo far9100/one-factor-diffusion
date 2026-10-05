@@ -140,10 +140,10 @@ def test_cifar10_b2_dry_run_lists_the_study_runs_in_the_study_directory() -> Non
 
 
 def test_cifar10_primary_dry_run_lists_the_recipes_of_its_matrix() -> None:
-    """Phase 13 起的主資料集目錄（plan.md §5 Phase 13 任務 2、Phase 14 任務 2）：同樣七個階段，訓練是矩陣用到的配方。
+    """Phase 13 起的主資料集目錄（plan.md §5 Phase 13 任務 2、Phase 14 任務 2、Phase 15 任務 2）：同樣七個階段，訓練是矩陣用到的配方。
 
-    Phase 13 是基準、Phase 14 加 Flow Matching 與 DiT，各三個種子；潛空間、VAE、GAN 還不在這個目錄——
-    抄 `cifar10_b2` 的 18 次訓練會讓 ETA 與實際差很多。
+    Phase 13 是基準、Phase 14 加 Flow Matching 與 DiT、Phase 15 加潛空間、VAE 與 GAN，各三個種子；
+    預算由標記檔決定，所以沒有先導的預算探針。VAE 與 GAN 各走自己的訓練腳本。
     """
     result = _dry_run("--dataset", "cifar10_primary")
     assert result.returncode == 0, result.stderr
@@ -151,13 +151,16 @@ def test_cifar10_primary_dry_run_lists_the_recipes_of_its_matrix() -> None:
     assert all(p >= 0 for p in positions) and positions == sorted(positions), result.stdout
     assert "runs/cifar10_primary" in result.stdout
     train = result.stdout[result.stdout.find("：train ==="):result.stdout.find("：matrix ===")]
-    for model in ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_dit_pixel"):
+    models = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_dit_pixel", "ddpm_unet_latent", "cvae_bern_pixel_sigma", "cgan_sn_pixel")
+    for model in models:
         for seed in (0, 1, 2):
             assert (f"--model {model} --train-seed {seed}" in train) or (f"跳過 {model} s{seed}" in train), train
-    for other in ("ddpm_unet_latent", "cvae_bern_pixel_sigma", "cgan_sn_pixel"):
-        assert other not in train, train
-    assert "/9 個主資料集網路有紀錄" in train
-    assert "/36 格有紀錄" in result.stdout  # Phase 13 的 12 格加 Phase 14 的 24 格
+    for script, model in (("train_vae.py", "cvae_bern_pixel_sigma"), ("train_gan.py", "cgan_sn_pixel")):
+        assert (f"{script} --model {model} " in train) or (f"跳過 {model} s0" in train), train
+    for probe in ("ddpm_unet_pixel_b2", "ddpm_unet_pixel_b4", "ddpm_dit_pixel_b2"):
+        assert f"--model {probe} " not in train and f"跳過 {probe} " not in train, train
+    assert "/18 個主資料集網路有紀錄" in train
+    assert "/54 格有紀錄" in result.stdout  # Phase 13 的 12 格、Phase 14 的 24 格、Phase 15 的 18 格
 
 
 def test_cifar10_rejects_mnist_only_stages_and_unknown_datasets() -> None:

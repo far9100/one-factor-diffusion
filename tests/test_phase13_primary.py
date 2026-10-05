@@ -147,7 +147,11 @@ def _primary_cell(directory, sampler: str, steps: int, w: float, seed: int, *, t
 
 
 def test_the_primary_table_describes_only_the_rows_it_has(primary_dir) -> None:
-    """未銳利化那一節的說明只講這個目錄有的列：Phase 13 任務 6 之前它照抄 Phase 12，提到這裡沒有的 E、F、C-link。"""
+    """未銳利化那一節的說明只講這個目錄的列組：Phase 13 任務 6 之前它照抄 Phase 12，提到這裡沒有的 C-link。
+
+    Phase 15 起列組裡有 E 與 F（各一列，在主表），所以說明會提到它們；C-link 仍然不在這個目錄。
+    這裡只寫了基準的格位：還沒評估的列顯示「—」，合併的自由度只算有資料的列。
+    """
     aggregate = load_script("aggregate")
     for seed, tstr in zip(TRAIN_SEEDS, (0.700, 0.706, 0.694)):
         for sampler, steps in (("ddim", 50), ("ancestral", 1000)):
@@ -157,8 +161,10 @@ def test_the_primary_table_describes_only_the_rows_it_has(primary_dir) -> None:
     header = text[:text.index("## 參考列")]
     unsharpened = text[text.index("## 未銳利化操作點"):text.index("## 可分辨的差距")]
     assert "baseline: ancestral1000 (n=3)" in unsharpened and "A: ddim50 (n=3)" in unsharpened
-    for absent in ("E 與", "F ψ", "C-link"):
-        assert absent not in unsharpened, absent
-    # 表頭同樣只講有的列，並說明效率欄取的是種子 0 那一格（wall-clock，不是三種子的平均）
-    assert "E（VAE）" not in header and "種子 0" in header
+    assert "C-link" not in unsharpened and "C-link" not in header
+    # w = 1 那張表只有擴散列：E、F 的主值就是恆等值，它們的列只在主表
+    assert "| E: VAE" not in unsharpened and "| F: GAN" not in unsharpened
+    assert "| E: VAE |" in header and "| F: GAN |" in header
+    # 表頭說明效率欄取的是種子 0 那一格（wall-clock，不是三種子的平均）
+    assert "種子 0" in header
     assert "192 個 epoch" in text and "| 8 |" in text  # 四列 × 兩個自由度 = 合併的自由度 8

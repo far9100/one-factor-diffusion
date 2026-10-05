@@ -459,15 +459,21 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
     w = 1 與 w_main 各三個種子。同一組權重上兩個取樣器的差，在基準的權重上就是軸向 A。
 
     順序固定、只往後附加：Phase 13 的基準 12 格在前（它們已有 JSON，`run_matrix.py` 靠 id 跳過，id 與位置都不能動），
-    Phase 14 的 Flow Matching（軸向 B）與 DiT（軸向 D）各 12 格接在後面，共 36 格。
-    w 網格、步數網格、軸向 C 與兩個家族不在這兩個階段，之後的階段會往後擴充這張表。
+    Phase 14 的 Flow Matching（軸向 B）與 DiT（軸向 D）各 12 格接在後面，共 36 格；Phase 15 再接潛空間（軸向 C）的
+    12 格與兩個家族各 3 格，共 54 格。
+
+    E 與 F 是一次前向的家族（§4.9 Phase 15）：沒有第二個取樣器，各只在自己旋鈕的主值上（τ_main、ψ_main）——
+    那個主值同時是恆等值（§4.2），所以它們在主表只有一列，不像擴散設定有 w_main 與 w = 1 兩個點。
+    E 是高斯似然的 `cvae_bern_pixel_sigma`（Phase 11 起 CIFAR-10 的 E）。
+    w 網格、步數網格、τ／ψ 網格、E 的 `gmm` 取樣器與 C-link 不在這三個階段，之後的階段會往後擴充這張表。
     """
     cfg = evaluation if evaluation is not None else get_profile(False).evaluation
     long_steps = cfg.ancestral_steps  # 協定是 T = 1000；冒煙設定的 T 較小，Flow Matching 的 Euler 跟著用同一個步數
     families = (
-        ("ddpm_unet_pixel", (("ddim", PILOT_STEPS), ("ancestral", long_steps))),  # Phase 13：基準（兩者之差是軸向 A）
-        ("fm_unet_pixel", (("euler", PILOT_STEPS), ("euler", long_steps))),       # Phase 14：軸向 B
-        ("ddpm_dit_pixel", (("ddim", PILOT_STEPS), ("ancestral", long_steps))),   # Phase 14：軸向 D
+        ("ddpm_unet_pixel", (("ddim", PILOT_STEPS), ("ancestral", long_steps))),   # Phase 13：基準（兩者之差是軸向 A）
+        ("fm_unet_pixel", (("euler", PILOT_STEPS), ("euler", long_steps))),        # Phase 14：軸向 B
+        ("ddpm_dit_pixel", (("ddim", PILOT_STEPS), ("ancestral", long_steps))),    # Phase 14：軸向 D
+        ("ddpm_unet_latent", (("ddim", PILOT_STEPS), ("ancestral", long_steps))),  # Phase 15：軸向 C
     )
     cells: list[Cell] = []
     for model, samplers in families:
@@ -475,6 +481,11 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
             for w in (1.0, cfg.w_main):
                 for train_seed in TRAIN_SEEDS:
                     cells.append(Cell(model, sampler, steps, w, train_seed))
+    # Phase 15：兩個家族，各在旋鈕的主值上、三個種子
+    for train_seed in TRAIN_SEEDS:
+        cells.append(Cell.of("cvae_bern_pixel_sigma", "prior", 1, "tau", cfg.tau_main, train_seed))
+    for train_seed in TRAIN_SEEDS:
+        cells.append(Cell.of("cgan_sn_pixel", "direct", 1, "psi", cfg.psi_main, train_seed))
     return cells
 
 

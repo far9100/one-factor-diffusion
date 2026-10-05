@@ -30,7 +30,8 @@
 # Phase 13 加了 --dataset cifar10_primary（plan.md §3.2、§4.9 Phase 13）：同樣七個階段，工作目錄換成 runs/cifar10_primary/，
 # 標記檔的 study=primary、budget_multiplier=4；judge 與每一份參考值在那個目錄重訓、重算，judge 的門檻與自編碼器的
 # 重建閘門會讓腳本以非零結束；train 在 Phase 13 只有基準的三個種子，矩陣是 12 格。
-# Phase 14 在同一個目錄加上 Flow Matching 與 DiT：train 是三個配方 × 三個種子（PRIMARY_MODELS），矩陣是 36 格。
+# Phase 14 在同一個目錄加上 Flow Matching 與 DiT：train 是三個配方 × 三個種子，矩陣是 36 格。
+# Phase 15 再加潛空間、VAE 與 GAN：train 是六個配方 × 三個種子（PRIMARY_RUNS），矩陣是 54 格；潛空間的網路要用 ae 階段的 ae_s0.pt。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Windows 上 Python 被導向管線時預設用 ANSI 代碼頁寫 stdout，中文會變成另一種編碼；
@@ -65,9 +66,17 @@ STUDY_RUNS=(
   "cvae_bern_pixel_sigma results/phase8/ablation/train"
   "cgan_sn_pixel results/train"
 )
-# Phase 13 起的主資料集（runs/cifar10_primary/）：矩陣用到的配方，各三個種子。Phase 13 是基準，Phase 14 加 Flow Matching 與 DiT；
-# 與 matrix.build_cifar10_primary_matrix 的模型一致（測試釘住）。
-PRIMARY_MODELS=(ddpm_unet_pixel fm_unet_pixel ddpm_dit_pixel)
+# Phase 13 起的主資料集（runs/cifar10_primary/）：矩陣用到的配方與各自的訓練摘要目錄，各三個種子。Phase 13 是基準，
+# Phase 14 加 Flow Matching 與 DiT，Phase 15 加潛空間、VAE（§6 的變體，摘要在消融的訓練目錄）與 GAN；
+# 順序與 matrix.build_cifar10_primary_matrix 的模型一致（測試釘住）。
+PRIMARY_RUNS=(
+  "ddpm_unet_pixel results/train"
+  "fm_unet_pixel results/train"
+  "ddpm_dit_pixel results/train"
+  "ddpm_unet_latent results/train"
+  "cvae_bern_pixel_sigma results/phase8/ablation/train"
+  "cgan_sn_pixel results/train"
+)
 DATASET=mnist
 DRY_RUN=0
 FROM=env
@@ -171,7 +180,7 @@ elif stage == "train" and dataset == "cifar10_primary":
     from genlab import registry
     from genlab.matrix import build_matrix
 
-    # 要訓練的網路由這個目錄的矩陣決定（Phase 13 是基準，Phase 14 加 Flow Matching 與 DiT），不在這裡另列一份
+    # 要訓練的網路由這個目錄的矩陣決定（Phase 13 是基準，Phase 14 加 Flow Matching 與 DiT，Phase 15 加潛空間、VAE 與 GAN），不在這裡另列一份
     names = list(dict.fromkeys(cell.model for cell in build_matrix()))
     runs = [(name, s) for name in names for s in (0, 1, 2)]
     total, count = 0.0, 0
@@ -374,11 +383,11 @@ stage_train() {
     return
   fi
   if [ "$DATASET" = cifar10_primary ]; then
-    # Phase 13 的基準與 Phase 14 的軸向 B、D，各三個種子（plan.md §6 的主資料集矩陣）。
-    local model seed
-    for model in "${PRIMARY_MODELS[@]}"; do
+    # Phase 13 的基準、Phase 14 的軸向 B、D 與 Phase 15 的軸向 C、E、F，各三個種子（plan.md §6 的主資料集矩陣）。
+    local entry seed
+    for entry in "${PRIMARY_RUNS[@]}"; do
       for seed in "${SEEDS[@]}"; do
-        train_one "$model" "$seed" results/train
+        train_one "${entry% *}" "$seed" "${entry#* }"
       done
     done
     return
