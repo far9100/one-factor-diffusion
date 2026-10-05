@@ -1,7 +1,7 @@
 # genlab 程式細節與訓練流程
 
 本文件走讀倉庫裡的每一個模組與腳本，說明四個擴散網路是怎麼被程式訓練出來、
-怎麼取樣、怎麼被評估成 108 格的結果（v1.0）；Phase 8 的 VAE 與 GAN、Phase 9 的穩健性與收尾整理見第 16 節，
+怎麼取樣、怎麼被評估成 108 格的結果（v1.0）；Phase 8 的 VAE 與 GAN、Phase 9 的穩健性與收尾整理、Phase 10 的訓練成本見第 16 節，
 Phase 11 的 CIFAR-10 先導、Phase 12 的三種子研究、Phase 13 起的主資料集、Phase 14 的軸向 B、D、Phase 15 的軸向 C、E、F 與 Phase 16 的網格見第 17 到 22 節。它與其他三份文件的分工：
 
 | 文件 | 角色 |
@@ -16,7 +16,7 @@ JSON 或 CHANGELOG 的條目。凡程式與 plan.md 或 docstring 有出入，�
 第 14 節集中列出。散文為繁體中文，識別字、旗標與 JSON 鍵保留英文（§2.2 第 2 條）。
 
 建議閱讀順序：先看第 1 節的全景與資料流，再依「設定 → 資料 → 種子 → 網路 → 擴散數學 →
-訓練 → 生成 → 評估」的順序讀；第 10 到 13 節是編排、圖表與測試，第 15 節是速查附錄。
+訓練 → 生成 → 評估」的順序讀；第 10 到 13 節是參考值、編排、圖表與測試，第 15 節是速查附錄。
 
 ---
 
@@ -26,11 +26,13 @@ JSON 或 CHANGELOG 的條目。凡程式與 plan.md 或 docstring 有出入，�
 
 ```
 src/genlab/
-  config.py            所有協定常數的唯一定義點；Profile 與 smoke profile
-  data.py              MNIST 載入、[-1, 1] 與 uint8 互換、類別平衡子集、批次迭代
+  config.py            協定常數主要的定義點；Profile、smoke profile、執行目錄的標記與 CIFAR-10 的 profile
+  data.py              MNIST 與 CIFAR-10 載入、[-1, 1] 與 uint8 互換、類別平衡子集、批次迭代
   utils.py             執行環境、derive_seed、metadata 區塊、JSON 讀寫、ClipStats、計時
-  matrix.py            主矩陣（v1.0 的 108 格，Phase 9 後 153 格）與消融矩陣的枚舉、cell id 文法、全部推導種子
-  training.py          四個擴散網路共用的訓練迴圈（AdamW、EMA、checkpoint、續跑、快照鉤子）
+  matrix.py            MNIST 的主矩陣（v1.0 的 108 格，Phase 9 後 153 格）與消融矩陣、CIFAR-10 三個目錄的矩陣、cell id 文法、全部推導種子
+  registry.py          模型登錄表：每個模型怎麼建、載入、取樣與顯示（Phase 8，第 16.1 節）
+  training.py          擴散網路與 VAE 共用的訓練迴圈（AdamW、EMA、checkpoint、續跑、快照鉤子）
+  training_gan.py      GAN 的訓練迴圈：兩個最佳化器、n_dis、生成器 EMA、FD 探針（Phase 8，第 16.3 節）
   generate.py          一個格位的生成集合：批次取樣、clamp 與 uint8 量化、sidecar JSON
   nn/
     embeddings.py      正弦時間步嵌入、類別嵌入（含 null token）、2-D sin-cos 位置嵌入
@@ -39,6 +41,8 @@ src/genlab/
     dit.py             DiT：patchify、adaLN-Zero、顯式注意力、unpatchify（軸向 D）
     autoencoder.py     KL 正規化自編碼器（軸向 C 第一階段）
     classifier.py      分類器 CNN：judge、TSTR 分類器、FD/PRDC 的特徵空間
+    vae.py             類別條件的卷積 VAE（設定 E，第 16.2 節）
+    gan.py             條件 GAN 與 2014 年的 MLP GAN（設定 F、F0，第 16.3 節）
   diffusion/
     schedule.py        線性 β 排程與所有預算量、q_sample、後驗係數
     cfg.py             classifier-free guidance：guided_prediction 與 drop_labels
@@ -46,27 +50,38 @@ src/genlab/
     ddim.py            DDIM 子序列、係數、確定性取樣（軸向 A）
     flow.py            Flow Matching 損失、Euler 取樣（軸向 B）
     latent.py          LatentWrapper、latent_loss_fn（軸向 C）
+  baselines/           Phase 8（第 16.2 到 16.4 節）
+    samplers.py        一次前向的取樣器：direct、prior、gauss、gmm
+    density.py         逐類高斯與對角 GMM 的 EM
+    vae.py             似然（Bernoulli、continuous Bernoulli、高斯）、ELBO、IWAE
+    gan.py             GAN 的損失、正則與閘門 G-F(iii) 的統計量
   eval/
     classifier_metrics.py  train_classifier、tstr、trts、load_judge
     feature_metrics.py     feature_stats、frechet_distance、knn_radius、prdc、prdc_per_class
     memorization.py        nearest_neighbour、calibrate、memorization_report
     efficiency.py          parameter_count、FLOPs、efficiency_report
     report.py              CELL_KEYS、evaluate_generated_set、build_cell_report
+    feature_spaces.py      穩健性的特徵空間（Phase 9，第 16.7 節）
 scripts/
   env_check.py         新機器第一個跑的：CUDA、sm_120、核心啟動
   model_report.py      參數量與 FLOPs；DiT 的參數配平
-  reference.py         judge、真實天花板、metric sanity、損失地板
-  train.py             訓練一個擴散網路（四個 --model）
+  reference.py         judge、真實天花板、metric sanity、損失地板；Phase 8、9 的參考值見第 16.6 節
+  train.py             訓練一個擴散網路（四個模型；CIFAR-10 的先導目錄另有四個預算探針）
   train_ae.py          訓練自編碼器、量 scale_factor、重建閘門
+  train_vae.py         訓練設定 E 與它的變體、算似然（第 16.2 節）
+  train_gan.py         訓練設定 F、F0 與它們的變體（第 16.3 節）
   sample.py            從 checkpoint 取樣成 10×8 網格
   evaluate.py          一個 cell id → 生成（若缺）→ 評估 → cell JSON
   run_matrix.py        兩個矩陣的執行器：--list / --dry-run / --run / --missing [--ablation]
+  rescore.py           在穩健性的特徵空間裡重打分已存的生成集合（第 16.7 節）
+  train_cost.py        訓練 FLOPs 與受控短跑（第 16.11 節）
   figures.py           V 系列圖（讀 checkpoint 與生成集）
   aggregate.py         表格、F 系列圖、index.html（只讀 results/）
-  reproduce.sh         十個階段的固定順序（v1.0 七個，Phase 8 加兩個、Phase 9 加一個）
-tests/                 25 個測試檔，CPU、合成資料
-results/               cells/ train/ reference/ tables/（JSON 與表格入版控）
+  reproduce.sh         十一個階段的固定順序（v1.0 七個，Phase 8 加兩個、Phase 9 與 Phase 10 各加一個）；--dataset 的 CIFAR-10 目錄是七個階段
+tests/                 55 個測試檔，CPU、合成資料
+results/               cells/ train/ reference/ tables/ phase8/ robustness/ train_cost/（JSON 與表格入版控）
 figures/               PNG、figures_log.json、index.html（入版控）
+runs/                  CIFAR-10 的三個執行目錄 cifar10/、cifar10_b2/、cifar10_primary/，各有自己的 results/ 與 figures/（第 17 到 22 節）
 checkpoints/ data/ samples/ generated/   忽略
 ```
 
@@ -110,7 +125,7 @@ TSTR/TRTS、記憶化檢查。允許直接用的基本層：`nn.Conv2d`、`nn.Li
 
 ### 1.4 執行環境
 
-每支腳本開頭呼叫 `utils.setup_runtime()`，它做兩件事：
+每支腳本開頭呼叫 `utils.setup_runtime()`（`env_check.py` 例外，它分開呼叫下面兩個函式），它做兩件事：
 
 - `force_utf8_console()`：把 `sys.stdout` 與 `sys.stderr` 重設為 UTF-8 並開啟
   `line_buffering`。前者解決 Windows cp950 下中文變亂碼，後者解決輸出被導向檔案時
@@ -120,7 +135,7 @@ TSTR/TRTS、記憶化檢查。允許直接用的基本層：`nn.Conv2d`、`nn.Li
   `cudnn.conv.fp32_precision = "tf32"`；否則回退到 `allow_tf32 = True`。兩組旗標絕不同時設。
   回傳實際用到的 API 名稱。
 
-`scripts/env_check.py` 是新機器上第一個要跑的腳本，它不匯入 `genlab`。它印出 Python、
+`scripts/env_check.py` 是新機器上第一個要跑的腳本，它只匯入 `genlab.utils` 的 `force_utf8_console` 與 `setup_numerics`。它印出 Python、
 torch、CUDA、cuDNN、torchvision 版本，查 `torch.cuda.get_device_capability()` 並由它組出
 `sm_{major}{minor}`（RTX 5070 是 `sm_120`），檢查該字串在 `torch.cuda.get_arch_list()` 裡，
 然後真的跑一次 512×512 矩陣乘法與一次 `Conv2d(1, 64, 3)` 對 (8, 1, 28, 28) 的卷積。理由：
@@ -131,7 +146,8 @@ CUDA 不可用或架構不在清單裡就非零退出。它接受 `--smoke` 但�
 
 ## 2. 設定與常數（`src/genlab/config.py`）
 
-plan.md §4 的每個數字只在這個檔案出現一次，其他模組一律讀它；`utils.metadata_block()`
+plan.md §4 的數字原則上只在這個檔案出現一次，其他模組讀它（少數常數住在用到它的模組：穩健性空間的定義與容差在
+`eval/feature_spaces.py`、訓練成本量測的常數在 `scripts/train_cost.py`、閘門 G-E(ii) 的門檻在 `scripts/train_vae.py`）；`utils.metadata_block()`
 再把整份 `Profile` 寫進每個結果 JSON 的 `metadata.config`，所以任何數字都能回推到產生它的
 參數。所有 dataclass 都是 `frozen=True`；`dataclasses.replace` 由這裡再匯出，腳本用它
 改單一欄位（例如潛空間 U-Net 的進出通道）。
@@ -242,15 +258,16 @@ plan.md §4 的每個數字只在這個檔案出現一次，其他模組一律�
 | `step_grid` | (10, 20, 50, 100) |
 | `ancestral_steps` | 1000 |
 
-`generation_batch` 是 250 而不是 §4.6 寫的 1000。docstring 記的理由：注意力分數矩陣是顯式張量
+`generation_batch` 是 250。plan.md 的第一版寫 1000，Phase 9 把 §3.1 與 §4.6 改成 250；docstring 記的理由：注意力分數矩陣是顯式張量
 （(B·heads, 196, 196)，有 guidance 時等效批次翻倍），而且在這台 GPU 上實測 batch 250
-每張影像反而比 1000 快；§4.6 本來就允許減半並把實際批次記進 metadata（`generation.generation_batch`）。
+每張影像反而比 1000 快。實際批次記在每格的 `generation.generation_batch`。
 
 `FigureConfig`：`vis_steps = 50`、`vis_w = 2.0`、`snapshot_epochs = (1, 2, 5, 10, 20, 40)`。
 這些不是評估協定的一部分，改了不會動任何指標。
 
 `Profile` 把上面全部綁在一起：`name`、`smoke`、`schedule`、`unet`、`dit`、`ae`、
-`classifier`、`train`、`ae_train`、`judge`、`evaluation`、`figures`。
+`classifier`、`train`、`ae_train`、`judge`、`evaluation`、`figures`；Phase 8 加了 `vae`、`vae_train`、`gan`、`gan2014`、
+`likelihood`、`gmm`，Phase 11 加了 `data` 與 `pilot`，共 20 個欄位。
 
 ### 2.2 smoke profile
 
@@ -801,7 +818,8 @@ Module 會讓自編碼器出現在 `model.parameters()`，擴散的參數量與 
 第一階段算進去，而 §4.7 要求主表的參數欄只算擴散網路。建構時把自編碼器 `eval()` 並對每個
 參數 `requires_grad_(False)`。
 
-- `latent_shape` 屬性：`(z_channels, 7, 7)`，7×7 寫死（對應固定的 28 → 7 編碼器）。
+- `latent_shape` 屬性：`(z_channels, image_size // 4, image_size // 4)`，由自編碼器的設定算出（編碼器固定降採樣兩次）：
+  MNIST 是 (4, 7, 7)，CIFAR-10 主資料集是 (12, 8, 8)。v1.0 時 7×7 是寫死的，Phase 11 改成讀設定。
 - `encode(images, *, sample=True, generator=None)`（`no_grad`）：
   `mu, logvar = ae.encode(images)`；`z = reparameterise(mu, logvar, generator) if sample else mu`；
   回傳 `z * scale_factor`。
@@ -864,7 +882,8 @@ train(*, model_factory, model_name, train_seed, split, loss_fn, config, device,
     loss = loss_fn(model, images, labels, noise_gen)
     optimizer.zero_grad(set_to_none=True)
     loss.backward()
-    torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)   # 全域範數裁到 1.0
+    if config.grad_clip is not None:                                        # VAE 的 grad_clip 是 None，不裁（§4.5）
+        torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)   # 擴散：全域範數裁到 1.0
     optimizer.step()
     ema.update(model)                                                       # 每步更新
     state.step += 1
@@ -937,7 +956,8 @@ checkpoint 與訓練摘要都在就跳過，只有 `_last.pt` 就加 `--resume`�
 ### 7.3 `scripts/train.py` 的分派
 
 旗標：`--model {ddpm_unet_pixel, fm_unet_pixel, ddpm_unet_latent, ddpm_dit_pixel}`（必填）、
-`--train-seed {0, 1, 2}`（必填）、`--resume`、`--smoke`。
+`--train-seed {0, 1, 2}`（必填）、`--resume`、`--smoke`。Phase 11 起 `--model` 另接受四個預算探針名
+（`ddpm_unet_pixel_b2`、`ddpm_unet_pixel_b4`、`ddpm_dit_pixel_b2`、`ddpm_dit_pixel_b4`，只在 CIFAR-10 的先導目錄有意義，第 17.4 節）。
 
 `run_name = f"smoke_{model}" if smoke else model`，它同時決定 checkpoint 檔名與兩個 generator
 的種子鍵；smoke 的 checkpoint 必須與正式分開，否則隨手一次 `--smoke` 會覆寫正式權重。
@@ -954,11 +974,15 @@ checkpoint 與訓練摘要都在就跳過，只有 `_last.pt` 就加 `--resume`�
 | `ddpm_unet_latent` | `UNet(replace(profile.unet, in_channels=4, out_channels=4))` | `latent_loss_fn(wrapper, schedule, ddpm_loss, ...)` | DDIM-50 後 `wrapper.decode` | 潛碼 (4, 7, 7) |
 | `ddpm_dit_pixel` | `DiT(profile.dit)` | `ddpm_loss` | DDIM-50 | 像素 |
 
-`training.train()` 一行都不改。損失的組裝：
+上表是 MNIST 的形狀與 v1.0 的寫法。Phase 8 起網路由 `registry.build_network(model, profile)` 建（潛空間的通道數取
+`profile.ae.z_channels`，第 16.1 節），形狀讀 profile（CIFAR-10 見第 17.2 節），建出來的東西與表相同。
+
+`training.train()` 一行都不改。損失的組裝在 Phase 10 由 `train.py` 的 `main()` 搬進 `registry.training_loss_fn(name, profile, schedule=..., wrapper=...)`
+（第 16.11 節），`train.py` 與 `train_cost.py` 問同一個地方；邏輯沒有變，寫成當時的樣子是：
 
 ```python
 null_index = profile.unet.num_classes          # = 10，從設定取，模型此時還沒建
-def pixel_loss_fn(net, images, labels, generator):
+def pixel_loss_fn(net, images, labels, generator):   # 現在是 training_loss_fn 裡的 epsilon_loss 與 velocity_loss
     dropped = drop_labels(labels, p_uncond, null_index, generator)
     if is_flow:
         return flow_loss(net, images, dropped, generator)
@@ -1106,9 +1130,10 @@ for start in range(0, len(labels), batch_size):
   會產生真實的矩陣 cell id，共用目錄會讓 100 張影像悄悄取代 10,000 張。`evaluate.py` 與
   `run_matrix.py` 都從這裡取答案。
 - `generated_paths(cell_id, root)`：`(root/{cell_id}.pt, root/{cell_id}.json)`。
-- `save_generated(cell_id, images, labels, *, metadata, generation, root)`：要求 uint8；
+- `save_generated(cell_id, images, labels, *, metadata, generation, root, extra=None)`：要求 uint8；
   `torch.save({"images", "labels"})`；sidecar JSON 含 `cell_id`、`count`、`per_class`、
-  `generation`、`git_commit`、`metadata`（`overwrite=True`）。
+  `generation`、`git_commit`、`metadata`（`overwrite=True`）。`extra` 是 Phase 8 加的自由欄位，只進 sidecar：
+  `knob`、`conditional`、`paired_across_knob`，以及 `gauss`／`gmm` 取樣器的 `fit` 紀錄。
 - `load_generated(cell_id, root)`：`weights_only=True` 載入，`from_uint8` 後包成 `Split`，
   與真實資料同一條路徑。
 - `generated_is_stale(cell_id, root)`：sidecar 缺失，或 sidecar 的 `git_commit` 與目前 `git rev-parse HEAD`
@@ -1116,10 +1141,13 @@ for start in range(0, len(labels), batch_size):
 
 ### 8.3 `scripts/sample.py`
 
-肉眼檢查用。旗標：`--checkpoint`（必填）、`--sampler {ancestral, ddim, euler}`（預設 ancestral）、
+肉眼檢查用。旗標：`--checkpoint`（必填）、`--model`（四個擴散模型之一，預設 `ddpm_unet_pixel`）、
+`--sampler {ancestral, ddim, euler}`（預設 ancestral）、
 `--steps`（預設：ancestral 用 T、其他 50）、`--w`（預設 2.0）、`--out`（預設
 `samples/grid_{sampler}{steps}_w{w:.1f}.png`）、`--smoke`。祖先取樣的 `steps` 必須等於 T。
-它固定建 `UNet(profile.unet)` 並 `load_ema_model`，所以只能取樣像素空間的 U-Net。標籤
+網路由 `registry.build_network(args.model, profile)` 建並 `load_ema_model`，取樣器走 `registry.diffusion_sampler`
+（與 `evaluate.py` 同一個派工）；潛空間模型另載自編碼器，樣本經 `wrapper.decode` 解碼回像素。v1.0 時它固定建
+`UNet(profile.unet)`、只能取樣像素空間的 U-Net，Phase 8 改成問登錄表。標籤
 `arange(10).repeat_interleave(8)`，generator `manual_seed(0)`，`with timed()` 計時，
 輸出先 `from_uint8(to_uint8(...))` 再 `save_image_grid(nrow=8)`（每列一個類別），最後印
 `clip_stats(samples)`。
@@ -1219,15 +1247,17 @@ def prdc(generated, real, k=5):
 
 ### 9.5 `report.py`
 
-`CELL_KEYS`（§4.8 的頂層鍵，測試直接比對）：`cell_id`、`model`、`axis`、`sampler`、`steps`、`w`、
-`train_seed`、`valid`、`metadata`、`generation`、`tstr`、`trts`、`features`、`memorization`、`efficiency`。
+`CELL_KEYS`（§4.8 的頂層鍵，測試直接比對）：`cell_id`、`model`、`axis`、`sampler`、`steps`、`w`、`knob`、`knob_value`、
+`train_seed`、`valid`、`metadata`、`generation`、`tstr`、`trts`、`features`、`memorization`、`efficiency`，共 17 個
+（`knob` 與 `knob_value` 是 Phase 8 加的，第 16.5 節）。
 
-- `feature_metrics(judge, generated, real_test, profile)`：`embed` 兩個集合，`feature_stats`
+- `feature_metrics(judge, generated, real_test, profile, *, labels=None, labels_source="conditioning")`：`embed` 兩個集合，`feature_stats`
   各自加 ridge，`fd = frechet_distance(mu_real, sigma_real, mu_gen, sigma_gen)`（真實測試集是參考），
   `prdc = prdc_per_class(..., k=5)`。
 - `memorization_metrics(cell, generated, real_train, real_test, profile)`：**就地**呼叫 `calibrate`
   （0.2 秒，讓 `evaluate.py` 不依賴 `reference.py --sanity`；同函式同種子，數值必然一致），
-  `n_nearest = 16 if cell.w == w_main and cell.train_seed == 0 else 0`（全矩陣 11 格）。
+  `n_nearest = 16 if cell.is_main(cfg) and cell.train_seed == 0 else 0`：旋鈕在主值、種子 0 的格位才記
+  （v1.0 的條件是 `cell.w == w_main`，全矩陣 11 格；Phase 8 起含 τ、ψ 的主值，MNIST 主矩陣是 18 格）。
 - `build_cell_report(cell, *, generation, tstr_block, trts_block, features, memorization, efficiency, metadata)`：
   `metadata = {**metadata, "end_timestamp": utc_timestamp()}`（在組裝那一刻重蓋；呼叫端的
   `metadata_block` 是在引數裡建好的，Python 先算引數再呼叫，那個時間戳落在評估之前）；
@@ -1238,12 +1268,15 @@ def prdc(generated, real, k=5):
 
 ### 9.6 `scripts/evaluate.py`
 
-旗標：`--cell {cell_id}`（必填）、`--smoke`。流程：
+旗標：`--cell {cell_id}`（必填）、`--ablation`（消融格位，寫到 `results/phase8/ablation/cells/`；格位不在對應的矩陣裡就
+`SystemExit`，主矩陣的格位不能加、消融的格位不能不加）、`--smoke`。流程（下面保留 v1.0 的寫法；Phase 8 起模型、自編碼器與取樣器
+都由登錄表給，第 16.1 節）：
 
 1. `cell = parse_cell_id(args.cell)`；`schedule = NoiseSchedule(profile.schedule, device)`。
 2. checkpoint `checkpoints/{prefix}{model}_s{seed}.pt`（smoke 前綴 `smoke_`）。軸向 C 另載
    `{prefix}ae_s0.pt` 成 `wrapper`，U-Net 設定改成 `in = out = z_channels`。
-3. 網路：`DiT(profile.dit)` 或 `UNet(unet_config)`，`load_ema_model`。
+3. 網路：v1.0 是 `DiT(profile.dit)` 或 `UNet(...)` 加 `load_ema_model`；現在第 2、3 步合成一行
+   `registry.load_trained(cell.model, cell.train_seed, profile, device, smoke)`，一次載入模型與（軸向 C、C-link 的）自編碼器。
 4. `build_sampler(cell, model, schedule)` 把三個取樣器包成 `SamplerFn`：
 
    - `ancestral`：先檢查 `cell.steps == schedule.num_timesteps`，否則 `ValueError`。
@@ -1252,14 +1285,15 @@ def prdc(generated, real, k=5):
 
    `steps` 一定要從 cell 傳進來，否則 `ddim{10,20,50,100}` 四格會變成同一個設定而四份結果都看起來正常。
 5. `ensure_generated`：`generated/{cell_id}.pt` 與 sidecar 都在且不過期就沿用（回傳
-   `load_generated` 與 sidecar 的 `generation`），否則以 `generate_set(..., sample_shape=wrapper.latent_shape 或 (1, 28, 28), to_pixels=wrapper.decode 或 None, n_per_class=1000, batch_size=250, gen_seed=cell.gen_seed, w=cell.w)`
+   `load_generated` 與 sidecar 的 `generation`），否則以 `generate_set(..., sample_shape=wrapper.latent_shape 或像素的影像形狀（MNIST 是 (1, 28, 28)）, to_pixels=wrapper.decode 或 None, n_per_class=1000, batch_size=250, gen_seed=cell.gen_seed, w=cell.w)`
    重生，`save_generated` 後再 `load_generated` 讀回（走同一條 uint8 路徑）。
 6. `judge = load_judge(profile.classifier, checkpoints/judge.pt, device)`（judge 路徑不加 smoke 前綴）；
    載入真實 train 與 test。
 7. `train_seconds` 讀自 `results/train/{model}_s{seed}.json` 的 `total_seconds`（缺則 None）。
 8. 軸向 C 額外欄位：`params_ae`、`params_decoder`、`gflops_decoder`（對 `zeros(1, *latent_shape)` 計）、
    `ae_train_seconds`（讀 `results/train/ae_s0.json`）。解碼器每張影像只跑一次，不乘 NFE。
-9. `forward_shape` 是 `wrapper.latent_shape` 或 (1, 28, 28)，擴散前向的 FLOPs 在它實際跑的形狀上量。
+9. 擴散前向的 FLOPs 在它實際跑的形狀上量（潛空間是 `wrapper.latent_shape`，像素是影像形狀）；現在由
+   `registry.probe_gflops(loaded, device)` 給，一次前向的模型量的是取樣網路（VAE 的解碼器、生成器、自編碼器的解碼器）。
 10. `efficiency_report(...)`，`evaluate_generated_set(...)`，印摘要。
 11. smoke 不寫；否則 `write_json(results/cells/{cell_id}.json, report)`，**預設 `overwrite=False`**，
     檔案已存在就 `FileExistsError`。
@@ -1268,10 +1302,11 @@ def prdc(generated, real, k=5):
 
 ## 10. 參考值（`scripts/reference.py`、`scripts/model_report.py`）
 
-`reference.py` 旗標：`--judge`、`--ceiling`、`--sanity`、`--floors`、`--all`、`--smoke`。
-`--all` 的實際執行順序是 **judge → ceiling → floors → sanity**（程式碼第 484 到 490 行的順序），
-遇到第一個非零退出碼就停。`--ceiling` 與 `--sanity` 需要 `checkpoints/judge.pt`；`--floors` 是唯一
-不需要 judge 的模式。smoke 模式下四個模式都不寫 JSON。所有參考 JSON 以 `overwrite=True` 寫。
+`reference.py` 旗標：`--judge`、`--ceiling`、`--sanity`、`--floors`、`--all`、`--smoke`；Phase 8 加 `--binarise`、`--probe-null`、
+`--blur`，Phase 9 加 `--robust-spaces`（第 16.6 節）。
+`--all` 的實際執行順序是 **judge → ceiling → floors → sanity → binarise → probe_null → blur**（`main()` 裡逐旗標分派的順序；
+`--robust-spaces` 不在 `--all` 裡），遇到第一個非零退出碼就停。`--ceiling` 與 `--sanity` 需要 `checkpoints/judge.pt`；v1.0 的四個模式裡
+`--floors` 是唯一不需要 judge 的。smoke 模式下各個模式都不寫 JSON。所有參考 JSON 以 `overwrite=True` 寫。
 
 ### 10.1 `--judge`
 
@@ -1348,8 +1383,10 @@ depth 建 `DiT` 算 `params`、`deviation = (params − target) / target`、
 
 ### 11.1 `matrix.py`
 
-常數：`MODELS`、`SAMPLERS = ("ancestral", "ddim", "euler")`、`TRAIN_SEEDS = (0, 1, 2)`、
-`AXIS_BY_MODEL_SAMPLER`：
+常數：`MODELS`、`SAMPLERS`（v1.0 是三個擴散取樣器 `("ancestral", "ddim", "euler")`；現在這三個叫 `DIFFUSION_SAMPLERS`，
+`SAMPLERS` 另含一次前向的 `prior`、`gauss`、`gmm`、`direct`，共七個）、`TRAIN_SEEDS = (0, 1, 2)`、
+`AXIS_BY_MODEL_SAMPLER`（下表是 v1.0 的五列；Phase 8 加了 E、F、F0、C-link 的八項，Phase 11 加了潛空間與 DiT 配 `ddim` 的兩項，
+共十五項，見第 16.5、17.4 節）：
 
 | (model, sampler) | axis |
 |---|---|
@@ -1359,15 +1396,18 @@ depth 建 `DiT` 算 `params`、`deviation = (params − target) / target`、
 | (`ddpm_unet_latent`, `ancestral`) | C |
 | (`ddpm_dit_pixel`, `ancestral`) | D |
 
-cell id 文法 `{model}-{sampler}{steps}-w{w:.1f}-s{train_seed}`，正規表達式
-`^(?P<model>[a-z_]+)-(?P<sampler>[a-z]+)(?P<steps>\d+)-w(?P<w>[\d.]+)-s(?P<seed>\d+)$`。
-`format_w(w)`：`f"{w:.1f}"` 後檢查 `float(text) == float(w)`，否則 `ValueError`
-（2.25 會變成 "2.2" 而在永不覆寫下被靜默跳過）。`make_cell_id`、`parse_cell_id` 互為反函式。
+cell id 文法在 v1.0 是 `{model}-{sampler}{steps}-w{w:.1f}-s{train_seed}`；Phase 8 推廣成
+`{model}-{sampler}{steps}-{knob}{value}-s{train_seed}`（第 16.5 節），正規表達式是
+`^(?P<model>[a-z][a-z0-9_]*)-(?P<sampler>[a-z]+)(?P<steps>\d+)-(?P<knob>w|tau|psi)(?P<value>[\d.]+|inf)-s(?P<seed>\d+)$`。
+`format_w` 現在是 `format_knob_value` 的別名：值印成最短的無損小數，一位不夠才用兩位（2.25 印成 "2.25"），正無限大印成 `inf`；
+兩位也表示不了的值才 `ValueError`（2.125 會變成 "2.12"，在永不覆寫下被靜默跳過）。`make_cell_id`、`parse_cell_id` 互為反函式。
 
 `Cell(model, sampler, steps, w, train_seed)` 的屬性：`cell_id`、`axis`、`gen_seed`、`tstr_seed`、
-`nfe = steps × (2 if w != 1.0 else 1)`。
+`nfe = steps × (2 if w != 1.0 else 1)`。Phase 8 起 `Cell` 另有 `knob`、`value`、`is_main(cfg)` 與建構用的 `Cell.of(...)`，
+一次前向的取樣器 NFE 是 1（第 16.5 節）。
 
-`build_matrix(evaluation)` 七個家族，順序固定：
+v1.0 的 `build_matrix(evaluation)` 是七個家族，順序固定（現在這七族在 `build_main_matrix` 的開頭；`build_matrix` 依工作目錄的
+標記分派到 MNIST、先導、研究或主資料集的矩陣，第 17.4、18.3、19.4 節）：
 
 ```python
 extra_steps = tuple(s for s in step_grid if s != 50)          # (10, 20, 100)
@@ -1395,7 +1435,8 @@ for model, sampler, step_values, w_values in families:
 `status(cell, smoke)`：`done`（JSON 存在）、`valid`（JSON 可讀且 `valid` 為真；讀不動算無效）、
 `checkpoint`、`generated`（`.pt` 存在）、`stale`（`generated_is_stale`）。
 `is_missing(row) = not done or valid is False`：`valid: false` 算缺口，因為 `aggregate.py`
-會排除它。`--filter GLOB` 用 `fnmatch` 對 cell id 篩選。`families` 依 (model, sampler) 分五組。
+會排除它。`--filter GLOB` 用 `fnmatch` 對 cell id 篩選。`families` 依 (model, sampler) 分組
+（v1.0 的矩陣是五組，MNIST 的主矩陣現在是 12 組）。
 
 四種互斥模式：
 
@@ -1405,21 +1446,24 @@ for model, sampler, step_values, w_values in families:
 - `--dry-run`（§2.4 第 2 條的成本閘門）：印狀態摘要與缺的 checkpoint；每個家族取 NFE 最高的格位
   為代表，`time_one_batch` 在協定的 `generation_batch` 上跑**一批**（自行重建模型並載 EMA，
   CUDA 同步計時），得每張影像每 NFE 的秒數；以 `rate × 10,000 × nfe` 外推各家族待跑格位的
-  GPU 小時，評估另以每格 40 秒估算，印總計並提醒要寫進 CHANGELOG、另取成本許可才能 `--run`。
+  GPU 小時，評估的秒數取已完成格位的中位數（`measured_evaluation_seconds`；正值的紀錄少於 5 份才用每格 40 秒），
+  印總計並提醒要寫進 CHANGELOG、另取成本許可才能 `--run`。
 - `--run`：待跑格位分成 `ready`（有 checkpoint）與 `blocked`（缺，印出並跳過）；對每一格
-  `subprocess.run([sys.executable, "scripts/evaluate.py", "--cell", cell_id, *extra], check=False)`；
+  `subprocess.run([sys.executable, str(EVALUATE), "--cell", cell_id, *flags], check=False)`（`EVALUATE` 是 `evaluate.py`
+  的絕對路徑，`--ablation` 時 `flags` 帶 `--ablation`）；
   非零退出碼記進 `failures` 但**不中止整批**，最後統一列出並以非零退出。
 
 ### 11.3 `scripts/reproduce.sh`
 
 `set -euo pipefail`、`cd` 到倉庫根、`export PYTHONUTF8=1`（Windows 上 Python 被導向管線時預設
-用 ANSI 代碼頁）。旗標 `--dry-run`（只列指令與估時）、`--from STAGE`（從某階段接到最後）。
-`run()` 印 `+ 指令`，非 dry-run 才執行；任何一步非零就停在那裡。v1.0 的七個階段（Phase 8 與 9 另加三個，見第 16.10 節）：
+用 ANSI 代碼頁）。旗標 `--dry-run`（只列指令與估時）、`--from STAGE`（從某階段接到最後）、`--dataset`（Phase 11 起：CIFAR-10 的
+三個執行目錄，各七個階段，第 17.5、18.7、19.5 節）。
+`run()` 印 `+ 指令`，非 dry-run 才執行；任何一步非零就停在那裡。v1.0 的七個階段（Phase 8、9、10 另加四個，共十一個，見第 16.10 節）：
 
 1. `env`：`env_check.py`。
 2. `reference`：`reference.py --judge` → `model_report.py --model ddpm_unet_pixel` →
    `model_report.py --model ddpm_dit_pixel --match-unet` → `reference.py --ceiling` →
-   `reference.py --sanity` → `reference.py --floors`。
+   `reference.py --sanity` → `reference.py --floors`。Phase 8 起這個階段另跑 `--binarise`（只在 MNIST）、`--probe-null` 與 `--blur`。
 3. `ae`：`train_ae.py --train-seed 0`，再跑一次 `reference.py --floors`（`eps_latent` 要有 `ae_s0.pt`）。
 4. `train`：4 模型 × 3 種子；最終 checkpoint 與訓練摘要都在就跳過，只有 `_last.pt` 就 `--resume`，否則從頭。
 5. `matrix`：`run_matrix.py --run`。
@@ -1439,7 +1483,7 @@ for model, sampler, step_values, w_values in families:
 只讀 `results/cells/*.json`、`results/reference/*.json`、`results/train/*.json` 與
 `figures/figures_log.json`；從不載入 checkpoint 或生成集。輸出：
 
-- `results/tables/all_cells.csv`：每格一列，含無效格位（有 `valid` 欄），30 欄由 `CELL_COLUMNS`
+- `results/tables/all_cells.csv`：每格一列，含無效格位（有 `valid` 欄），32 欄（v1.0 是 30 欄，Phase 8 加 `knob` 與 `knob_value`）由 `CELL_COLUMNS`
   的 (標題, 點分路徑) 定義，`dig(cell, "a.b.c")` 取值。
 - `results/tables/main_table.md` 與 `.csv`：五個主設定（baseline、A: ddim50、B: euler50、C: latent、
   D: DiT）在 `w_main` 的有效格位，對三個訓練種子取 mean ± std（樣本標準差；只有一個種子時不顯示 ±）。
@@ -1493,13 +1537,14 @@ F 系列各圖讀什麼（`valid_cells()` 先排除 `valid: false`）：
 | V12 | 每個 w_main、種子 0 格位的 16 對最近 (生成, 訓練) | `memorization.nearest` 與生成集 |
 
 `--only ID` 只重畫一張並只更新 `figures_log.json` 的該 id；每條紀錄帶 `seed_key`、`seed`、
-`seconds`、`profile`、`git_commit`、`requires`、`generated_at`。
+`seconds`、`profile`、`git_commit`、`requires`，`generated_at` 記在 log 的頂層。
 
 ---
 
 ## 13. 測試（`tests/`）
 
-`uv run pytest` 跑全部；`-m "not smoke"` 略過端到端冒煙。全部在 CPU、不下載資料。
+`uv run pytest` 跑全部；`-m "not smoke"` 略過端到端冒煙。全部在 CPU、不下載資料。現在共 55 個測試檔：
+第 13.2 節先列 v1.0 的 27 個，再列 Phase 8 之後加的 28 個。
 
 ### 13.1 `conftest.py`
 
@@ -1517,7 +1562,7 @@ F 系列各圖讀什麼（`valid_cells()` 先排除 `valid: false`）：
 | `test_seeds.py` | `derive_seed` 決定性、不同鍵不同值、落在 numpy 的範圍內；天花板三個索引的種子互異；`gen_seed` 不依 steps 與 w；`tstr_seed` 逐格不同 |
 | `test_utils.py` | `metadata_block` 有 §4.8 全部的鍵且拒絕未知種子欄位、`write_json` 拒絕覆寫、排程端點隨 T 縮放、smoke profile 小但不退化、分類器只 pool 兩次 |
 | `test_data.py` | 值域與形狀、子集平衡與決定性、uint8 往返（其中四條需要已下載的 MNIST，缺檔時略過） |
-| `test_matrix.py` | 153 格（前 108 與前 147 個 id 逐字凍結）、id 唯一、每個 id 解析得回去、`format_w` 拒絕 2.25 |
+| `test_matrix.py` | 153 格（前 108 與前 147 個 id 逐字凍結）、id 唯一、每個 id 解析得回去、`format_w` 接受 2.25 而拒絕兩位小數表示不了的 2.125 |
 | `test_unet.py` | 正弦嵌入的形狀、接受 float、能分辨相鄰時間步；類別嵌入有 null token；標籤丟棄逐樣本且命中機率；條件是時間與類別的和；注意力等於樸素逐頭迴圈且初始化為恆等；`Upsample` 能對齊奇數尺寸；(B, 1, 28, 28) 與 (B, 4, 7, 7) 的輸出形狀；初始化輸出為 0；skip 全部消耗；參數量在預期範圍 |
 | `test_dit.py` | `unpatchify(patchify(x)) == x` 且列優先；位置嵌入每 patch 一列、維度須為 4 的倍數、是 buffer 不是參數；每個 block 初始化恆等、整個網路輸出恰為 0、只歸零 gate 不夠；`modulate` 在 0 時恆等；LayerNorm 無 affine；depth 與參數量線性；注意力對照、跨 token 混合、拒絕不可整除的頭數 |
 | `test_autoencoder.py` | 編解碼形狀、KL 在 μ = 0、log σ² = 0 時為 0 且與手算相符 |
@@ -1539,10 +1584,39 @@ F 系列各圖讀什麼（`valid_cells()` 先排除 `valid: false`）：
 | `test_figures.py` | 每張 V／F 圖的檔案存在、`index.html` 的每個 `src`／`href` 可達且無外部資源、`portable.html` 全內嵌、viewport meta、聚合函數對假種子的平均與 std |
 | `test_aggregate_final.py` | `main_table.csv` 欄名、README 的主表區塊與 `main_table.md` 逐字相同、慢 epoch 警告的門檻 |
 | `test_cli.py` | 每支腳本 `--help` 建得起來 |
-| `test_reproduce.py` | `reproduce.sh --dry-run` 依序列出十個階段、未知階段退出 2 |
+| `test_reproduce.py` | `reproduce.sh --dry-run` 依序列出十一個階段、未知階段退出 2；`--dataset` 的三個 CIFAR-10 目錄各列出七個階段與各自的訓練清單 |
 | `test_smoke.py` | 見下 |
 
-### 13.3 `test_smoke.py` 的五條端到端
+Phase 8 之後加的測試檔（各檔的檔頭有更完整的說明）：
+
+| 檔案 | 主題 |
+|---|---|
+| `test_registry.py` | 模型登錄表（Phase 8） |
+| `test_samplers.py` | 一次前向的取樣器：截斷常態的反 CDF、跨旋鈕值的配對、值域轉換 |
+| `test_density.py` | 事後密度估計：逐類全共變異高斯與對角 GMM 的 EM |
+| `test_vae.py` | 設定 E 的 VAE：網路的形狀、continuous Bernoulli、KL、ELBO、IWAE |
+| `test_gan.py` | 設定 F 與 F0 的網路、損失、正則與排程 |
+| `test_training_gan.py` | GAN 的訓練迴圈：冒煙、含 dropout 的續跑、探針與快照不動軌跡、standing statistics |
+| `test_probe_null.py` | 閘門 G-F(iii) 的漂移統計量、GAN 探針的 null 分布與 `train_gan.py --gate` |
+| `test_blur_reference.py` | `reference.py --blur` 的高斯模糊 |
+| `test_ablation_matrix.py` | Phase 8 的消融矩陣與變體表 |
+| `test_feature_spaces.py` | Phase 9 的穩健性特徵空間 |
+| `test_robust_reference.py` | `reference.py` 的 Phase 9 參考列 |
+| `test_rescore.py` | `scripts/rescore.py` |
+| `test_robustness_table.py` | `aggregate.py` 的穩健性表 |
+| `test_single_sources.py` | 同一條規則只寫在一個地方（Phase 9 任務 7） |
+| `test_smoke_outputs.py` | 冒煙模式不碰追蹤中的正式輸出 |
+| `test_f_series.py` | `aggregate.py` 的 F1–F5、F7、F8 產生器 |
+| `test_index_sections.py` | 檢視頁的主表、格位瀏覽器與無效格位清單 |
+| `test_train_cost.py` | `scripts/train_cost.py`（Phase 10） |
+| `test_train_cost_table.py` | `aggregate.py` 的訓練成本表與 epoch 警告 |
+| `test_dataset_binding.py` | 資料集綁定：工作目錄的標記檔決定資料集，倉庫根目錄仍是 MNIST |
+| `test_cifar10_shapes.py` | CIFAR-10 的形狀：每個網路在 3×32×32 上前向，MNIST 的規模一個參數都不變 |
+| `test_pilot_configuration.py` | Phase 11 的先導設定：先導矩陣、profile、預算探針 |
+| `test_pilot_outputs.py` | Phase 11 的先導輸出：先導表、先導的檢視頁、V2 限定、重現腳本的資料集參數 |
+| `test_phase12_study.py` 到 `test_phase16_grids.py`（五個） | 各期的設定、矩陣與主表（第 18 到 22 節） |
+
+### 13.3 `test_smoke.py` 的七條端到端
 
 全部用 `smoke_profile()`、CPU、把 `training.CHECKPOINT_DIR` 指到暫存目錄：
 
@@ -1559,6 +1633,9 @@ F 系列各圖讀什麼（`valid_cells()` 先排除 `valid: false`）：
 4. DiT：同一份損失訓練；`model(x, t, y)[:3]` 等於 `model(x[:3], t[:3], y[:3])`（注意力不跨 batch
    混合，否則 guidance 的串接會壞）；`axis == "D"`。
 5. 以**協定** profile 斷言 DiT 與 U-Net 的參數量差在 10% 內。
+6. 設定 E（Phase 8）：共用迴圈訓練 VAE → 載入 EMA（就是最終權重）→ `prior` 與 `gmm` 取樣 → 生成集合 → 完整評估；
+   取樣器與像素轉換都問登錄表。
+7. 設定 F（Phase 8）：`train_gan` 四次 G 更新 → 載入 G 的 EMA → 登錄表的 `direct` 取樣器（ψ = ∞ 與 ψ = 1）→ 生成集合 → 完整評估。
 
 ---
 
@@ -1569,29 +1646,32 @@ F 系列各圖讀什麼（`valid_cells()` 先排除 `valid: false`）：
 1. **`ScheduleConfig.for_timesteps` 的 docstring 說 `NoiseSchedule` 仍會檢查 ᾱ_T 是否夠小**，
    程式裡 `NoiseSchedule.__init__` 只檢查每個 β 落在 (0, 1)，沒有 ᾱ_T 大小的檢查。
    smoke 排程是否到雜訊由 `test_smoke.py` 的斷言（`sqrt_alphas_cumprod[-1] < 0.01`）把關。
-2. **`reference.py --all` 的順序**：docstring 寫 judge → ceiling → sanity，程式實際是
-   judge → ceiling → floors → sanity。對結果無影響（floors 不依賴 judge），但讀日誌時要知道。
+2. **`reference.py --all` 的順序**：`main()` 裡的註解寫 judge → ceiling → sanity，程式實際是
+   judge → ceiling → floors → sanity，Phase 8 起後面再接 binarise → probe_null → blur。對結果無影響（floors 不依賴 judge），但讀日誌時要知道。
 3. **`generation_batch = 250`**：理由記在 `EvalConfig` 的 docstring，實際批次寫進每格的
-   `generation.generation_batch`。plan.md 的 §3.1 與 §4.6 原本寫 1000，Phase 9 改成 250。
+   `generation.generation_batch`。plan.md 的 §3.1 與 §4.6 原本寫 1000，Phase 9 改成 250，所以 plan.md 與程式已經一致；
+   剩下的是 `config.py` 那段 docstring 仍寫「而非 §4.6 寫的 1000」。
 4. **smoke 的訓練子集是 510 張不是 512**：`train_images = 512` 經 `// 10` 後每類 51 張。
    `train_ae.py` 的 smoke 子集是另外寫死的每類 32 / 16 張，不讀 `train_images`。
-5. **`LatentWrapper.latent_shape` 的 7×7 寫死**，對應編碼器固定的兩次 stride-2；換 `image_size`
-   時這裡要跟著改。
-6. **`scripts/sample.py` 只能取樣像素空間的 U-Net**（它固定建 `UNet(profile.unet)`）；DiT 與
-   潛空間模型的網格由 `figures.py` 與 `evaluate.py` 產生。
+5. **（已解決，Phase 11）`LatentWrapper.latent_shape` 的 7×7 寫死**：現在由自編碼器設定的 `image_size // 4` 算出，
+   MNIST 是 7×7、CIFAR-10 是 8×8。編號保留，以免後面的條號變動。
+6. **（已解決，Phase 8）`scripts/sample.py` 只能取樣像素空間的 U-Net**：現在以 `--model` 經登錄表建網路，四個擴散模型都能取樣，
+   潛空間的樣本會解碼回像素。
 7. **訓練摘要 JSON 是 `overwrite=True`、CSV 是 append**：重訓同一個網路前要先刪 CSV，否則兩次
    執行混在同一個檔案裡（Phase 1F 任務 5 的處理方式）。`epoch_seconds` 只含本次執行的 epoch，
-   續跑後不是完整的 40 個。
+   續跑後不是整個預算的 epoch 數（MNIST 是 40 個）。
 8. **`evaluate.py` 的 judge 路徑不加 `smoke_` 前綴**：smoke 評估用的是 `checkpoints/judge.pt`
    （`test_smoke.py` 自己在暫存目錄訓練 smoke judge，不走這條路）。
-9. **`training.py` 的兩處條件記錄**：`_last.pt` 的 `noise_generator_state` 在非 CPU 裝置上
-   儲存後，續跑時先 `.to("cpu")` 再 `set_state`；`peak_vram_bytes` 在 CPU 上是 None。
+9. **`training.py` 的兩處條件記錄**：續跑時整個 `_last.pt` 以 `map_location="cpu"` 讀入，generator 的狀態直接 `set_state`
+   （v1.0 是讀到裝置上再把狀態張量 `.to("cpu")`；Phase 11 改掉，因為 CUDA 上把 CPU generator 的狀態搬到 GPU 會被 `set_state` 拒收，
+   CHANGELOG `2026-09-17-04`、第 17.4 節）；`peak_vram_bytes` 在 CPU 上是 None。
 10. **`end_timestamp`** 在 Phase 7 之前寫出的 108 格 JSON 落在評估之前（約提早 40 秒），
     `build_cell_report` 已修，但依 §2.4 第 3 條不為時間戳重跑格位（CHANGELOG `-74`）。
 11. **MRD 的 t 值**（Phase 12 起）：plan.md §4.7 第 8 項寫 MRD = t(0.975, 2n − 2)·s·√(2/n)（n = 3 時 2.27 s），
     `aggregate.minimum_resolvable_difference` 在主表裡用的是合併 s 的自由度（各列 n − 1 的和），所以 Phase 12 的主表標
     自由度 32、Phase 13 的標 8、Phase 14 的標 24、Phase 15 的標 36；`T_975` 只列到自由度 20，超過時取自由度 20 的 2.086（自由度 32 的
-    正確值約 2.037、24 約 2.064、36 約 2.028，MRD 因此偏保守約 2.4 %、1.1 % 與 2.9 %）。兩點都等作者決定，程式與已產生的表維持原樣。
+    正確值約 2.037、24 約 2.064、36 約 2.028，MRD 因此偏保守約 2.4 %、1.1 % 與 2.9 %）。Phase 16 沒有動主表，仍是 Phase 15 的十列、
+    標自由度 36；網格各段另算的門檻在 CHANGELOG `2026-10-05-09`。兩點都等作者決定，程式與已產生的表維持原樣。
 
 ---
 
@@ -1603,34 +1683,39 @@ F 系列各圖讀什麼（`valid_cells()` 先排除 `valid: false`）：
 uv run python scripts/env_check.py
 uv run python scripts/model_report.py --model ddpm_unet_pixel                 # -> results/reference/unet_params.json
 uv run python scripts/model_report.py --model ddpm_dit_pixel --match-unet     # -> results/reference/dit_matching.json
-uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --all
+uv run python scripts/reference.py --judge | --ceiling | --sanity | --floors | --binarise | --probe-null | --blur | --all | --robust-spaces
 uv run python scripts/train.py --model {ddpm_unet_pixel|fm_unet_pixel|ddpm_unet_latent|ddpm_dit_pixel} --train-seed {0|1|2} [--resume]
 uv run python scripts/train_ae.py --train-seed 0 [--gate]
-uv run python scripts/sample.py --checkpoint checkpoints/ddpm_unet_pixel_s0.pt --sampler ddim --steps 50 --w 2.0 [--out PATH]
-uv run python scripts/evaluate.py --cell ddpm_unet_pixel-ddim50-w2.0-s0
-uv run python scripts/run_matrix.py --list | --dry-run | --run [--filter GLOB] | --missing
+uv run python scripts/train_vae.py --model cvae_bern_pixel --train-seed {0|1|2} [--resume] [--likelihood [--iwae-k K] | --gate]
+uv run python scripts/train_gan.py --model cgan_sn_pixel --train-seed {0|1|2} [--resume] [--gate]
+uv run python scripts/sample.py --checkpoint checkpoints/ddpm_unet_pixel_s0.pt --sampler ddim --steps 50 --w 2.0 [--out PATH] [--model NAME]
+uv run python scripts/evaluate.py --cell ddpm_unet_pixel-ddim50-w2.0-s0 [--ablation]
+uv run python scripts/run_matrix.py --list | --dry-run | --run [--filter GLOB] | --missing [--ablation]
+uv run python scripts/rescore.py --list | --dry-run | --run | --missing | --check [--space NAME | --all-spaces] [--filter GLOB] [--ablation]
+uv run python scripts/train_cost.py --list | --dry-run | --run | --missing [--filter GLOB]
 uv run python scripts/figures.py [--only ID]
 uv run python scripts/aggregate.py
-bash scripts/reproduce.sh [--dry-run] [--from STAGE]
+bash scripts/reproduce.sh [--dry-run] [--from STAGE] [--dataset cifar10|cifar10_b2|cifar10_primary]
 uv run pytest [-m "not smoke"]
 ```
 
-每支腳本都接受 `--smoke`，開頭印完整設定，任何斷言失敗就非零退出。
+每支腳本都接受 `--smoke`，開頭印完整設定，任何斷言失敗就非零退出。`train.py` 在 CIFAR-10 的先導目錄另接受四個預算探針名，
+`train_vae.py` 與 `train_gan.py` 的 `--model` 也接受 §6 的變體名；`--robust-spaces` 不在 `--all` 裡。
 
 ### 15.2 結果 JSON 的鍵
 
 cell JSON `results/cells/{cell_id}.json`：
 
 ```
-cell_id, model, axis, sampler, steps, w, train_seed, valid
+cell_id, model, axis, sampler, steps, w, knob, knob_value, train_seed, valid   （knob、knob_value 是 Phase 8 加的；v1.0 的 108 份沒有）
 metadata:     start_timestamp, end_timestamp, argv, git_commit, torch, cuda, cudnn, gpu, config,
-              seeds {train, gen, tstr}, checkpoint, generated_file
+              seeds {train, gen, tstr, fit}, checkpoint, generated_file
 generation:   generation_seconds, generation_seconds_per_image, generation_batch,
               clip_fraction, max_abs, nonfinite_count, peak_vram_bytes
 tstr:         accuracy, per_class, confusion, train_accuracy
 trts:         accuracy, per_class, confusion, errors
-features:     fd, prdc {precision, recall, density, coverage, k, per_class}
-memorization: tau, mem_rate, min_dist, median_dist, hist, nearest（只有 w_main 且種子 0 的格位）
+features:     fd, prdc {precision, recall, density, coverage, k, per_class, labels_source}
+memorization: tau, mem_rate, min_dist, median_dist, hist, nearest（只有旋鈕主值且種子 0 的格位）
 efficiency:   params, params_ae, params_decoder, gflops_forward, gflops_decoder, nfe,
               train_seconds, ae_train_seconds, gen_seconds, gen_seconds_per_image
 ```
@@ -1656,7 +1741,7 @@ efficiency:   params, params_ae, params_decoder, gflops_forward, gflops_decoder,
 | `dit_matching.json` | 同上加 `matching {target_params, target_source, tolerance, fixed, candidates, chosen}` |
 
 生成集 sidecar `generated/{cell_id}.json`：`cell_id`、`count`、`per_class`、`generation`、
-`git_commit`、`metadata`。
+`git_commit`、`metadata`；Phase 8 起另有 `knob`、`conditional`、`paired_across_knob`，以及 `gauss`／`gmm` 取樣器的 `fit`。
 
 ### 15.3 checkpoint 的鍵
 
@@ -1691,7 +1776,8 @@ euler_sample    (model,           shape, labels, *, steps, w, generator, device,
 
 每個模型名對應一個 `ModelSpec`：家族（`diffusion`、`vae`、`gan`、`ae_prior`）、訓練目標、操作空間、允許的取樣器、
 主表用的 (取樣器, 步數)、視覺化取樣器、checkpoint 的檔名與種子規則、取樣器輸出到像素的轉換（`identity`、
-`decode_latent`、`unit_to_signed`）與旋鈕。腳本不再用模型名比對字串，一律問登錄表：`build_network` 建網路、
+`decode_latent`、`unit_to_signed`）與旋鈕。腳本不再用模型名比對字串，一律問登錄表（仍有兩處直接看名字：`train.py` 以 `base_model(...) == "ddpm_dit_pixel"` 決定設定要印哪一行，
+`reproduce.sh` 的 `train_script_for` 以名字的前綴挑訓練腳本）：`build_network` 建網路、
 `load_trained` 載 EMA 權重與需要的自編碼器、`build_sampler` 組出取樣器（`gauss`／`gmm` 在這裡就地擬合事後密度）、
 `sample_shape` 與 `pixel_transform` 告訴 `generate_set` 取樣器在哪個空間。消融變體也是模型名：`config_for` 把
 `matrix.VARIANTS` 的覆寫套進對應的設定區塊，`gan_config_for` 是 F0 走 `profile.gan2014`、其餘走 `profile.gan` 的唯一出處。
@@ -1816,7 +1902,7 @@ judge 的最低準確率不擋，`AETrainConfig.enforce_gate` 關掉，重建閘
 預算探針），`build_ablation_matrix()` 回傳空清單；`build_main_matrix()` 是不看目錄的 §6 主矩陣，先導表外推研究成本時用。
 兩個新的 (模型, 取樣器) 配對 (`ddpm_unet_latent`, `ddim`) 與 (`ddpm_dit_pixel`, `ddim`) 分別屬於軸向 C 與 D。
 
-預算探針 `ddpm_unet_pixel_b2`、`ddpm_unet_pixel_b4`、`ddpm_dit_pixel_b2` 放在自己的表 `PILOT_VARIANTS`，只覆寫 epoch 數並
+預算探針 `ddpm_unet_pixel_b2`、`ddpm_unet_pixel_b4`、`ddpm_dit_pixel_b2`（Phase 12 任務 3(c) 另加第四個 `ddpm_dit_pixel_b4`）放在自己的表 `PILOT_VARIANTS`，只覆寫 epoch 數並
 記下從哪個網路接著訓練；MNIST 列舉變體的地方仍只讀 `VARIANTS`，名字的解析讀合併的 `ALL_VARIANTS`。`registry.build_network`
 依 `base_model` 決定骨幹：比對名字本身會把 DiT 的探針建成 U-Net（CHANGELOG `2026-09-17-05`）。
 
@@ -1840,7 +1926,8 @@ optimizer 與資料、雜訊兩個 generator 的狀態，所以接續就是同�
 
 `figures.py` 在 CIFAR-10 目錄只畫 V2（`figure_ids`），`--only` 指定其他圖時報錯。`reproduce.sh --dataset cifar10` 切到
 `runs/cifar10/`、設 `GENLAB_DATASET`，腳本改從 `../../scripts/` 找，七個階段 `env → reference → ae → train → matrix → figures →
-aggregate`；`reference` 不含 `--binarise`，`train` 依序訓練種子 0 的六個網路（E 的摘要在消融的訓練目錄）再接三個預算探針。
+aggregate`；`reference` 不含 `--binarise`，`train` 依序訓練種子 0 的六個網路（E 的摘要在消融的訓練目錄）再接三個預算探針（Phase 12 加的 `ddpm_dit_pixel_b4` 不在 `PILOT_RUNS` 裡，
+`reproduce.sh` 不訓練它）。
 
 ## 18. Phase 12 的增補：CIFAR-10 三種子研究
 
@@ -1852,7 +1939,7 @@ Phase 12 依先導的結果把同一套矩陣在 CIFAR-10 上重做一次：三�
 `dataset.json` 除了 `dataset` 再帶 `study`（`pilot`／`main`，沒寫是 `pilot`）、`budget_multiplier`（沒寫是 1）與
 `ae_z_channels`（沒寫是 `AEConfig` 的值）。`run_marker()` 是唯一的讀取點，值不合文法就報錯；`dataset_name()` 改成讀它。
 為什麼要分目錄而不是分支或後綴：cell id 的文法是 `{model}-{sampler}{steps}-{knob}{value}-s{seed}`，**不帶預算**，
-而 §2.4 第 3 條是「已有 JSON 就跳過、永不覆寫」——先導 20 格裡有 14 格的 id 與研究種子 0 的格位相同，同一個目錄會讓
+而 §2.4 第 3 條是「已有 JSON 就跳過、永不覆寫」——先導的格位（當時 20 格，本期任務 3(c) 之後 22 格）裡有 14 格的 id 與研究種子 0 的格位相同，同一個目錄會讓
 主表的種子 0 是 1× 預算、其餘是 2×，而且沒有任何錯誤訊息。`tests/test_phase12_study.py` 直接把這 14 個相撞的 id 釘成測試。
 
 ### 18.2 預算倍數：`cifar10_profile(budget_multiplier, ae_z_channels)`
@@ -1930,18 +2017,18 @@ Phase 13 的 profile 設 1.0，與擴散網路的 `TrainConfig.grad_clip` 相同
 
 ### 19.4 基準矩陣與每個設定兩列的主表：`matrix.build_cifar10_primary_matrix`、`aggregate.CIFAR10_PRIMARY_ROWS`
 
-矩陣是 §6 的 12 格：`ddpm_unet_pixel` 在 DDIM-50 與祖先取樣 1000 步兩個取樣器、w ∈ {1, w_main}、三個種子。
+矩陣在這一期是 §6 的 12 格（Phase 14 到 16 往後附加成 36、54、156 格，第 20 到 22 節）：`ddpm_unet_pixel` 在 DDIM-50 與祖先取樣 1000 步兩個取樣器、w ∈ {1, w_main}、三個種子。
 `build_matrix()` 依標記分派（倉庫根目錄 153、先導 22、研究 150、主資料集 12）。`aggregate.py` 讓 `primary` 與 `main`
 走同一條 `study_main()`，差別只有列組、標題與說明：`CIFAR10_PRIMARY_ROWS` 每個設定兩列（1000 步與 50 步），同一組權重上
 兩列的差是取樣器；表頭寫明 TSTR 與 `mem_rate` 不經過 judge、可與 Phase 11／12 直接比較，TRTS、FD 與 PRDC 經過重訓的
-judge、只能近似比較；未銳利化那一節的說明依期別寫，主資料集的表只有擴散設定。MRD 與 Phase 12 相同（§18.4），
+judge、只能近似比較；未銳利化那一節的說明依期別寫，主資料集的表只有擴散設定。MRD 與 Phase 12 相同（第 18.4 節），
 合併的自由度是列數乘上種子數減一。F11（預算探針）只在 `study = main` 的目錄畫。
 
 ### 19.5 重現：`reproduce.sh --dataset cifar10_primary`
 
 同樣七個階段，工作目錄換成 `runs/cifar10_primary/`，`GENLAB_DATASET` 仍是 `cifar10`。`reference` 在這個目錄重訓 judge、
 重算每一份參考值（不從別的目錄複製），judge 的 0.80 與自編碼器的 TSTR 閘門會讓腳本以非零結束；`train` 在 Phase 13
-只訓練基準的三個種子，估時依那三個網路的摘要算；`matrix` 是 12 格。
+只訓練基準的三個種子，估時依那三個網路的摘要算；`matrix` 在這一期是 12 格。
 
 ## 20. Phase 14 的增補：軸向 B 與 D 在新協定下
 
@@ -1968,7 +2055,7 @@ Flow Matching 的 1000 步取樣器是 1000 個等距 Euler 步（§4.9 Phase 13
 ### 20.3 重現：`reproduce.sh --dataset cifar10_primary`
 
 `PRIMARY_MODELS=(ddpm_unet_pixel fm_unet_pixel ddpm_dit_pixel)`：`train` 階段是三個配方 × 三個種子，已有 checkpoint 與摘要
-的跳過（Phase 13 的基準）；估時的網路清單由這個目錄的矩陣決定。`matrix` 是 36 格，Phase 13 的 12 格被跳過。
+的跳過（Phase 13 的基準）；估時的網路清單由這個目錄的矩陣決定。`matrix` 在這一期是 36 格，Phase 13 的 12 格被跳過（Phase 16 之後是 156 格，第 22.5 節）。
 （Phase 15 把這個清單換成帶摘要目錄的 `PRIMARY_RUNS`，見第 21.5 節。）
 
 ## 21. Phase 15 的增補：軸向 C 與 E、F 兩個家族在新協定下
@@ -2105,4 +2192,4 @@ E 的 `gmm` 與 C-link 三個取樣器到位後各多一張；`ae_prior_latent` 
 E 的 V1／V9／V11 仍然沒有，原因與第 21.5 節相同（`registry.protocol_cells()` 用基底模型名），這一期沒有動它。
 
 `reproduce.sh --dataset cifar10_primary` 的階段不變：`PRIMARY_RUNS` 仍是六個配方 × 三個種子，`matrix` 是 156 格、已有 JSON 的
-跳過。`--dry-run` 的 `train` 階段估時讀每個模型種子 0 的訓練摘要，沒有訓練摘要的模型（C-link）略過。
+跳過。`--dry-run` 的 `train` 階段估時加總每個模型三個種子的訓練摘要；摘要路徑是 None 的模型（C-link，以種子 0 的路徑判斷）略過。
