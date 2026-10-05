@@ -11,7 +11,9 @@
 兩倍訓練預算把同一套矩陣重做一次，並在主表裡報告這個設計分得開多大的差距（`plan.md` §4.7 第 8 項的 MRD）。
 Phase 13 起 CIFAR-10 是主資料集：訓練預算、judge 的門檻、自編碼器的重建閘門與取樣器協定改由 CIFAR-10 的量測訂出
 （`plan.md` §4.9 Phase 13），在 `runs/cifar10_primary/` 從基準 DDPM 重新開始，Phase 14 在同一個目錄加上軸向 B 與 D，
-Phase 15 加上軸向 C 與 VAE、GAN 兩個家族，主表的四個軸向與兩個家族至此都在同一套協定下（w、步數與旋鈕的網格留給之後的階段）；
+Phase 15 加上軸向 C 與 VAE、GAN 兩個家族，主表的四個軸向與兩個家族至此都在同一套協定下；Phase 16 在同一個目錄補上網格——
+四個擴散設定的 50 步取樣器沿 w、DDIM 與 Euler 沿步數、VAE 的 τ 與 GAN 的 ψ、VAE 的 `gmm` 與 C-link——那個目錄的矩陣（156 格）至此補齊，
+主表不變，網格進檢視頁的 F1、F2、F9、F10；
 MNIST 的紀錄凍結於 v1.3，留作飽和資料集的對照。
 
 ## 設計：一個基準、四個軸向、一次只換一個變因；Phase 8 另加兩個家族
@@ -243,6 +245,7 @@ CIFAR-10 另有自己的指令：`bash scripts/reproduce.sh --dataset cifar10|ci
 再依序接續三個預算探針；研究的 `train` 是六個配方 × 三個種子，從零訓練到標記檔寫的預算，沒有預算探針。主資料集的 `reference`
 在那個目錄重訓 judge、重算每一份參考值，judge 的門檻與自編碼器的重建閘門會擋；它的 `train` 是那個目錄的矩陣用到的配方 × 三個種子
 （Phase 13 是基準，Phase 14 加 Flow Matching 與 DiT，Phase 15 加潛空間、VAE 與 GAN；潛空間的網路用 `ae` 階段訓練的自編碼器）。
+Phase 16 的網格不訓練任何網路：`matrix` 階段在同一批權重上把那個目錄的 156 格跑完，C-link 用 `ae` 階段的自編碼器、沒有自己的訓練。
 
 版控裡有三類紀錄不是 `reproduce.sh` 產生的，重跑它既不會重建也不會覆寫它們：`cvae_cb_pixel` 三個種子的 k = 1000 似然
 （它還是 E 的主設定時算的，消融只算 k = 100）；`results/phase8/ablation/superseded_lambda/` 的 λ 成像紀錄（CB 列改存
@@ -297,8 +300,8 @@ bash scripts/reproduce.sh --dry-run
 | Phase 11 的原始紀錄：先導格位、訓練摘要、參考值；決定資料集的標記檔 | `runs/cifar10/results/`、`runs/cifar10/dataset.json` |
 | Phase 12：CIFAR-10 三種子研究的主表（mean ± std、MRD、未銳利化操作點、軸向 C 的資訊上限）與檢視頁 | `runs/cifar10_b2/results/tables/main_table.{md,csv}`、`runs/cifar10_b2/figures/index.html` |
 | Phase 12 的原始紀錄：150 格、18 個網路的訓練摘要、兩個自編碼器的閘門比較、參考值；標記檔另記期別與預算倍數 | `runs/cifar10_b2/results/`、`runs/cifar10_b2/dataset.json` |
-| Phase 13 起：CIFAR-10 主資料集的主表（基準與軸向 B、C、D 每個設定兩個取樣器，E、F 各一列；mean ± std、MRD、未銳利化操作點）與檢視頁 | `runs/cifar10_primary/results/tables/main_table.{md,csv}`、`runs/cifar10_primary/figures/index.html` |
-| Phase 13 起的原始紀錄：格位、訓練摘要、這個目錄自己訓練的 judge 與參考值、自編碼器與它發散那一次的摘要；標記檔記 `study = primary` | `runs/cifar10_primary/results/`、`runs/cifar10_primary/dataset.json` |
+| Phase 13 起：CIFAR-10 主資料集的主表（基準與軸向 B、C、D 每個設定兩個取樣器，E、F 各一列；mean ± std、MRD、未銳利化操作點）與檢視頁（Phase 16 起 F1、F2、F9、F10 畫出 w、步數與旋鈕的網格，擴散曲線走這個目錄的取樣器協定） | `runs/cifar10_primary/results/tables/main_table.{md,csv}`、`runs/cifar10_primary/figures/index.html` |
+| Phase 13 起的原始紀錄：格位（Phase 16 補齊後 156 格）、18 個網路的訓練摘要、這個目錄自己訓練的 judge 與參考值、自編碼器與它發散那一次的摘要；標記檔記 `study = primary` | `runs/cifar10_primary/results/`、`runs/cifar10_primary/dataset.json` |
 | 不屬於任何矩陣、依「不刪只搬」保留的舊紀錄 | `results/phase8/ablation/superseded_lambda/`、`results/phase8/archive/`、`figures/archive/` |
 | 單一格位的所有原始數字 | `results/cells/{cell_id}.json` |
 | 訓練摘要與損失曲線 | `results/train/*.json` |

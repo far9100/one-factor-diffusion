@@ -2,7 +2,7 @@
 
 本文件走讀倉庫裡的每一個模組與腳本，說明四個擴散網路是怎麼被程式訓練出來、
 怎麼取樣、怎麼被評估成 108 格的結果（v1.0）；Phase 8 的 VAE 與 GAN、Phase 9 的穩健性與收尾整理見第 16 節，
-Phase 11 的 CIFAR-10 先導、Phase 12 的三種子研究、Phase 13 起的主資料集、Phase 14 的軸向 B、D 與 Phase 15 的軸向 C、E、F 見第 17 到 21 節。它與其他三份文件的分工：
+Phase 11 的 CIFAR-10 先導、Phase 12 的三種子研究、Phase 13 起的主資料集、Phase 14 的軸向 B、D、Phase 15 的軸向 C、E、F 與 Phase 16 的網格見第 17 到 22 節。它與其他三份文件的分工：
 
 | 文件 | 角色 |
 |---|---|
@@ -1985,7 +1985,7 @@ Phase 14 的 36 格之後；再後面是兩個家族各 3 格：`cvae_bern_pixel
 （§4.8）。它們只有主值一個點，因為主值同時是旋鈕的恆等值（`matrix.UNSHARPENED_KNOB_VALUE`：τ = 1、ψ = ∞）——擴散設定要
 w_main 與 w = 1 兩格才分別有「主表的點」與「未銳利化點」，家族一格就兩者都是。`tests/test_phase15_families.py` 把前 36 個 id
 逐字釘住，並檢查新的 18 個 id 全部也在 Phase 12 的研究矩陣裡（cell id 不帶預算也不帶 judge，所以主資料集自成一個目錄）。
-這個目錄仍然沒有 F0、C-link、E 的 `gmm` 取樣器，也沒有任何網格。
+Phase 15 結束時這個目錄沒有 C-link、E 的 `gmm` 取樣器，也沒有任何網格；它們在 Phase 16 補上（第 22 節）。F0 不在 CIFAR-10 的任何矩陣裡。
 
 ### 21.2 三個配方怎麼吃到 Phase 13 的預算與自編碼器
 
@@ -2030,8 +2030,79 @@ MRD 合併兩張表所有有資料的列（主表十列加 w = 1 的八列，自
 （清單在 `figures/figures_log.json`）。E 的圖不齊：`registry.protocol_cells()` 與 `aggregate.FAMILY_SERIES` 列舉的是基底模型名
 `cvae_bern_pixel`，CIFAR-10 的 E 是變體名，所以 V1／V9／V11 沒有 E、F9／F10 沒有 E 的序列（E 的每一格仍有 V2，種子 0 的主值格
 也有 V12）；Phase 12 的目錄也是如此，是否補上待作者決定。F1 到 F8 的列組沿用 MNIST 的五個主設定，潛空間那一條畫的是祖先取樣
-在 w = 1 與 w_main 的兩個點。
+在 w = 1 與 w_main 的兩個點。以上是 Phase 15 當時的行為：Phase 16 起主資料集目錄的 F 系列改走自己的取樣器協定、F9／F10 讀得到 E
+（第 22.2、22.3 節）；E 的 V1／V9／V11 仍然沒有。
 
 `reproduce.sh` 的 `PRIMARY_RUNS` 取代 `PRIMARY_MODELS`：每行「模型 摘要目錄」，六個配方 × 三個種子，`train_one` 依模型名挑
 `train.py`、`train_vae.py` 或 `train_gan.py`；`ae` 階段在 `train` 之前，潛空間的網路因此讀得到 `ae_s0.pt`。`matrix` 是 54 格，
-已有 JSON 的 36 格被跳過。
+已有 JSON 的 36 格被跳過（Phase 16 之後是 156 格，第 22.5 節）。
+
+## 22. Phase 16 的增補：w、步數與旋鈕的網格在新協定下
+
+Phase 16 不訓練任何網路：它在 Phase 13 的執行目錄裡，用 Phase 13–15 的 18 個網路與同一個 `ae_s0`，把那個目錄的矩陣從 54 格補到
+156 格。沒有新的常數（plan.md §4.9 Phase 16）；Phase 13–15 的 54 格、MNIST、先導與 Phase 12 的目錄都不動。本節只描述程式行為，
+量測值在 `runs/cifar10_primary/results/` 與 CHANGELOG。
+
+### 22.1 矩陣的 156 格：`matrix.build_cifar10_primary_matrix`
+
+102 格接在 Phase 15 的 54 格之後，依序是六段，每段都是「值 × 三個種子」：
+
+| 段 | 格位 | 格數 |
+|---|---|---|
+| w 網格 | `cfg.w_grid` 去掉 1 與 w_main 剩下的四個值，四個設定的 50 步取樣器（基準、潛空間、DiT 的 DDIM-50，Flow Matching 的 Euler-50），順序是基準、Flow Matching、潛空間、DiT | 48 |
+| 步數網格 | `cfg.step_grid` 去掉 50 剩下的 10、20、100 步，基準權重的 DDIM 與 Flow Matching 的 Euler，都在 w_main | 18 |
+| E 的 τ 網格 | `cfg.tau_grid` 去掉 τ_main 剩下的四個值，取樣器 `prior` | 12 |
+| E 的 `gmm` | τ_main | 3 |
+| F 的 ψ 網格 | `cfg.psi_grid` 去掉 ψ_main 剩下的四個值 | 12 |
+| C-link | `ae_prior_latent` 的 `prior`、`gauss`、`gmm`，τ_main；種子在外層、取樣器在內層 | 9 |
+
+「去掉」的那些值就是 Phase 13–15 已經有的格位（w = 1 與 w_main、50 步、τ_main、ψ_main），所以沒有任何 id 重複，前 54 個 id 與位置
+一個都不動——`run_matrix.py` 跳過已有 JSON 的格位，矩陣只能往後附加（第 20.1 節）。1000 步的取樣器沒有新格位：祖先取樣與 Euler-1000
+仍然只有 w = 1 與 w_main 兩個點（§4.9 Phase 13 第 4 點）。補齊之後的 id 集合是 Phase 12 研究矩陣的 150 個 id 加上 Phase 14 的
+Euler-1000 六格；順序不同（研究矩陣依家族排，這裡依期別附加），而執行順序就是矩陣順序。
+
+格位的 NFE 由 `Cell.nfe` 算：擴散格位是步數，有 guidance（w ≠ 1）時每一步兩次前向、所以加倍；一次前向的格位是 1，`w` 是 None，
+旋鈕由取樣器決定（§4.8）。C-link 沒有自己的網路：`registry.train_summary_path("ae_prior_latent", seed)` 回 None，三個取樣器都用
+`ae_s0` 的解碼器，`gauss` 與 `gmm` 是在訓練集的後驗均值上逐類擬合的事後密度（第 16.4 節），`prior` 是無條件取樣——它的格位
+`tstr`、`trts` 是 null，逐類的 PRDC 以 judge 對生成影像的預測分類（`labels_source = judge`）。`tests/test_phase16_grids.py` 把前 54
+個 id 與新的 102 個 id 逐字釘住，並檢查上述的集合關係與 NFE。
+
+### 22.2 F 系列的五個主設定：`aggregate.main_configurations`
+
+F1、F4、F5、F7、F8 與 F9／F10 的擴散曲線原本都讀 `MAIN_CONFIGURATIONS`——MNIST 的五個主設定，潛空間與 DiT 是祖先取樣 1000 步。
+CIFAR-10 的 w 網格走 50 步的確定性取樣器，祖先取樣只有兩個點，照舊畫的話潛空間與 DiT 的 w 網格一格都進不了圖。所以
+`main_configurations()` 在主資料集目錄（`is_primary_directory()`：標記檔 `dataset = cifar10` 且 `study = primary`）回
+`CIFAR10_PRIMARY_MAIN_CONFIGURATIONS`：基準的祖先取樣 1000 步（兩個點，是 w 曲線與 1000 步取樣器之間的橋），加上 A 的 DDIM-50、
+B 的 Euler-50、潛空間的 DDIM-50 與 DiT 的 DDIM-50——後四條與 `registry.protocol_cells()` 的協定取樣器相同。標籤帶取樣器
+（`C: latent ddim50`），`SERIES_STYLE` 讓同一個設定沿用原來的顏色與標記。其餘目錄回 `MAIN_CONFIGURATIONS`，行為與輸出不變
+（§4.10：Phase 11、12 的目錄維持產生它們時的行為；測試檢查）。
+
+改用它的呼叫點是 `group_by_configuration`（F1、F5、F8）、`make_f4`、`make_f7` 與 `family_series`（F9、F10）。F2 與 F3 不經它：
+`make_f2` 的兩個步數家族寫在函式裡（基準權重的 DDIM、Flow Matching 的 Euler），`family_curve` 收那個取樣器在 w_main 上的所有步數，
+所以 Euler 那條線自己延伸到 Phase 14 的 1000 步，祖先取樣是水平參考線；`make_f3` 用 `configuration_points`，w_main 上每個
+（模型, 取樣器, 步數）一點，步數網格的格位到位後自己出現。F6（訓練損失）不讀格位。
+
+### 22.3 F9／F10 的家族序列與圖說：`family_series_table`、`protocol_caption`
+
+`FAMILY_SERIES` 列舉的 E 是基底模型名 `cvae_bern_pixel`，CIFAR-10 的 E 是變體 `cvae_bern_pixel_sigma`（第 21.2 節），照舊讀的話
+F9／F10 找不到 E 的任何格位。`family_series_table()` 在主資料集目錄把那兩條序列（`prior` 沿 τ、`gmm` 一點）對到
+`CIFAR10_E_MODEL`，其餘條目不變；其餘目錄回 `FAMILY_SERIES` 本身，所以 Phase 12 的目錄仍然畫不出 E。沒有格位的序列不畫
+（CIFAR-10 沒有 F0），`_series_point` 對 TSTR 缺值的組回 None，所以無條件的 C-link `prior` 不在這兩張圖上。
+
+`protocol_caption()` 在主資料集目錄回一句點名取樣器的話（哪幾條線是 DDIM-50、哪一條是 Euler-50、baseline 那條只有兩個點），接在
+F1 與 F9 的圖說裡；其餘目錄回空字串，圖說逐字不變。F9 的圖說在主資料集目錄不提 F0。
+
+### 22.4 主表不變
+
+`main_table_rows` 選格位靠（模型, 取樣器, 步數, 旋鈕值）：`CIFAR10_PRIMARY_ROWS` 的十列取 w_main、τ_main、ψ_main，w = 1 那張表的
+八列取 w = 1。網格的格位旋鈕值或步數都不在其中，所以一格都不進主表，MRD 合併的仍是那十八列、自由度 36（第 21.4 節）。
+E 的 `gmm` 與 C-link 沒有列。`tests/test_phase16_grids.py` 用合成的 156 格檢查這一點。
+
+### 22.5 圖與重現
+
+`figures.py` 沒有為這一期改動。V2 每格一張，跟著矩陣長到 156 張；V12 畫每個旋鈕主值、種子 0 的格位，步數網格、Euler 的各個步數、
+E 的 `gmm` 與 C-link 三個取樣器到位後各多一張；`ae_prior_latent` 在登錄表裡有協定格位（`gmm`），所以 V1、V3 與 V11 多出 C-link。
+E 的 V1／V9／V11 仍然沒有，原因與第 21.5 節相同（`registry.protocol_cells()` 用基底模型名），這一期沒有動它。
+
+`reproduce.sh --dataset cifar10_primary` 的階段不變：`PRIMARY_RUNS` 仍是六個配方 × 三個種子，`matrix` 是 156 格、已有 JSON 的
+跳過。`--dry-run` 的 `train` 階段估時讀每個模型種子 0 的訓練摘要，沒有訓練摘要的模型（C-link）略過。
