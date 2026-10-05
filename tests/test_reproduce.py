@@ -159,8 +159,8 @@ def test_cifar10_primary_dry_run_lists_the_recipes_of_its_matrix() -> None:
         assert (f"{script} --model {model} " in train) or (f"跳過 {model} s0" in train), train
     for probe in ("ddpm_unet_pixel_b2", "ddpm_unet_pixel_b4", "ddpm_dit_pixel_b2"):
         assert f"--model {probe} " not in train and f"跳過 {probe} " not in train, train
-    assert "/18 個主資料集網路有紀錄" in train
-    assert "/54 格有紀錄" in result.stdout  # Phase 13 的 12 格、Phase 14 的 24 格、Phase 15 的 18 格
+    assert "/18 個主資料集網路有紀錄" in train  # Phase 16 不訓練新的網路
+    assert "/156 格有紀錄" in result.stdout  # Phase 13 的 12 格、Phase 14 的 24 格、Phase 15 的 18 格、Phase 16 的 102 格
 
 
 def test_cifar10_rejects_mnist_only_stages_and_unknown_datasets() -> None:

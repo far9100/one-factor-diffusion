@@ -465,7 +465,11 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
     E 與 F 是一次前向的家族（§4.9 Phase 15）：沒有第二個取樣器，各只在自己旋鈕的主值上（τ_main、ψ_main）——
     那個主值同時是恆等值（§4.2），所以它們在主表只有一列，不像擴散設定有 w_main 與 w = 1 兩個點。
     E 是高斯似然的 `cvae_bern_pixel_sigma`（Phase 11 起 CIFAR-10 的 E）。
-    w 網格、步數網格、τ／ψ 網格、E 的 `gmm` 取樣器與 C-link 不在這三個階段，之後的階段會往後擴充這張表。
+
+    Phase 16 接上網格的 102 格，共 156 格（§4.9 Phase 16）：四個擴散設定的 w 網格走 50 步的確定性取樣器
+    （w_grid 裡 1 與 w_main 以外的值；1000 步的取樣器不掃 w）、基準權重的 DDIM 與 Flow Matching 的 Euler 在 50 以外的步數
+    （w_main）、E 的 τ 網格與 `gmm` 取樣器、F 的 ψ 網格、C-link 的三個先驗。這些格位不需要任何新的網路。
+    補完之後這張表就是 Phase 12 研究矩陣的 150 格（同樣的 id）加上 Phase 14 的 Euler-1000 六格。
     """
     cfg = evaluation if evaluation is not None else get_profile(False).evaluation
     long_steps = cfg.ancestral_steps  # 協定是 T = 1000；冒煙設定的 T 較小，Flow Matching 的 Euler 跟著用同一個步數
@@ -486,6 +490,39 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
         cells.append(Cell.of("cvae_bern_pixel_sigma", "prior", 1, "tau", cfg.tau_main, train_seed))
     for train_seed in TRAIN_SEEDS:
         cells.append(Cell.of("cgan_sn_pixel", "direct", 1, "psi", cfg.psi_main, train_seed))
+
+    # Phase 16：網格。每一段都只列「還沒有」的旋鈕值——w = 1 與 w_main、50 步、τ_main、ψ_main 的格位在上面，
+    # 重列一次就會出現兩個同 id 的格位。順序固定，之後只能再往後附加。
+    grid_ws = tuple(w for w in cfg.w_grid if w not in (1.0, cfg.w_main))
+    for model, sampler in (
+        ("ddpm_unet_pixel", "ddim"),
+        ("fm_unet_pixel", "euler"),
+        ("ddpm_unet_latent", "ddim"),
+        ("ddpm_dit_pixel", "ddim"),
+    ):
+        for w in grid_ws:
+            for train_seed in TRAIN_SEEDS:
+                cells.append(Cell(model, sampler, PILOT_STEPS, w, train_seed))
+    extra_steps = tuple(s for s in cfg.step_grid if s != PILOT_STEPS)
+    for model, sampler in (("ddpm_unet_pixel", "ddim"), ("fm_unet_pixel", "euler")):
+        for steps in extra_steps:
+            for train_seed in TRAIN_SEEDS:
+                cells.append(Cell(model, sampler, steps, cfg.w_main, train_seed))
+    for tau in cfg.tau_grid:
+        if tau == cfg.tau_main:
+            continue
+        for train_seed in TRAIN_SEEDS:
+            cells.append(Cell.of("cvae_bern_pixel_sigma", "prior", 1, "tau", tau, train_seed))
+    for train_seed in TRAIN_SEEDS:
+        cells.append(Cell.of("cvae_bern_pixel_sigma", "gmm", 1, "tau", cfg.tau_main, train_seed))
+    for psi in cfg.psi_grid:
+        if psi == cfg.psi_main:
+            continue
+        for train_seed in TRAIN_SEEDS:
+            cells.append(Cell.of("cgan_sn_pixel", "direct", 1, "psi", psi, train_seed))
+    for train_seed in TRAIN_SEEDS:
+        for sampler in ("prior", "gauss", "gmm"):
+            cells.append(Cell.of("ae_prior_latent", sampler, 1, "tau", cfg.tau_main, train_seed))
     return cells
 
 

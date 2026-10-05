@@ -73,16 +73,19 @@ def test_the_first_thirty_six_cells_are_those_of_phases_13_and_14(primary_dir) -
 
 
 def test_phase15_appends_axis_c_and_the_two_families(primary_dir) -> None:
-    """§6 的 Phase 15 表：潛空間 × 兩個協定取樣器 × w ∈ {1, w_main}，E 與 F 各在主值，全部三個種子。"""
-    cells = build_cifar10_primary_matrix(get_profile(False).evaluation)
-    assert len(cells) == 54 == len(build_matrix(get_profile(False).evaluation))
+    """§6 的 Phase 15 表：潛空間 × 兩個協定取樣器 × w ∈ {1, w_main}，E 與 F 各在主值，全部三個種子。
+
+    Phase 16 把網格接在後面（總數由 `test_phase16_grids.py` 釘住），這裡看的是前 54 格。
+    """
+    cells = build_cifar10_primary_matrix(get_profile(False).evaluation)[:54]
+    assert build_matrix(get_profile(False).evaluation)[:54] == cells
     assert len({c.cell_id for c in cells}) == 54
     added = cells[36:]
     assert [c.cell_id for c in added] == PHASE15_IDS
     assert {c.axis for c in added if c.model == "ddpm_unet_latent"} == {"C"}
     assert {c.axis for c in added if c.model == "cvae_bern_pixel_sigma"} == {"E"}
     assert {c.axis for c in added if c.model == "cgan_sn_pixel"} == {"F"}
-    # 這個目錄沒有 F0、C-link，也沒有 E 的 gmm 取樣器（§6：留給之後的階段）
+    # 主表用得到的 54 格裡沒有 F0、C-link，也沒有 E 的 gmm 取樣器（C-link 與 gmm 是 Phase 16 的格位）
     assert {c.model for c in cells} == {
         "ddpm_unet_pixel", "fm_unet_pixel", "ddpm_dit_pixel", "ddpm_unet_latent", "cvae_bern_pixel_sigma", "cgan_sn_pixel",
     }
@@ -145,7 +148,8 @@ def test_the_main_table_rows_follow_the_axes_and_match_the_matrix() -> None:
     assert aggregate.CIFAR10_PRIMARY_CONFIGURATIONS == rows[:8]
     assert all(sampler in ("ancestral", "ddim", "euler") for _, _, sampler, _ in aggregate.CIFAR10_PRIMARY_CONFIGURATIONS)
     assert rows[8:] == [("E: VAE", "cvae_bern_pixel_sigma", "prior", 1), ("F: GAN", "cgan_sn_pixel", "direct", 1)]
-    matrix = build_cifar10_primary_matrix(cifar10_profile(4, 12).evaluation)
+    # 主表的列就是 Phase 13–15 那 54 格的 (模型, 取樣器, 步數)；Phase 16 的網格不進主表
+    matrix = build_cifar10_primary_matrix(cifar10_profile(4, 12).evaluation)[:54]
     assert {(model, sampler, steps) for _, model, sampler, steps in rows} == {(c.model, c.sampler, c.steps) for c in matrix}
 
 
@@ -169,10 +173,10 @@ def _write_cell(directory, cell, *, tstr: float) -> None:
 
 
 def test_the_primary_table_gives_each_family_one_row_and_keeps_w1_for_the_diffusion_rows(primary_dir) -> None:
-    """54 格都在時：主表十列（E、F 帶自己的旋鈕），w = 1 那張表只有八個擴散列，MRD 合併主表全部的列。"""
+    """主表的 54 格都在時：主表十列（E、F 帶自己的旋鈕），w = 1 那張表只有八個擴散列，MRD 合併主表全部的列。"""
     aggregate = load_script("aggregate")
     evaluation = get_profile(False).evaluation
-    for cell in build_cifar10_primary_matrix(evaluation):
+    for cell in build_cifar10_primary_matrix(evaluation)[:54]:
         _write_cell(primary_dir, cell, tstr=0.60 + 0.006 * cell.train_seed)
     md_path, csv_path = aggregate.write_study_main_table(aggregate.load_cells(), get_profile(False))
     text = md_path.read_text(encoding="utf-8")
@@ -219,7 +223,9 @@ def test_reproduce_finds_each_recipe_in_its_own_summary_directory() -> None:
     block = re.search(r"^PRIMARY_RUNS=\(\n(.*?)^\)", text, re.MULTILINE | re.DOTALL).group(1)
     entries = [tuple(line.strip().strip('"').split()) for line in block.splitlines() if line.strip()]
     matrix = build_cifar10_primary_matrix(cifar10_profile(4, 12).evaluation)
-    assert [name for name, _ in entries] == list(dict.fromkeys(c.model for c in matrix))
+    # 矩陣裡有自己網路的模型；Phase 16 的 C-link 讀自編碼器，沒有訓練摘要
+    trained = [name for name in dict.fromkeys(c.model for c in matrix) if registry.train_summary_path(name, 0) is not None]
+    assert [name for name, _ in entries] == trained
     for name, directory in entries:
         assert registry.train_summary_path(name, 0).parent.as_posix() == directory, name
     assert dict(entries)["cvae_bern_pixel_sigma"] == "results/phase8/ablation/train"

@@ -32,6 +32,7 @@
 # 重建閘門會讓腳本以非零結束；train 在 Phase 13 只有基準的三個種子，矩陣是 12 格。
 # Phase 14 在同一個目錄加上 Flow Matching 與 DiT：train 是三個配方 × 三個種子，矩陣是 36 格。
 # Phase 15 再加潛空間、VAE 與 GAN：train 是六個配方 × 三個種子（PRIMARY_RUNS），矩陣是 54 格；潛空間的網路要用 ae 階段的 ae_s0.pt。
+# Phase 16 不訓練新的網路：矩陣補上 w、步數與旋鈕的網格，共 156 格，train 階段不變。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Windows 上 Python 被導向管線時預設用 ANSI 代碼頁寫 stdout，中文會變成另一種編碼；
@@ -181,7 +182,9 @@ elif stage == "train" and dataset == "cifar10_primary":
     from genlab.matrix import build_matrix
 
     # 要訓練的網路由這個目錄的矩陣決定（Phase 13 是基準，Phase 14 加 Flow Matching 與 DiT，Phase 15 加潛空間、VAE 與 GAN），不在這裡另列一份
-    names = list(dict.fromkeys(cell.model for cell in build_matrix()))
+    # C-link（Phase 16 的 `ae_prior_latent`）沒有自己的網路：它讀 ae 階段的自編碼器，摘要路徑是 None，不算在訓練裡
+    names = [name for name in dict.fromkeys(cell.model for cell in build_matrix())
+             if registry.train_summary_path(name, 0) is not None]
     runs = [(name, s) for name in names for s in (0, 1, 2)]
     total, count = 0.0, 0
     for name, seed in runs:

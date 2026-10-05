@@ -84,14 +84,21 @@ def test_the_main_table_has_two_rows_for_each_configuration_of_the_matrix() -> N
     assert [label for label, model, *_ in rows if model in phase14_models] == [
         "baseline: ancestral1000", "A: ddim50", "B: euler1000", "B: euler50", "D: DiT ancestral1000", "D: DiT ddim50",
     ]
-    matrix = build_cifar10_primary_matrix(cifar10_profile(4, 12).evaluation)
+    # 主表的列對的是 Phase 13–15 那 54 格；Phase 16 的網格（其他步數、gmm、C-link）不進主表
+    matrix = build_cifar10_primary_matrix(cifar10_profile(4, 12).evaluation)[:54]
     assert {(model, sampler, steps) for _, model, sampler, steps in rows} == {(c.model, c.sampler, c.steps) for c in matrix}
 
 
 def test_reproduce_trains_exactly_the_recipes_of_the_matrix() -> None:
-    """`reproduce.sh` 的 PRIMARY_RUNS 就是矩陣用到的模型，順序與矩陣相同（每一行是「模型 摘要目錄」）。"""
+    """`reproduce.sh` 的 PRIMARY_RUNS 就是矩陣用到、而且有自己網路的模型，順序與矩陣相同（每一行是「模型 摘要目錄」）。
+
+    Phase 16 的 C-link（`ae_prior_latent`）沒有自己的網路，它讀 `ae` 階段的自編碼器，所以不在訓練清單裡。
+    """
+    from genlab import registry
+
     text = (ROOT / "scripts" / "reproduce.sh").read_text(encoding="utf-8")
     block = re.search(r"^PRIMARY_RUNS=\(\n(.*?)^\)", text, re.MULTILINE | re.DOTALL).group(1)
     listed = [line.strip().strip('"').split()[0] for line in block.splitlines() if line.strip()]
     matrix = build_cifar10_primary_matrix(cifar10_profile(4, 12).evaluation)
-    assert listed == list(dict.fromkeys(c.model for c in matrix))
+    trained = [name for name in dict.fromkeys(c.model for c in matrix) if registry.spec(name).family != "ae_prior"]
+    assert listed == trained

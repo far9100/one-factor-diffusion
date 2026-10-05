@@ -254,6 +254,34 @@ MAIN_CONFIGURATIONS = [
     ("D: DiT", "ddpm_dit_pixel", "ancestral", 1000),
 ]
 
+# 主資料集目錄（plan.md §4.10 的 Phase 13–16 段）的 F 系列主設定。CIFAR-10 的 w 網格走 50 步的確定性取樣器
+# （§4.9 Phase 12 第 1 點、Phase 13 第 4 點），祖先取樣只有 w = 1 與 w_main 兩個點；沿用上面那五個（潛空間與 DiT 是祖先取樣）
+# 的話，那兩條線就只有兩個點，w 網格的格位一格都畫不出來。所以潛空間與 DiT 換成 DDIM-50；基準的祖先取樣那一條留著，
+# 它是 w 曲線與 1000 步取樣器（也是與 MNIST 同取樣器）之間的橋。標籤帶取樣器，圖例才看得出每條線是什麼。
+CIFAR10_PRIMARY_MAIN_CONFIGURATIONS = [
+    ("baseline: ancestral1000", "ddpm_unet_pixel", "ancestral", 1000),
+    ("A: ddim50", "ddpm_unet_pixel", "ddim", 50),
+    ("B: euler50", "fm_unet_pixel", "euler", 50),
+    ("C: latent ddim50", "ddpm_unet_latent", "ddim", 50),
+    ("D: DiT ddim50", "ddpm_dit_pixel", "ddim", 50),
+]
+
+
+def is_primary_directory() -> bool:
+    """工作目錄是不是 CIFAR-10 的主資料集目錄（標記檔 `study = primary`）。"""
+    marker = run_marker()
+    return marker.dataset == "cifar10" and marker.study == "primary"
+
+
+def main_configurations() -> list[tuple[str, str, str, int]]:
+    """F 系列比較的五個主設定：主資料集目錄走它自己的取樣器協定，其餘目錄維持 `MAIN_CONFIGURATIONS`。
+
+    Phase 11／12 的目錄不跟著改：它們追蹤中的圖是用 MNIST 的五個設定畫的，改了之後重跑會畫出不同的圖
+    （plan.md §4.10：「The directories of Phases 11 and 12 keep the behaviour they were produced with」）。
+    """
+    return CIFAR10_PRIMARY_MAIN_CONFIGURATIONS if is_primary_directory() else MAIN_CONFIGURATIONS
+
+
 # 主表的列：五個擴散設定在 w_main，加上 Phase 8 的 E（`prior` 在 tau_main）與 F（`direct` 在 psi_main）
 # （§4.10）。F0 與 C-link 是診斷，不進主表（§1.2）；E／F 的旋鈕與 w 不同、不配平參數，
 # 表裡並列的是同一套協定下的指標，不是旋鈕值。
@@ -885,6 +913,10 @@ SERIES_STYLE = {
     "B: euler50": ("#2ca02c", "^"),
     "C: latent": ("#9467bd", "D"),
     "D: DiT": ("#ff7f0e", "v"),
+    # 主資料集目錄的標籤帶取樣器（`CIFAR10_PRIMARY_MAIN_CONFIGURATIONS`）；同一個設定沿用同一個顏色與標記。
+    "baseline: ancestral1000": ("#1f77b4", "o"),
+    "C: latent ddim50": ("#9467bd", "D"),
+    "D: DiT ddim50": ("#ff7f0e", "v"),
 }
 
 # F3 依模型分標記與顏色（§4.10）：顏色沿用 SERIES_STYLE 同一個模型的顏色，
@@ -926,7 +958,7 @@ def valid_cells(cells: list[dict]) -> list[dict]:
 def group_by_configuration(cells: list[dict]) -> dict:
     """把格位依「主設定標籤」分組，同一個 (設定, w) 下的多個種子聚在一起。"""
     groups: dict = {}
-    for label, model, sampler, steps in MAIN_CONFIGURATIONS:
+    for label, model, sampler, steps in main_configurations():
         for cell in cells:
             if (cell["model"], cell["sampler"], cell["steps"]) == (model, sampler, steps):
                 groups.setdefault(label, {}).setdefault(cell["w"], []).append(cell)
@@ -1041,7 +1073,7 @@ def make_f1(cells: list[dict]) -> dict | None:
         "figure_id": "F1",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "caption": (
-            "F1 guidance 掃描。六個面板對 w，誤差棒是三個訓練種子的標準差。"
+            "F1 guidance 掃描。六個面板對 w，誤差棒是三個訓練種子的標準差。" + protocol_caption() +
             "最後一個面板是泛化落差（train_accuracy − TSTR）：TSTR 低而落差大代表生成集合"
             "內部好學但與真實資料對不上（分布偏移），TSTR 低而落差也小代表生成集合本身就難學。"
             "只看 TSTR 分不出這兩種。" + CAPTION_CAVEAT
@@ -1165,7 +1197,7 @@ def make_f4(cells: list[dict]) -> dict | None:
     good = [c for c in valid_cells(cells) if c["w"] == W_MAIN and c["train_seed"] == 0]
     labelled = [(label, next((c for c in good
                               if (c["model"], c["sampler"], c["steps"]) == (m, s, st)), None))
-                for label, m, s, st in MAIN_CONFIGURATIONS]
+                for label, m, s, st in main_configurations()]
     present = [(label, cell) for label, cell in labelled if cell is not None]
     if not present:
         return None
@@ -1369,7 +1401,7 @@ def make_f7(cells: list[dict]) -> dict | None:
     # 五個主設定、種子 0（§4.10 F7）；步數家族的其餘格位不進這張圖。
     at_main = {(c["model"], c["sampler"], c["steps"]): c
                for c in valid_cells(cells) if c["w"] == W_MAIN and c["train_seed"] == 0}
-    present = [(label, at_main[(m, s, st)]) for label, m, s, st in MAIN_CONFIGURATIONS
+    present = [(label, at_main[(m, s, st)]) for label, m, s, st in main_configurations()
                if (m, s, st) in at_main]
     if not present:
         return None
@@ -1474,6 +1506,32 @@ FAMILY_SERIES = [
     ("C-link gauss", "ae_prior_latent", "gauss", "#17becf", "*"),
     ("C-link gmm", "ae_prior_latent", "gmm", "#17becf", "h"),
 ]
+# CIFAR-10 的 E 是 §6 的變體（高斯似然，plan.md §4.4 的 Phase 11 段），格位的模型名不是 `cvae_bern_pixel`。
+CIFAR10_E_MODEL = "cvae_bern_pixel_sigma"
+
+
+def family_series_table() -> list[tuple[str, str, str, str, str]]:
+    """F9／F10 的一次前向家族。主資料集目錄把 E 的兩條序列對到它在 CIFAR-10 的模型名（§4.10 的 Phase 13–16 段）；
+
+    其餘目錄維持 `FAMILY_SERIES`：Phase 12 的目錄因此仍然畫不出 E（它追蹤中的圖就是那樣畫的，不跟著改）。
+    """
+    if not is_primary_directory():
+        return FAMILY_SERIES
+    return [
+        (label, CIFAR10_E_MODEL if model == "cvae_bern_pixel" else model, sampler, colour, marker)
+        for label, model, sampler, colour, marker in FAMILY_SERIES
+    ]
+
+
+def protocol_caption() -> str:
+    """主資料集目錄的圖說要點名取樣器（§4.10）：跨整個 w 網格的線都是 50 步的確定性取樣器。其餘目錄回空字串。"""
+    if not is_primary_directory():
+        return ""
+    return (
+        "這個目錄的 w 網格走 50 步的確定性取樣器（plan.md §4.9 Phase 13 第 4 點）：A、C、D 三條是基準、潛空間與 DiT 權重上的 "
+        f"DDIM-50，B 是 Flow Matching 的 Euler-50；baseline 那一條是基準權重的祖先取樣 1000 步，只有 {knob_text('w', 1.0)} 與 "
+        f"{knob_text('w', W_MAIN)} 兩個點。"
+    )
 
 
 def _series_point(group: list[dict], y_path: str) -> dict | None:
@@ -1494,7 +1552,7 @@ def family_series(cells: list[dict], y_path: str) -> list[dict]:
     """
     good = valid_cells(cells)
     series: list[dict] = []
-    for label, model, sampler, steps in MAIN_CONFIGURATIONS:
+    for label, model, sampler, steps in main_configurations():
         by_value: dict[float, list[dict]] = {}
         for c in good:
             if (c["model"], c["sampler"], c["steps"]) == (model, sampler, steps):
@@ -1504,7 +1562,7 @@ def family_series(cells: list[dict], y_path: str) -> list[dict]:
         if points:
             colour, marker = SERIES_STYLE[label]
             series.append({"label": label, "knob": "w", "colour": colour, "marker": marker, "points": points})
-    for label, model, sampler, colour, marker in FAMILY_SERIES:
+    for label, model, sampler, colour, marker in family_series_table():
         by_value = {}
         for c in good:
             if c["model"] == model and c["sampler"] == sampler:
@@ -1577,9 +1635,12 @@ def make_f9(cells: list[dict]) -> dict | None:
         f"E 在二值化的資料上訓練，輸出若真的是二值影像，coverage 就只能到這裡；E 的點高於它，說明解碼器均值留在灰階域。"
         if shift else ""
     )
+    # 主資料集目錄沒有 F0（plan.md §6：CIFAR-10 不建），圖說不提它；並點名 w 網格的取樣器。其餘目錄的圖說一字不變。
+    f0_text = "" if is_primary_directory() else "F0、"
     record["caption"] = (
-        "F9 coverage 對 TSTR，所有家族在同一個平面上：五個擴散設定沿 w_grid、E 的 prior 沿 tau_grid、E 的 gmm、F 沿 psi_grid、F0、"
-        "C-link 的 gauss 與 gmm（無條件的 prior 沒有 TSTR，略）。點是同一個旋鈕值的三個種子的平均、誤差棒是標準差，點旁的數字是旋鈕值；"
+        "F9 coverage 對 TSTR，所有家族在同一個平面上：五個擴散設定沿 w_grid、E 的 prior 沿 tau_grid、E 的 gmm、F 沿 psi_grid、" + f0_text +
+        "C-link 的 gauss 與 gmm（無條件的 prior 沒有 TSTR，略）。" + protocol_caption() +
+        "點是同一個旋鈕值的三個種子的平均、誤差棒是標準差，點旁的數字是旋鈕值；"
         "三個旋鈕的值不互相比較，比較的是它們畫出的曲線。灰色虛線是真實天花板、灰色點線是 real-vs-real 的 coverage。"
         + shift_text + CAPTION_CAVEAT
     )
