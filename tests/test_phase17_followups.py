@@ -176,6 +176,8 @@ def test_the_integrator_table_states_the_outcome(primary_dir, heun_lift: float, 
     main = text[text.index("## w = 2"):text.index("## w = 1")]
     assert f"Heun：主要的點是 NFE 20（最少的那一點）：**{expected}" in main and "檢核（NFE 200 上 Heun 與 Euler 應在 MRD 內）：通過" in main
     assert "Midpoint：主要的點是 NFE 20（最少的那一點）：**補上" in main and "檢核（NFE 200 上 Midpoint 與 Euler 應在 MRD 內）：通過" in main
+    # 「部分」要連方向一起寫：合成的 Heun 在 heun_lift = 0.008 時比 DDIM 低 1.2 pp；其他結局不寫方向
+    assert ("方向：Heun 低於 DDIM 1.20 pp。" in main) == (expected == "部分") and "方向：Midpoint" not in main
     assert "## w = 1" in text and "Heun：主要的點是 NFE 10" in text and "Midpoint：主要的點是 NFE 10" in text
     assert "最後一步的修正因此落在 t = 1" in text  # Heun 那幾列量到的不只是積分階數，表上要寫
     assert "MNIST" not in text

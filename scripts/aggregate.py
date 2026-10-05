@@ -4559,6 +4559,11 @@ def write_integrator_tables(cells: list[dict]) -> tuple[Path, Path] | tuple[()]:
             if info["primary_nfe"] is None:
                 continue
             text = f"{label}：主要的點是 NFE {info['primary_nfe']}（最少的那一點）：**{INTEGRATOR_OUTCOME_TEXT[info['outcome']]}**。"
+            if info["outcome"] == "partly":
+                # 「部分」只說與 DDIM 的差超過 MRD，沒有說方向；準則寫的時候沒有料到二階積分器會反過來超過 DDIM
+                # （CHANGELOG 2026-10-06-06）。結局的類別不改，方向照數字寫出來。
+                gap = info["metrics"][INTEGRATOR_METRICS[0][0]]["points"][info["primary_nfe"]]["minus_ddim"]
+                text += f"方向：{label} {'高於' if gap > 0 else '低於'} DDIM {abs(gap):.2f} pp。"
             if info["check_passed"] is not None:
                 verdict = "通過" if info["check_passed"] else "**不通過，先查實作再解讀**"
                 text += f"檢核（NFE {info['check_nfe']} 上 {label} 與 Euler 應在 MRD 內）：{verdict}。"
