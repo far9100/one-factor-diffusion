@@ -1232,7 +1232,7 @@ def make_f4(cells: list[dict]) -> dict | None:
             f"F4 混淆矩陣（{knob_text('w', W_MAIN)}，種子 0），列已正規化，格內是百分比（≥ 1% 才標）。"
             "上排 TSTR：用生成資料訓練的分類器在真實測試集上把什麼弄混。"
             "下排 TRTS：模型被要求畫某個類別時，judge 實際讀成了什麼——"
-            "**列是要求的類別、行是 judge 的判斷**，所以「叫它畫 4 卻畫成 9」有固定的位置。"
+            "**列是要求的類別、行是 judge 的判斷**，所以「叫它畫某一類卻被讀成另一類」有固定的位置。"
             "只有下排是生成端的錯誤。"
         ),
     }
@@ -1241,7 +1241,7 @@ def make_f4(cells: list[dict]) -> dict | None:
 def make_f5(cells: list[dict]) -> dict | None:
     """F5：逐類的 TSTR 與 TRTS 長條圖。
 
-    整體準確率會把「某一類特別差」平均掉。MNIST 的 4／9 與 3／5／8 本來就容易混，
+    整體準確率會把「某一類特別差」平均掉。每個資料集都有本來就容易混的幾類（MNIST 的 4／9 與 3／5／8），
     逐類看才知道生成器是全面均勻地差一點，還是壞在特定幾類。
     """
     groups = group_by_configuration(valid_cells(cells))
@@ -1293,7 +1293,7 @@ def make_f5(cells: list[dict]) -> dict | None:
         "caption": (
             f"F5 逐類準確率（{knob_text('w', W_MAIN)}），長條是各設定三個種子的平均；橫槓在 TSTR 面板是真實天花板的"
             "逐類值（三次抽樣的平均），在 TRTS 面板是 judge 在真實測試集上的逐類值。"
-            "整體準確率會把「某一類特別差」平均掉；MNIST 的 4／9 與 3／5／8 本來就容易混，"
+            "整體準確率會把「某一類特別差」平均掉；每個資料集都有本來就容易混的幾類，"
             "逐類看才知道生成器是全面均勻地差一點，還是壞在特定幾類。"
         ),
     }
@@ -1370,19 +1370,38 @@ def make_f6(cells: list[dict]) -> dict | None:
         if ratios else ""
     )
     constant = dig(floors, "eps_pixel.constant_fraction")
-    why_text = (
-        f"像素空間有 {constant:.1%} 的座標在訓練集上是常數，那裡的 ε 可以由 x_t 精確反解、"
-        f"地板恰好是 0，這就是像素 ε 地板遠低於 mean(ᾱ)（{num(dig(floors, 'mean_alpha_bar'))}）的原因；"
+    variance = dig(floors, "eps_pixel.per_coordinate_variance_mean")
+    pixel_floor, latent_floor = dig(floors, "eps_pixel.floor"), dig(floors, "eps_latent.floor")
+    # 潛空間那一句只在潛空間的地板確實較高時才說（兩個資料集都是如此，但這是量出來的，不是定理）。
+    latent_text = (
         "而 KL 正規化刻意把潛碼推向 N(0, I)，等於移除了讓 ε 可預測的結構，"
         "所以潛空間的地板反而更高。"
-        if constant is not None else ""
+        if pixel_floor is not None and latent_floor is not None and latent_floor > pixel_floor else ""
     )
+    if constant is not None and constant > 0:
+        # MNIST：背景恆為 −1 的座標佔了一大塊，地板在那裡恰為 0。這一支的字句與 v1.3 的頁相同。
+        why_text = (
+            f"像素空間有 {constant:.1%} 的座標在訓練集上是常數，那裡的 ε 可以由 x_t 精確反解、"
+            f"地板恰好是 0，這就是像素 ε 地板遠低於 mean(ᾱ)（{num(dig(floors, 'mean_alpha_bar'))}）的原因；"
+            "而 KL 正規化刻意把潛碼推向 N(0, I)，等於移除了讓 ε 可預測的結構，"
+            "所以潛空間的地板反而更高。"
+        )
+    elif variance is not None:
+        # 沒有常數座標的資料集（CIFAR-10）：地板低於 mean(ᾱ) 是因為像素的逐座標變異數小於 1——
+        # 單一座標的地板是 E_t[ᾱσ²/(ᾱσ² + 1 − ᾱ)]，σ² = 1 時才等於 mean(ᾱ)，σ² 越小越低（常數座標是 σ² = 0 的極端）。
+        why_text = (
+            f"像素座標在訓練集上的變異數平均是 {num(variance)}，小於 1：資料的變異數越小，ε 越容易由 x_t 線性反解，"
+            f"這就是像素 ε 地板低於 mean(ᾱ)（{num(dig(floors, 'mean_alpha_bar'))}）的原因"
+            + ("；" + latent_text if latent_text else "。")
+        )
+    else:
+        why_text = ""
     return {
         "figure_id": "F6",
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "caption": (
             "F6 訓練損失曲線，一個模型一格、一個種子一條。"
-            "**只比同一格內的收斂形狀，不要比跨格的水平**——四個面板是四個不同的訓練目標。"
+            "**只比同一格內的收斂形狀，不要比跨格的水平**——面板之間的訓練目標或操作空間不同。"
             + floor_text + ratio_text
             + "**這個比值量的是目標在邊際統計之外還剩多少結構可學，不是模型品質**："
             "逐座標恰為 N(0, 1) 的目標，再完美的模型也停在 100 %。"
@@ -1660,7 +1679,7 @@ def make_f10(cells: list[dict]) -> dict | None:
     )
     record["caption"] = (
         "F10 coverage 對 density，與 F9 同一組序列。紅星是 real-vs-real（10,000 對 10,000）的操作點，格位的 PRDC 就在那個規模上量的。"
-        "銳利化（w、τ 往上、ψ 往下）沿每條曲線把 density 換 coverage，曲線的形狀才是跨家族可比的東西。" + shift_text + CAPTION_CAVEAT
+        "銳利化的方向是 w 往上、τ 與 ψ 往下；沿著每條曲線看 density 與 coverage 怎麼一起移動，曲線的形狀才是跨家族可比的東西。" + shift_text + CAPTION_CAVEAT
     )
     return record
 
@@ -2724,9 +2743,14 @@ def figure_section(log: dict) -> list[str]:
         for r in log[fid]
         if (FIGURES_DIR / r["file"]).exists()
     ]
+    # 這個目錄的矩陣裡沒有的軸向不出小節：CIFAR-10 不建 F0（plan.md §6），印「尚未產生」會讓人以為之後會有。
+    # 矩陣裡有、只是還沒畫的軸向照舊標「尚未產生」。
+    axes_in_matrix = {cell.axis for cell in build_matrix()} | {"shared"}
     for axis, title in AXIS_GROUPS:
-        out.append(f"<h3>{esc(title)}</h3>")
         records = [r for r in everything if r.get("axis", "shared") == axis]
+        if not records and axis not in axes_in_matrix:
+            continue
+        out.append(f"<h3>{esc(title)}</h3>")
         if not records:
             out.append('<p class="empty">尚未產生。</p>')
             continue
@@ -3897,8 +3921,9 @@ def pilot_progress_paragraph(cells: list[dict], profile) -> str:
     valid = sum(1 for cell in cells if cell.get("valid", True))
     trained = "、".join(f"<code>{esc(name)}</code>" for name in networks) if networks else "尚無"
     return (
-        f"<p><strong>目前進度：</strong>已訓練 {trained}。已評估 <strong>{len(cells)}/{len(build_matrix(profile.evaluation))}</strong> 個先導格位"
-        f"（有效 {valid}）。</p>"
+        f"<p><strong>目前進度：</strong>已訓練 {trained}。已評估 <strong>{len(cells)}/{len(build_matrix(profile.evaluation))}</strong> 個"
+        # 研究與主資料集的頁也用這一段，它們的格位不是先導的。
+        f"{'先導格位' if run_marker().study == 'pilot' else '格位'}（有效 {valid}）。</p>"
     )
 
 
@@ -3935,8 +3960,8 @@ def build_pilot_index(cells: list[dict], profile) -> str:
 # 所以潛空間與 DiT 各有兩列：協定的 DDIM-50，以及只在 w = 1 與 w_main 跑的祖先取樣——後者是軸向 A 的比較對象，
 # 也是與 MNIST 同取樣器的橋。
 # 研究主表的欄位：MAIN_COLUMNS 再插一欄 recall（§4.10 的 Phase 12 段：「recall 與 coverage 並列，
-# 兩者不一致的情形要點名」）。coverage 問的是真實樣本被生成集合蓋到的比例（k 近鄰球），
-# recall 問的是生成樣本落在真實流形上的比例；銳利化常讓兩者往不同方向動。
+# 兩者不一致的情形要點名」）。coverage 問的是真實樣本自己的 k 近鄰球裡有生成樣本的比例，
+# recall 問的是真實樣本落進生成樣本的 k 近鄰球的比例；銳利化常讓兩者往不同方向動。
 CIFAR10_STUDY_COLUMNS = [
     ("TSTR", "tstr.accuracy", ".4f"),
     ("TRTS", "trts.accuracy", ".4f"),
@@ -4123,8 +4148,10 @@ def axis_c_ceiling(profile) -> dict | None:
 def coverage_recall_note(rows: list[dict]) -> str:
     """把 coverage 與 recall 排序不一致的列點名（§4.10 的 Phase 12 段要求）。
 
-    兩者都是「多樣性」的量，但問的不是同一件事：coverage 看真實樣本有沒有被生成集合的 k 近鄰球蓋到，
-    recall 看生成樣本落不落在真實流形上。只報一個，讀者會以為多樣性只有一種排法。
+    兩者都是「多樣性」的量，問的都是真實樣本有沒有被生成集合顧到，差別在球是誰的（`feature_metrics.prdc`）：
+    coverage 用真實樣本自己的 k 近鄰球、看裡面有沒有生成樣本；recall 用生成樣本的 k 近鄰球、看真實樣本落不落進去，
+    所以生成端的離群點撐得大 recall、卻動不了 coverage。只報一個，讀者會以為多樣性只有一種排法。
+    （「生成樣本落不落在真實流形上」是 precision 的定義，不是 recall；Phase 12 到 16 產生的表把它寫反了。）
     """
     usable = [r for r in rows if r["metrics"].get("coverage", (None,))[0] is not None
               and r["metrics"].get("recall", (None,))[0] is not None]
@@ -4141,7 +4168,7 @@ def coverage_recall_note(rows: list[dict]) -> str:
     return (
         "**coverage 與 recall 的排序不一致**。依 coverage：" + "、".join(by_coverage)
         + "；依 recall：" + "、".join(by_recall) + "。名次不同的列："+ "、".join(flips)
-        + "。coverage 問真實樣本有沒有被生成集合蓋到、recall 問生成樣本落不落在真實流形上，"
+        + "。coverage 問真實樣本自己的鄰域裡有沒有生成樣本、recall 問真實樣本落不落進生成樣本的鄰域，"
         "銳利化通常先傷 recall；只看 coverage 會把這件事讀漏。"
     )
 
@@ -4169,10 +4196,10 @@ def write_study_main_table(cells: list[dict], profile) -> tuple[Path, Path]:
             f"E {knob_text('tau', tau_main)}、F {knob_text('psi', psi_main)}）",
             "",
             f"訓練預算 {profile.train.epochs} 個 epoch（{profile.train.epochs * 390:,} 步），judge 的門檻與自編碼器的重建閘門"
-            "都依 CIFAR-10 重訂並且會擋（plan.md §4.9 Phase 13）。每個擴散設定有兩列：1000 步的取樣器（祖先取樣；Flow Matching "
+            "都依 CIFAR-10 重訂（plan.md §4.9 Phase 13）：judge 的門檻與重建閘門的 TSTR 那一半會擋，重建閘門的 judge 那一半只記錄。每個擴散設定有兩列：1000 步的取樣器（祖先取樣；Flow Matching "
             "是 Euler-1000）與 50 步的確定性取樣器（DDIM-50；Flow Matching 是 Euler-50），同一組權重、同一個操作點；"
-            "兩列的差是取樣器，在基準的權重上就是軸向 A。E（VAE）與 F（GAN）是一次前向的家族，沒有第二個取樣器，"
-            "各只有一列（§4.9 Phase 15）。",
+            "兩列的差是取樣器，在基準的權重上就是軸向 A。E（VAE）與 F（GAN）是一次前向的家族，沒有 1000 步與 50 步這一對取樣器，"
+            "各只有一列（§4.9 Phase 15）；E 的 `gmm` 取樣器在網格裡，不進主表。",
             "",
             "軸向 C 的三個種子共用同一個自編碼器 `ae_s0`（§4.8），所以那兩列的 ± 只含擴散階段的種子變異，不含自編碼器的。",
             "",
@@ -4284,7 +4311,9 @@ def build_study_index(cells: list[dict], profile) -> str:
     parts += main_table_section()
     parts += f_series_section(load_figure_log())
     parts += figure_section(load_figure_log())
-    parts += cell_section(pilot=True)
+    # 研究與主資料集的目錄畫整個 V 系列，格位瀏覽器照 MNIST 的寫法連到 V11、V12（只連存在的檔案）。
+    # 這裡原本沿用先導的 `pilot=True`，頁上於是寫著「這個目錄只畫 V2」。
+    parts += cell_section()
     parts += training_section((TRAIN_RESULTS_DIR, ABLATION_TRAIN_DIR))
     parts.append("</body></html>")
     return "\n".join(parts)

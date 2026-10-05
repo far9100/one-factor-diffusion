@@ -189,3 +189,39 @@ def test_the_other_directories_keep_the_mnist_configurations(tmp_path, monkeypat
         assert aggregate.family_series_table() is aggregate.FAMILY_SERIES
         assert aggregate.protocol_caption() == ""
     assert [label for label, *_ in aggregate.MAIN_CONFIGURATIONS] == ["baseline", "A: ddim50", "B: euler50", "C: latent", "D: DiT"]
+
+
+def test_the_primary_page_does_not_borrow_pilot_or_mnist_sentences(primary_dir) -> None:
+    """主資料集的表與頁不沿用先導或 MNIST 的句子（2026-10-05 的圖說修正）。
+
+    修正前：主表把 recall 的定義寫成 precision 的；格位瀏覽器沿用先導的「這個目錄只畫 V2」、不連 V11／V12；
+    進度那一段把這個目錄的格位叫做先導格位；CIFAR-10 不建 F0，檢視頁卻留著一個「尚未產生」的 F0 小節。
+    """
+    aggregate = load_script("aggregate")
+    profile = get_profile(False)
+    cells = _all_cells(primary_dir)
+
+    table = aggregate.write_study_main_table(cells, profile)[0].read_text(encoding="utf-8")
+    # 合成的格位每一列的 coverage 與 recall 都相同，表裡是「同一個排序」那一句；定義那一句在 test_aggregate_final.py 另外釘。
+    assert "recall 問生成樣本" not in table
+    assert "沒有第二個取樣器" not in table and "重建閘門的 judge 那一半只記錄" in table
+
+    assert "先導格位" not in aggregate.pilot_progress_paragraph(cells, profile)
+    index = aggregate.build_study_index(cells, profile)
+    assert "只畫 V2" not in index and "V11 是 judge 讀錯的影像" in index
+    assert "先導格位" not in index
+    # 矩陣裡沒有的軸向不出小節；有的軸向（還沒畫圖）照舊標「尚未產生」。
+    assert "診斷 F0" not in index and "設定 F：GAN" in index and "尚未產生" in index
+
+
+def test_v11_caption_reports_the_total_when_the_stored_errors_are_truncated() -> None:
+    """`trts.errors` 只留前 48 筆；判錯的總數由混淆矩陣對角線以外的和給，超過留下的筆數時圖說要講出來。"""
+    figures = load_script("figures")
+    confusion = [[1000 if i == j else 0 for j in range(10)] for i in range(10)]
+    confusion[0][0], confusion[0][1] = 900, 100
+    text = figures.failure_count_text({"trts": {"confusion": confusion}}, 48)
+    assert text.startswith("judge 判錯的影像共 100 張，紀錄只留依索引排序的前 48 張")
+    confusion[0][0], confusion[0][1] = 990, 10
+    assert figures.failure_count_text({"trts": {"confusion": confusion}}, 10) == "judge 判錯的 10 張，"
+    # 舊格位沒有混淆矩陣時退回留下的筆數，不報一個算不出來的總數。
+    assert figures.failure_count_text({"trts": {}}, 7) == "judge 判錯的 7 張，"

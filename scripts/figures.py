@@ -47,6 +47,7 @@ from genlab.generate import generated_paths, load_generated
 from genlab.utils import (
     CELLS_DIR,
     FIGURES_DIR,
+    TRAIN_RESULTS_DIR,
     derive_seed,
     git_commit,
     read_json,
@@ -296,8 +297,8 @@ def make_v4(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
 
 def _guidance_sweep(model_name, model, schedule, wrapper, profile: Profile, device) -> dict:
     steps = profile.figures.vis_steps
-    # 潛空間的取樣在 (4, 7, 7) 上進行；同一個圖用種子在兩個空間會抽出不同形狀的噪音，
-    # caption 依 §4.10 規則 3 要說明這件事。
+    # 潛空間的取樣在潛碼的形狀上進行（MNIST 是 (4, 7, 7)）；同一個圖用種子在兩個空間會抽出不同形狀的噪音，
+    # caption 依 §4.10 規則 3 要說明這件事，形狀由 profile 與包裝給，不寫死。
     sample_shape = noise_shape(profile, wrapper)
     shape = (10, *sample_shape)
 
@@ -327,7 +328,7 @@ def _guidance_sweep(model_name, model, schedule, wrapper, profile: Profile, devi
         col_title=f"guidance weight ({vis}-{steps}, {model_name})", row_title="class",
     )
     latent_note = (
-        "潛空間模型的噪音形狀與像素模型不同（(4, 7, 7) 對 (1, 28, 28)），"
+        f"潛空間模型的噪音形狀與像素模型不同（{tuple(sample_shape)} 對 {pixel_shape(profile)}），"
         "所以它用的是同一個種子抽出的**另一個**張量（§4.10 規則 3）。"
         if wrapper is not None else ""
     )
@@ -342,7 +343,7 @@ def _guidance_sweep(model_name, model, schedule, wrapper, profile: Profile, devi
             f"每一列是同一個 {start}，只有 guidance 權重不同，所以看到的差異全部來自 w。"
             "w = 0 是無條件分支——那一欄畫出什麼都不奇怪，因為它根本沒有收到類別；"
             "w = 1 是純條件生成（本專案的慣例：w = 1 表示不加 guidance）。"
-            "w 往上，筆畫變粗、字形往該類別的典型樣貌靠攏，多樣性同時下降，"
+            "w 往上，影像往該類別的典型樣貌靠攏，多樣性同時下降，"
             "這個取捨就是 §6 要掃 w 的原因。" + latent_note
         ),
     }
@@ -414,8 +415,8 @@ def _trajectory(model_name, model, schedule, wrapper, profile: Profile, device) 
         "caption": (
             f"V6 去噪軌跡（{model_name}，{space}，種子 0，ancestral-{total}，w = {profile.figures.vis_w:g}）。"
             "每一列是同一次取樣的同一張影像，欄位是沿著反向過程取的快照，由純雜訊走到 x_0。"
-            "這張圖是關於取樣器本身，所以用的是協定取樣器而不是視覺化用的 DDIM（規則 3）。"
-            "數字的輪廓在後半段才浮現，前半段看起來仍是雜訊——這正是 §4.6 不對 x̂_0 做 clip 的地方："
+            "這張圖是關於取樣器本身，所以用的是走完全部 T 步的祖先取樣而不是視覺化用的 DDIM（規則 3）。"
+            "影像的輪廓在後半段才浮現，前半段看起來仍是雜訊——這正是 §4.6 不對 x̂_0 做 clip 的地方："
             "1/√ᾱ_t 在 t 接近 T 時高達約 158，早期的 x̂_0 估計本來就極不穩定。"
         ),
     }
@@ -473,11 +474,9 @@ def _flow_trajectory(model_name, model, profile: Profile, device) -> dict:
             f"步數取 {steps} 是為了讓十一個十分位剛好落在整數步上。"
             "與 ε 模型那張並排看時**不能直接比「走完幾成」**：兩條路徑的進度軸不是同一把尺。"
             "要對齊得用訊雜比——擴散在步 t 是 √(ᾱ_t/(1−ᾱ_t))、flow 在時間 s 是 s/(1−s)。"
-            "擴散的 t = 300 訊雜比 0.81，等效於 flow 的 s = 0.45；而這裡在 s ≈ 0.3–0.4"
-            "（訊雜比 0.43–0.67）就看得出字形，換算回擴散是 t ≈ 430–340，"
-            "也就是走完 57–66% 的步數，對擴散實際的約 70%。差距存在但不大；"
-            "表面上「三、四成對七成」那個巨大差異主要來自**排程**——"
-            "linear-β 把七成的步數花在訊雜比低於 0.81 的區段。"
+            "擴散的 t = 300 訊雜比 0.81，等效於 flow 的 s = 0.45："
+            "linear-β 把七成的步數花在訊雜比低於 0.81 的區段，所以兩張圖上"
+            "「走完幾成才看得出影像」的差異主要來自**排程**。"
             "這是路徑與排程的差別，不是模型好壞的差別——§1.2 的軸向 B 提醒目標、路徑"
             "與積分器是一起換掉的。"
         ),
@@ -487,7 +486,7 @@ def _flow_trajectory(model_name, model, profile: Profile, device) -> dict:
 def make_v5(profile: Profile, device: torch.device, smoke: bool) -> dict:
     """V5：同一個 x_T 在不同步數下的 DDIM 結果，五個類別 × 四個步數。
 
-    這張圖是 F2 的視覺版，回答 F2 回答不了的問題：F2 說「TSTR 在 20 步就飽和」，
+    這張圖是 F2 的視覺版，回答 F2 回答不了的問題：F2 給的是 TSTR 沿步數的曲線（在 MNIST 上 20 步就飽和），
     但飽和的是**指標**，影像本身是否也停止變化？兩者不必然一致——分類器早就分得出來，
     不代表人眼看不出差別。
 
@@ -560,7 +559,7 @@ def make_v5(profile: Profile, device: torch.device, smoke: bool) -> dict:
             "上半五列是基準 DDPM 權重上的 DDIM，每一列共用同一個 x_T，"
             "欄位是不同的取樣步數——η = 0 的 DDIM 是確定性的，"
             "所以這四欄是同一條軌跡的四種離散化，而不是四次獨立取樣。"
-            "這是 F2 的視覺版：F2 說 TSTR 在 20 步就飽和，這裡看得出影像本身是否也停止變化。"
+            "這是 F2 的視覺版：F2 給的是 TSTR 沿步數的曲線，這裡看影像本身從哪個步數起不再變化。"
             + flow_note
         ),
     }
@@ -624,7 +623,7 @@ def make_v10(profile: Profile, device: torch.device, smoke: bool) -> dict:
             "直線內插的中點範數會縮小約 √2 倍，落到模型訓練時沒見過的區域。"
             "影像沿著欄位連續變形而不是跳變，說明 η = 0 的 DDIM 確實把噪音連續地映到影像；"
             "祖先取樣做不出這張圖，因為它每一步都會另外注入雜訊。"
-            f"兩端的差異之所以不大，是 guidance 在 w = {profile.figures.vis_w:g} 下把樣本拉向類別的典型樣貌——"
+            f"兩端相差多少取決於資料集與 w：guidance 在 w = {profile.figures.vis_w:g} 下把樣本拉向類別的典型樣貌——"
             "同一件事在 V4 裡表現為 w 變大時多樣性下降。這裡用 w_main 而不是 w = 1，"
             "是為了與其餘每一張圖比較的對象一致。"
             + (
@@ -737,11 +736,12 @@ def make_v2(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
             "inputs": [str(generated_paths(cell["cell_id"])[0])],
             "sampler": f"{cell['sampler']}{cell['steps']}",
             "caption": (
-                f"V2 格位縮圖（{cell['cell_id']}）。每列一個類別、六張，"
+                f"V2 格位縮圖（{cell['cell_id']}）。"
                 + (
-                    f"TSTR {cell['tstr']['accuracy']:.4f}、"
+                    f"每列一個類別、六張，TSTR {cell['tstr']['accuracy']:.4f}、"
                     if cell.get("tstr") is not None
-                    else "無條件格位（TSTR 不定義）、"
+                    # 無條件的格位沒有要求的類別：十列只是版面，與類別無關。
+                    else "無條件格位：十列各六張，列與類別無關（TSTR 不定義）、"
                 )
                 + f"FD {cell['features']['fd']:.2f}。"
             ),
@@ -750,11 +750,11 @@ def make_v2(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
 
 
 def make_v3(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
-    """V3：真實影像與各模型主格位並排，每欄一個類別。
+    """V3：真實影像與各模型主格位上下排列，每個區塊十列、一列一個類別。
 
-    第一個區塊是真實測試影像。把真實資料放在同一張圖裡，是因為「生成的數字好不好」
-    這個判斷需要一個參照——單獨看生成的 MNIST，人的眼睛會對筆畫粗細、
-    背景雜訊這些真實資料本來就有的特徵過度苛責。
+    第一個區塊是真實測試影像。把真實資料放在同一張圖裡，是因為「生成得好不好」
+    這個判斷需要一個參照——單獨看生成影像，人的眼睛會對真實資料本來就有的特徵
+    （MNIST 的筆畫粗細與背景雜訊、CIFAR-10 的模糊與雜亂背景）過度苛責。
     """
     real = load_split("test", device="cpu")
     blocks = [take_per_class(real, 2)]
@@ -766,7 +766,7 @@ def make_v3(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         blocks.append(take_per_class(load_generated(cell["cell_id"]), 2))
         labels.append(f"{cell['model']} {cell['sampler']}{cell['steps']}")
 
-    # 每個區塊是 (20, C, H, W)，依類別排；串起來後 nrow=2 讓每列兩張、每欄一個類別。
+    # 每個區塊是 (20, C, H, W)，依類別排；串起來後 nrow=2 讓每列兩張，所以每個區塊是十列、一列一個類別。
     path = FIGURES_DIR / "real_vs_generated.png"
     save_image_grid(torch.cat(blocks), path, nrow=2)
     return [{
@@ -777,11 +777,25 @@ def make_v3(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         "sampler": "stored",
         "caption": (
             "V3 真實對生成。由上而下依序是：" + "、".join(labels) + "。"
-            "每兩列一個區塊，欄位由左到右是類別 0 到 9。"
+            "每個區塊十列、每列兩張，由上而下是類別 0 到 9。"
             "把真實影像放進同一張圖，是因為判斷「生成得好不好」需要一個參照——"
-            "單獨看生成的 MNIST，人會對筆畫粗細與背景雜訊這些真實資料本來就有的特徵過度苛責。"
+            "單獨看生成影像，人會對真實資料本來就有的特徵過度苛責。"
         ),
     }]
+
+
+def failure_count_text(cell: dict, shown: int) -> str:
+    """V11 圖說裡「判錯幾張」那一句。
+
+    `trts.errors` 只留依索引排序的前 48 筆（§4.8），而生成集合依類別排序：判錯的影像一多（CIFAR-10 上是幾百到幾千張），
+    留下來的就全是編號最小的幾個類別。圖說要把總數（混淆矩陣對角線以外的和）與這件事講出來，
+    否則讀者會以為圖上那幾類就是全部的錯誤。
+    """
+    confusion = cell["trts"].get("confusion")
+    total = sum(sum(row) for row in confusion) - sum(confusion[i][i] for i in range(len(confusion))) if confusion else shown
+    if total > shown:
+        return f"judge 判錯的影像共 {int(total)} 張，紀錄只留依索引排序的前 {shown} 張，所以圖上集中在編號最小的幾個類別；"
+    return f"judge 判錯的 {shown} 張，"
 
 
 def make_v11(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
@@ -830,9 +844,9 @@ def make_v11(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
             "inputs": [f"results/cells/{cell['cell_id']}.json"],
             "sampler": f"{cell['sampler']}{cell['steps']}",
             "caption": (
-                f"V11 失敗圖廊（{cell['cell_id']}）。judge 判錯的 {len(errors)} 張，"
-                f"標題是「要求的類別 → judge 的判斷」。TRTS 為 {cell['trts']['accuracy']:.4f}。"
-                "看圖才分得出「模型畫錯了類別」與「這張本來就寫得模稜兩可」。"
+                f"V11 失敗圖廊（{cell['cell_id']}）。" + failure_count_text(cell, len(errors))
+                + f"標題是「要求的類別 → judge 的判斷」。TRTS 為 {cell['trts']['accuracy']:.4f}。"
+                "看圖才分得出「模型畫錯了類別」與「這張本來就模稜兩可」。"
             ),
         })
     return records
@@ -843,7 +857,7 @@ def make_v12(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
 
     `mem_rate` 只給一個比例，這張圖回答「那些最接近的到底有多像」。
     上排是生成影像、下排是它的最近鄰訓練影像；兩排看起來一樣就是真的近似複製，
-    看起來只是同一個數字的不同寫法就不是。
+    看起來只是同一類的另一張影像（MNIST 上是同一個數字的不同寫法）就不是。
     """
     records = []
 
@@ -880,10 +894,10 @@ def make_v12(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
             "sampler": f"{cell['sampler']}{cell['steps']}",
             "caption": (
                 f"V12 最接近訓練集的 16 對（{cell['cell_id']}）。上排是生成影像、"
-                f"下排是它在 60,000 張訓練影像裡的最近鄰，欄標是 [0,1] 尺度的 L2 距離。"
+                f"下排是它在 {train.images.shape[0]:,} 張訓練影像裡的最近鄰，欄標是 [0,1] 尺度的 L2 距離。"
                 f"τ_mem = {cell['memorization']['tau']:.4f}，"
                 f"這一格的 mem_rate = {cell['memorization']['mem_rate']:.4f}。"
-                "兩排幾乎一樣才是近似複製；只是同一個數字的不同寫法則不是——"
+                "兩排幾乎一樣才是近似複製；只是同一類的另一張影像則不是——"
                 "比例本身分不出這兩種情形。"
             ),
         })
@@ -895,8 +909,8 @@ def make_v7(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
 
     每一列是同一個 x_T 在四個模型下的結果，欄位由左到右是基準、Flow Matching、
     DiT、潛空間。三個像素空間的模型**共用同一個張量**，所以看到的差異全部來自
-    「換了那一個變因」；潛空間的噪音形狀不同（(4, 7, 7) 對 (1, 28, 28)），
-    它用的是同一個種子抽出的另一個張量（§4.10 規則 3），caption 說明這件事。
+    「換了那一個變因」；潛空間的噪音形狀不同（MNIST 是 (4, 7, 7) 對 (1, 28, 28)），
+    它用的是同一個種子抽出的另一個張量（§4.10 規則 3），caption 以實際的形狀說明這件事。
 
     這張圖不帶任何文字（規則 5 的第一層），所以欄位順序只能靠 caption 說明。
     需要四個模型都訓練完才畫得出來，缺任何一個就整張跳過——少一欄的版本會讓
@@ -936,6 +950,7 @@ def make_v7(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     stacked = torch.stack(columns, dim=1).reshape(-1, *pixel_shape(profile))
     path = FIGURES_DIR / "same_noise_models.png"
     save_image_grid(stacked, path, nrow=len(order))
+    latent_shape = tuple(loaded["ddpm_unet_latent"][2].latent_shape)
 
     return [{
         "figure_id": "V7",
@@ -949,7 +964,7 @@ def make_v7(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
             "每兩列一個類別，由上而下是 0 到 9。"
             f"前三個模型都在像素空間，**共用同一個 x_T**（Flow Matching 那一欄是同一個張量，"
             f"只是它位在路徑的另一端），視覺化取樣器依 §4.10 規則 3 分別是 DDIM-{steps} 與 Euler-{steps}。"
-            "潛空間的噪音形狀是 (4, 7, 7)，與像素的 (1, 28, 28) 不同，"
+            f"潛空間的噪音形狀是 {latent_shape}，與像素的 {pixel_shape(profile)} 不同，"
             "所以它用的是**同一個種子抽出的另一個張量**，那一欄與其他三欄不是同一個起點。"
             "這張圖是整個單一變因設計的一句話總結：同一份資料、同一套訓練配方、"
             "同一組參數預算，只換一個東西，看它把同一個起點帶到哪裡。"
@@ -1046,13 +1061,16 @@ def make_v9(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
 def make_v8(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     """V8：自編碼器的重建與潛碼通道。
 
-    這張圖回答重建閘門的數字回答不了的問題。閘門說「重建後的 TSTR 只低 0.03 pp」，
-    但那是一個總量——它不會告訴你**丟掉的是什麼**。誤差圖會：如果誤差集中在筆畫邊緣，
-    那是高頻細節的損失，對類別沒有影響；如果誤差在筆畫中央或整片背景，
+    這張圖回答重建閘門的數字回答不了的問題。閘門記的是「重建後的 TSTR 比真實天花板低多少」
+    （MNIST 是 0.03 pp），但那是一個總量——它不會告訴你**丟掉的是什麼**。誤差圖會：如果誤差集中在邊緣與細紋，
+    那是高頻細節的損失，對類別沒有影響；如果誤差在物體的主體或整片背景，
     那就是結構性的問題，而 TSTR 未必抓得到（分類器對輕微模糊很寬容）。
 
-    四個潛碼通道逐通道做 min–max 正規化再放大：它們的尺度各不相同，
+    潛碼通道逐通道做 min–max 正規化再放大：它們的尺度各不相同，
     共用一個色階的話對比最弱的那幾個會整片變灰，看不出它們在編碼什麼。
+
+    圖說裡的通道數、潛碼的邊長與閘門的數字都讀實際的東西（`latents` 的形狀、自編碼器訓練摘要的 `gate` 區塊），
+    不寫死：MNIST 是 4 個通道、7×7，CIFAR-10 主資料集是 12 個通道、8×8。
     """
     name = "smoke_ae_s0" if smoke else "ae_s0"
     path_ae = CHECKPOINT_DIR / f"{name}.pt"
@@ -1101,6 +1119,14 @@ def make_v8(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         col_title=f"autoencoder reconstruction and latent channels ({latent_side}x{latent_side}, nearest upscale)",
         row_title="class",
     )
+    # 閘門的數字讀自編碼器訓練摘要的 `gate` 區塊（Phase 11 起才寫；MNIST 的摘要沒有，冒煙模式也不讀），讀不到就不報數字。
+    summary_path = TRAIN_RESULTS_DIR / "ae_s0.json"
+    gate = (read_json(summary_path).get("gate") or {}) if not smoke and summary_path.exists() else {}
+    gap = gate.get("tstr_gap_pp")
+    gate_text = (
+        f"閘門記的是重建後的 TSTR {'低於' if gap >= 0 else '高於'}真實天花板 {abs(gap):.2f} pp，"
+        if gap is not None else "閘門記的是重建後的 TSTR 與真實天花板的差，"
+    )
     return [{
         "figure_id": "V8",
         "axis": "C",
@@ -1109,12 +1135,12 @@ def make_v8(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         "sampler": "none",
         "caption": (
             "V8 自編碼器的重建（每類一張真實測試影像）。欄位依序是原圖、重建、絕對誤差（共用色階）、"
-            "以及四個潛碼通道（7×7，最近鄰放大，逐通道 min–max）。"
+            f"以及 {latents.shape[1]} 個潛碼通道（{latent_side}×{latent_side}，最近鄰放大，逐通道 min–max）。"
             "重建走的是**後驗取樣**而不是均值，與取樣時解碼器實際會拿到的東西一致。"
-            "這張圖回答閘門的數字回答不了的問題：閘門說重建後的 TSTR 只低 0.03 pp，"
-            "但那是總量，看不出丟掉的是什麼。誤差集中在筆畫邊緣代表只丟了高頻細節，"
-            "而誤差若出現在筆畫中央或背景，那是結構性的損失——分類器對輕微模糊很寬容，未必抓得到。"
-            "四個通道逐通道正規化，是因為它們的尺度不同；共用色階會讓對比弱的那幾個整片變灰。"
+            "這張圖回答閘門的數字回答不了的問題：" + gate_text +
+            "但那是總量，看不出丟掉的是什麼。誤差集中在邊緣與細紋代表只丟了高頻細節，"
+            "而誤差若出現在物體的主體或大片背景，那是結構性的損失——分類器對輕微模糊很寬容，未必抓得到。"
+            "各通道逐通道正規化，是因為它們的尺度不同；共用色階會讓對比弱的那幾個整片變灰。"
         ),
     }]
 

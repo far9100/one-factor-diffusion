@@ -240,6 +240,52 @@ def test_f6_ignores_training_summaries_of_non_diffusion_models(tmp_path, monkeyp
     assert "cvae" not in record["caption"]
 
 
+def test_f6_does_not_blame_constant_coordinates_when_there_are_none(tmp_path, monkeypatch) -> None:
+    """F6 的圖說（§4.10）：常數座標的比例是 0（CIFAR-10）時，不能說像素地板低是因為常數座標，要改引逐座標的變異數；
+    比例大於 0（MNIST）時維持原來那一句。"""
+    train_dir, reference_dir = tmp_path / "train", tmp_path / "reference"
+    train_dir.mkdir()
+    reference_dir.mkdir()
+    write_json(train_dir / "ddpm_unet_pixel_s0.json", {
+        "model": "ddpm_unet_pixel", "train_seed": 0, "loss_curve": [0.2, 0.05],
+        "loss_curve_stride": 100, "last_epoch_mean_loss": 0.05,
+    })
+    monkeypatch.setattr(aggregate, "TRAIN_RESULTS_DIR", train_dir)
+    monkeypatch.setattr(aggregate, "REFERENCE_DIR", reference_dir)
+    monkeypatch.setattr(aggregate, "FIGURES_DIR", tmp_path / "figures")
+
+    def floors(constant: float, latent: float) -> dict:
+        return {
+            "mean_alpha_bar": 0.2755,
+            "eps_pixel": {"floor": 0.17, "per_coordinate_variance_mean": 0.248, "constant_fraction": constant},
+            "eps_latent": {"floor": latent}, "velocity_pixel": {"floor": 0.6},
+        }
+
+    write_json(reference_dir / "loss_floors.json", floors(0.0, 0.24))
+    caption = aggregate.make_f6([])["caption"]
+    assert "是常數" not in caption and "變異數平均是 0.2480" in caption and "潛空間的地板反而更高" in caption
+
+    # 潛空間的地板沒有比較高時，不說它「反而更高」
+    write_json(reference_dir / "loss_floors.json", floors(0.0, 0.10), overwrite=True)
+    caption = aggregate.make_f6([])["caption"]
+    assert "變異數平均是 0.2480" in caption and "反而更高" not in caption
+
+    write_json(reference_dir / "loss_floors.json", floors(0.171, 0.24), overwrite=True)
+    caption = aggregate.make_f6([])["caption"]
+    assert "17.1% 的座標在訓練集上是常數" in caption and "變異數平均" not in caption
+
+
+def test_coverage_recall_note_defines_recall_on_real_samples() -> None:
+    """recall 是真實樣本落進生成樣本球內的比例（`feature_metrics.prdc`）；「生成樣本落在真實流形上」是 precision 的定義。"""
+    rows = [
+        {"label": "a", "metrics": {"coverage": (0.9, None), "recall": (0.6, None)}},
+        {"label": "b", "metrics": {"coverage": (0.8, None), "recall": (0.7, None)}},
+    ]
+    note = aggregate.coverage_recall_note(rows)
+    assert "排序不一致" in note
+    assert "recall 問真實樣本落不落進生成樣本的鄰域" in note and "recall 問生成樣本" not in note
+
+
 def test_main_table_formats_one_shot_scale_numbers_with_significant_digits() -> None:
     """一次前向的模型每張 0.03 GFLOPs、整個集合 0.2 秒：擴散尺度的 `{:.1f}`／`{:.0f}` 會印成 0.0 與 0，
     這兩欄改成低於 10 就用有效位數；擴散的列（數百以上）一個字都不變。"""
@@ -495,6 +541,8 @@ def test_f9_and_f10_draw_every_family_and_skip_unconditional_cells(tmp_path, mon
     assert f9["series"] == ["baseline", "E: VAE prior", "C-link gauss"]
     assert f10["series"] == f9["series"]  # 兩張圖同一組序列（無條件的 prior 一律略）
     assert f9["figure_id"] == "F9" and f10["figure_id"] == "F10" and "F9" in f9["caption"]
+    # 銳利化的方向：τ 與 ψ 都是往下（§4.2）；圖說曾寫成「τ 往上」。
+    assert "τ 與 ψ 往下" in f10["caption"] and "τ 往上" not in f10["caption"]
 
 
 def test_per_class_prdc_table_uses_seed_means_at_the_main_knob_value() -> None:
