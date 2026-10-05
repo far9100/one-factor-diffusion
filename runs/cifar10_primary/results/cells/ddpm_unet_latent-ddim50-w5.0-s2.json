@@ -1,0 +1,1049 @@
+{
+  "cell_id": "ddpm_unet_latent-ddim50-w5.0-s2",
+  "model": "ddpm_unet_latent",
+  "axis": "C",
+  "sampler": "ddim",
+  "steps": 50,
+  "w": 5.0,
+  "knob": "w",
+  "knob_value": 5.0,
+  "train_seed": 2,
+  "valid": true,
+  "metadata": {
+    "start_timestamp": "2026-10-05T07:25:19+00:00",
+    "end_timestamp": "2026-10-05T07:25:50+00:00",
+    "argv": [
+      "D:\\genlab\\scripts\\evaluate.py",
+      "--cell",
+      "ddpm_unet_latent-ddim50-w5.0-s2"
+    ],
+    "git_commit": "5ba7c0f5e849fae33b1baf075e090eae3c02fa8b",
+    "torch": "2.11.0+cu128",
+    "cuda": "12.8",
+    "cudnn": 91900,
+    "gpu": "NVIDIA GeForce RTX 5070",
+    "config": {
+      "name": "cifar10_primary_b4",
+      "smoke": false,
+      "data": {
+        "name": "cifar10",
+        "channels": 3,
+        "image_size": 32,
+        "train_size": 50000,
+        "test_size": 10000,
+        "num_classes": 10
+      },
+      "pilot": {
+        "tstr_range_pp": 2.0,
+        "tstr_range_ceiling_std_multiple": 5.0,
+        "mem_hist_quantile": 0.999,
+        "budget_multipliers": [
+          1,
+          2,
+          4
+        ]
+      },
+      "schedule": {
+        "num_timesteps": 1000,
+        "beta_start": 0.0001,
+        "beta_end": 0.02,
+        "MAX_BETA": 0.999
+      },
+      "unet": {
+        "in_channels": 3,
+        "out_channels": 3,
+        "base_channels": 64,
+        "channel_mults": [
+          1,
+          2,
+          4
+        ],
+        "num_res_blocks": 2,
+        "num_groups": 8,
+        "attention_levels": [
+          1
+        ],
+        "attention_in_bottleneck": true,
+        "num_heads": 4,
+        "time_embed_dim": 256,
+        "num_classes": 10
+      },
+      "dit": {
+        "image_size": 32,
+        "in_channels": 3,
+        "patch_size": 2,
+        "hidden_size": 256,
+        "num_heads": 4,
+        "depth": 10,
+        "mlp_ratio": 4.0,
+        "time_embed_dim": 256,
+        "num_classes": 10
+      },
+      "ae": {
+        "in_channels": 3,
+        "image_size": 32,
+        "channels": [
+          32,
+          64,
+          128
+        ],
+        "z_channels": 12,
+        "beta_kl": 0.0001,
+        "num_groups": 8
+      },
+      "classifier": {
+        "in_channels": 3,
+        "channels": [
+          32,
+          64,
+          128
+        ],
+        "pool_after": [
+          true,
+          true,
+          false
+        ],
+        "adaptive_size": 4,
+        "feature_dim": 256,
+        "dropout": 0.5,
+        "num_classes": 10
+      },
+      "train": {
+        "batch_size": 128,
+        "epochs": 192,
+        "lr": 0.0002,
+        "betas": [
+          0.9,
+          0.999
+        ],
+        "weight_decay": 0.0,
+        "grad_clip": 1.0,
+        "ema_decay": 0.999,
+        "p_uncond": 0.1,
+        "drop_last": true,
+        "train_images": null
+      },
+      "ae_train": {
+        "batch_size": 128,
+        "epochs": 30,
+        "lr": 0.001,
+        "enforce_gate": true,
+        "gate_tstr_pp": 1.5,
+        "gate_judge_pp": 0.5,
+        "gate_judge_enforced": false,
+        "grad_clip": 1.0
+      },
+      "judge": {
+        "batch_size": 64,
+        "epochs": 20,
+        "lr": 0.001,
+        "cosine_decay": true,
+        "seed": 12345,
+        "min_test_accuracy": 0.8,
+        "enforce_min_accuracy": true
+      },
+      "evaluation": {
+        "images_per_class": 1000,
+        "generation_batch": 250,
+        "tstr_epochs": 20,
+        "tstr_lr": 0.001,
+        "tstr_batch_size": 64,
+        "tstr_cosine_decay": true,
+        "prdc_k": 5,
+        "fd_ridge": 1e-06,
+        "mem_percentile": 1.0,
+        "mem_calibration_split": 0.5,
+        "mem_hist_bins": 64,
+        "mem_hist_max": 16.0,
+        "w_grid": [
+          1.0,
+          1.5,
+          2.0,
+          3.0,
+          5.0,
+          8.0
+        ],
+        "w_main": 2.0,
+        "step_grid": [
+          10,
+          20,
+          50,
+          100
+        ],
+        "ancestral_steps": 1000,
+        "tau_grid": [
+          0.5,
+          0.7,
+          0.85,
+          1.0,
+          1.2
+        ],
+        "tau_main": 1.0,
+        "psi_grid": [
+          0.5,
+          1.0,
+          1.5,
+          2.0,
+          "inf"
+        ],
+        "psi_main": "inf",
+        "ablation_tau": 0.7,
+        "ablation_psi": 1.0
+      },
+      "figures": {
+        "vis_steps": 50,
+        "vis_w": 2.0,
+        "snapshot_epochs": [
+          1,
+          2,
+          5,
+          10,
+          20,
+          40
+        ]
+      },
+      "vae": {
+        "in_channels": 3,
+        "image_size": 32,
+        "d_z": 20,
+        "encoder_channels": [
+          32,
+          64,
+          128
+        ],
+        "fc_dim": 256,
+        "decoder_channels": [
+          64,
+          32
+        ],
+        "beta": 1.0,
+        "likelihood": "bernoulli",
+        "data": "binarise",
+        "warp_gamma": 0.1,
+        "num_classes": 10,
+        "num_groups": 8
+      },
+      "vae_train": {
+        "batch_size": 128,
+        "epochs": 192,
+        "lr": 0.001,
+        "betas": [
+          0.9,
+          0.999
+        ],
+        "weight_decay": 0.0,
+        "grad_clip": null,
+        "ema_decay": 0.0,
+        "p_uncond": 0.0,
+        "drop_last": true,
+        "train_images": null
+      },
+      "gan": {
+        "architecture": "dcgan",
+        "in_channels": 3,
+        "image_size": 32,
+        "z_dim": 128,
+        "z_distribution": "normal",
+        "generator_channels": [
+          256,
+          128,
+          64
+        ],
+        "discriminator_channels": [
+          64,
+          128,
+          256
+        ],
+        "conditioning": "projection",
+        "spectral_norm": true,
+        "leaky_slope": 0.1,
+        "init_std": 0.02,
+        "mlp_hidden_z": 200,
+        "mlp_hidden_y": 1000,
+        "mlp_hidden_joint": 1200,
+        "maxout_x": [
+          240,
+          5
+        ],
+        "maxout_y": [
+          50,
+          5
+        ],
+        "maxout_joint": [
+          240,
+          4
+        ],
+        "dropout": 0.0,
+        "loss": "hinge",
+        "r1_gamma": 0.0,
+        "orthogonal_beta": 0.0,
+        "optimizer": "adam",
+        "lr": 0.0002,
+        "betas": [
+          0.0,
+          0.9
+        ],
+        "lr_decay": 1.0,
+        "lr_min": 0.0,
+        "momentum_start": 0.5,
+        "momentum_end": 0.7,
+        "n_dis": 2,
+        "batch_size": 128,
+        "budget_updates": 74880,
+        "epochs": 192,
+        "ema_decay": 0.999,
+        "standing_stats_batches": 100,
+        "fd_probe_samples": 2000,
+        "num_classes": 10
+      },
+      "gan2014": {
+        "architecture": "mlp2014",
+        "in_channels": 3,
+        "image_size": 32,
+        "z_dim": 100,
+        "z_distribution": "uniform",
+        "generator_channels": [
+          256,
+          128,
+          64
+        ],
+        "discriminator_channels": [
+          64,
+          128,
+          256
+        ],
+        "conditioning": "concat",
+        "spectral_norm": false,
+        "leaky_slope": 0.1,
+        "init_std": null,
+        "mlp_hidden_z": 200,
+        "mlp_hidden_y": 1000,
+        "mlp_hidden_joint": 1200,
+        "maxout_x": [
+          240,
+          5
+        ],
+        "maxout_y": [
+          50,
+          5
+        ],
+        "maxout_joint": [
+          240,
+          4
+        ],
+        "dropout": 0.5,
+        "loss": "ns",
+        "r1_gamma": 0.0,
+        "orthogonal_beta": 0.0,
+        "optimizer": "sgd",
+        "lr": 0.1,
+        "betas": [
+          0.0,
+          0.9
+        ],
+        "lr_decay": 1.00004,
+        "lr_min": 1e-06,
+        "momentum_start": 0.5,
+        "momentum_end": 0.7,
+        "n_dis": 1,
+        "batch_size": 100,
+        "budget_updates": 74880,
+        "epochs": 192,
+        "ema_decay": 0.0,
+        "standing_stats_batches": 0,
+        "fd_probe_samples": 2000,
+        "num_classes": 10
+      },
+      "likelihood": {
+        "iwae_k": 1000,
+        "chunk_images": 50,
+        "chunk_samples": 100
+      },
+      "gmm": {
+        "components": 10,
+        "em_steps": 100,
+        "variance_floor": 0.0001,
+        "ridge": 1e-06
+      }
+    },
+    "seeds": {
+      "train": 2,
+      "gen": 660294334,
+      "tstr": 166611155,
+      "fit": null
+    },
+    "checkpoint": "checkpoints\\ddpm_unet_latent_s2.pt",
+    "generated_file": "generated\\ddpm_unet_latent-ddim50-w5.0-s2.pt"
+  },
+  "generation": {
+    "generation_seconds": 21.33029030005855,
+    "generation_seconds_per_image": 0.002133029030005855,
+    "generation_batch": 250,
+    "clip_fraction": 0.028104134114583332,
+    "max_abs": 1.5811749696731567,
+    "nonfinite_count": 0,
+    "peak_vram_bytes": 1026193920
+  },
+  "tstr": {
+    "accuracy": 0.5313999652862549,
+    "per_class": [
+      0.5290000438690186,
+      0.7350000143051147,
+      0.5210000276565552,
+      0.42900002002716064,
+      0.3620000183582306,
+      0.4750000238418579,
+      0.6190000176429749,
+      0.6260000467300415,
+      0.42000001668930054,
+      0.5980000495910645
+    ],
+    "confusion": [
+      [
+        529,
+        68,
+        155,
+        41,
+        3,
+        4,
+        20,
+        43,
+        79,
+        58
+      ],
+      [
+        38,
+        735,
+        26,
+        32,
+        4,
+        4,
+        20,
+        21,
+        15,
+        105
+      ],
+      [
+        53,
+        33,
+        521,
+        87,
+        58,
+        71,
+        66,
+        70,
+        9,
+        32
+      ],
+      [
+        18,
+        45,
+        111,
+        429,
+        40,
+        163,
+        54,
+        66,
+        12,
+        62
+      ],
+      [
+        31,
+        25,
+        152,
+        113,
+        362,
+        42,
+        90,
+        157,
+        11,
+        17
+      ],
+      [
+        6,
+        16,
+        116,
+        163,
+        45,
+        475,
+        25,
+        109,
+        10,
+        35
+      ],
+      [
+        2,
+        42,
+        98,
+        100,
+        38,
+        22,
+        619,
+        31,
+        4,
+        44
+      ],
+      [
+        8,
+        27,
+        50,
+        55,
+        41,
+        86,
+        10,
+        626,
+        1,
+        96
+      ],
+      [
+        176,
+        136,
+        91,
+        32,
+        9,
+        5,
+        19,
+        12,
+        420,
+        100
+      ],
+      [
+        36,
+        209,
+        22,
+        26,
+        4,
+        13,
+        30,
+        44,
+        18,
+        598
+      ]
+    ],
+    "train_accuracy": 1.0
+  },
+  "trts": {
+    "accuracy": 0.9914000034332275,
+    "per_class": [
+      1.0,
+      1.0,
+      0.9810000658035278,
+      0.9690000414848328,
+      0.999000072479248,
+      0.968000054359436,
+      1.0,
+      0.9970000386238098,
+      1.0,
+      1.0
+    ],
+    "confusion": [
+      [
+        1000,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        1000,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        4,
+        0,
+        981,
+        6,
+        4,
+        0,
+        5,
+        0,
+        0,
+        0
+      ],
+      [
+        1,
+        0,
+        1,
+        969,
+        2,
+        27,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        1,
+        999,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        2,
+        30,
+        0,
+        968,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1000,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        1,
+        2,
+        0,
+        997,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1000,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1000
+      ]
+    ],
+    "errors": [
+      [
+        2017,
+        2,
+        6
+      ],
+      [
+        2099,
+        2,
+        4
+      ],
+      [
+        2116,
+        2,
+        4
+      ],
+      [
+        2206,
+        2,
+        3
+      ],
+      [
+        2211,
+        2,
+        6
+      ],
+      [
+        2221,
+        2,
+        3
+      ],
+      [
+        2242,
+        2,
+        3
+      ],
+      [
+        2286,
+        2,
+        0
+      ],
+      [
+        2348,
+        2,
+        4
+      ],
+      [
+        2469,
+        2,
+        6
+      ],
+      [
+        2503,
+        2,
+        0
+      ],
+      [
+        2518,
+        2,
+        4
+      ],
+      [
+        2547,
+        2,
+        6
+      ],
+      [
+        2569,
+        2,
+        6
+      ],
+      [
+        2593,
+        2,
+        3
+      ],
+      [
+        2796,
+        2,
+        3
+      ],
+      [
+        2803,
+        2,
+        3
+      ],
+      [
+        2883,
+        2,
+        0
+      ],
+      [
+        2913,
+        2,
+        0
+      ],
+      [
+        3018,
+        3,
+        5
+      ],
+      [
+        3052,
+        3,
+        4
+      ],
+      [
+        3085,
+        3,
+        5
+      ],
+      [
+        3106,
+        3,
+        5
+      ],
+      [
+        3174,
+        3,
+        5
+      ],
+      [
+        3241,
+        3,
+        4
+      ],
+      [
+        3306,
+        3,
+        5
+      ],
+      [
+        3315,
+        3,
+        5
+      ],
+      [
+        3321,
+        3,
+        5
+      ],
+      [
+        3335,
+        3,
+        5
+      ],
+      [
+        3418,
+        3,
+        5
+      ],
+      [
+        3432,
+        3,
+        5
+      ],
+      [
+        3604,
+        3,
+        5
+      ],
+      [
+        3608,
+        3,
+        5
+      ],
+      [
+        3635,
+        3,
+        2
+      ],
+      [
+        3639,
+        3,
+        5
+      ],
+      [
+        3663,
+        3,
+        5
+      ],
+      [
+        3675,
+        3,
+        5
+      ],
+      [
+        3681,
+        3,
+        5
+      ],
+      [
+        3729,
+        3,
+        5
+      ],
+      [
+        3755,
+        3,
+        5
+      ],
+      [
+        3773,
+        3,
+        5
+      ],
+      [
+        3796,
+        3,
+        5
+      ],
+      [
+        3803,
+        3,
+        5
+      ],
+      [
+        3829,
+        3,
+        5
+      ],
+      [
+        3834,
+        3,
+        5
+      ],
+      [
+        3842,
+        3,
+        5
+      ],
+      [
+        3952,
+        3,
+        5
+      ],
+      [
+        3959,
+        3,
+        5
+      ]
+    ]
+  },
+  "features": {
+    "fd": 19.047088284893107,
+    "prdc": {
+      "precision": 0.9512,
+      "recall": 0.3729,
+      "density": 1.8767800000000001,
+      "coverage": 0.7449,
+      "k": 5,
+      "per_class": {
+        "precision": [
+          0.993,
+          0.904,
+          0.968,
+          0.921,
+          0.989,
+          0.935,
+          0.972,
+          0.9460000000000001,
+          0.988,
+          0.896
+        ],
+        "recall": [
+          0.222,
+          0.579,
+          0.246,
+          0.356,
+          0.14300000000000002,
+          0.454,
+          0.311,
+          0.624,
+          0.168,
+          0.626
+        ],
+        "density": [
+          2.6926,
+          1.0892,
+          3.037,
+          1.4120000000000001,
+          2.6100000000000003,
+          1.3176,
+          1.888,
+          1.3784,
+          2.0636,
+          1.2794
+        ],
+        "coverage": [
+          0.782,
+          0.793,
+          0.802,
+          0.788,
+          0.752,
+          0.709,
+          0.798,
+          0.609,
+          0.677,
+          0.739
+        ]
+      },
+      "labels_source": "conditioning"
+    }
+  },
+  "memorization": {
+    "tau": 4.184998656309152,
+    "mem_rate": 0.028300000000000002,
+    "min_dist": 2.133942289708797,
+    "median_dist": 8.757026532033535,
+    "hist": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      7,
+      11,
+      26,
+      67,
+      76,
+      134,
+      148,
+      222,
+      256,
+      290,
+      268,
+      289,
+      286,
+      318,
+      328,
+      358,
+      301,
+      308,
+      262,
+      260,
+      230,
+      180,
+      188,
+      181,
+      163,
+      202,
+      227,
+      238,
+      273,
+      253,
+      346,
+      352,
+      326,
+      366,
+      323,
+      280,
+      303,
+      257,
+      214,
+      187,
+      144,
+      135,
+      114,
+      92,
+      67,
+      42,
+      28,
+      22,
+      20,
+      9,
+      9,
+      3,
+      8
+    ]
+  },
+  "efficiency": {
+    "params": 12530444,
+    "params_ae": 968859,
+    "params_decoder": 483651,
+    "gflops_forward": 0.227360768,
+    "gflops_decoder": 0.19070976,
+    "nfe": 100,
+    "train_seconds": 1819.5121353000868,
+    "ae_train_seconds": 212.97914750000928,
+    "gen_seconds": 21.33029030005855,
+    "gen_seconds_per_image": 0.002133029030005855
+  }
+}
