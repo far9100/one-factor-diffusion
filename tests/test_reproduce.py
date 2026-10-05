@@ -160,7 +160,12 @@ def test_cifar10_primary_dry_run_lists_the_recipes_of_its_matrix() -> None:
     for probe in ("ddpm_unet_pixel_b2", "ddpm_unet_pixel_b4", "ddpm_dit_pixel_b2"):
         assert f"--model {probe} " not in train and f"跳過 {probe} " not in train, train
     assert "/18 個主資料集網路有紀錄" in train  # Phase 16 不訓練新的網路
-    assert "/156 格有紀錄" in result.stdout  # Phase 13 的 12 格、Phase 14 的 24 格、Phase 15 的 18 格、Phase 16 的 102 格
+    # Phase 13 的 12 格、Phase 14 的 24 格、Phase 15 的 18 格、Phase 16 的 102 格，加上 Phase 17 往後接的
+    from genlab.config import cifar10_primary_profile
+    from genlab.matrix import build_cifar10_primary_matrix
+
+    total = len(build_cifar10_primary_matrix(cifar10_primary_profile().evaluation))
+    assert total >= 156 and f"/{total} 格有紀錄" in result.stdout
 
 
 def test_cifar10_rejects_mnist_only_stages_and_unknown_datasets() -> None:

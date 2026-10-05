@@ -25,6 +25,10 @@
 `t · 1000`。這個 1000 是寫死的常數，**不是** `schedule.num_timesteps`——
 Flow Matching 根本沒有排程，這裡不該有任何東西跟著 T 走（smoke profile 的 T = 50
 也不影響它）。
+
+**二階積分器（Phase 17）。** `heun_sample` 在同一個向量場、同一組均勻的時間格點上把 Euler 換成 Heun：
+每一步在兩端各取一次速度再取平均，所以 N 步是 2N 次網路呼叫，與 Euler 的 2N 步等量。它只拿掉 §1.2 那三件
+「一起換掉的事」裡的積分階數；目標、路徑與均勻格點仍然綁在一起。
 """
 
 from __future__ import annotations
@@ -121,4 +125,56 @@ def euler_sample(
     return x
 
 
-__all__ = ["TIME_SCALE", "euler_sample", "flow_loss"]
+@torch.no_grad()
+def heun_sample(
+    model: ConditionalModel,
+    shape: tuple[int, ...],
+    labels: Tensor,
+    *,
+    steps: int,
+    w: float,
+    generator: torch.Generator,
+    device: torch.device | str,
+    x_init: Tensor | None = None,
+    on_step: Callable[[int, Tensor], None] | None = None,
+) -> Tensor:
+    """從 t = 0 到 t = 1 的 Heun 積分（二階），共 `steps` 步、每步呼叫網路兩次（§4.6，Phase 17）。
+
+    介面與 `euler_sample` 完全相同，`x_init` 與 `on_step(k, x)` 的意思也相同。每一步：
+
+        v₀ = v̂(x, t_k),   x̃ = x + h·v₀,   v₁ = v̂(x̃, t_k + h),   x ← x + (h/2)·(v₀ + v₁),   h = 1/N
+
+    **最後一步也做修正**，所以最後一次取速度在 t = 1，也就是訓練區間 [0, 1) 的閉端。線性路徑在那裡沒有奇異點：
+    x_0 與 x_1 獨立，t = 1 的邊際速度就是 x 本身。這與 Karras 等人的取樣器在 σ = 0 省掉修正不同——那是它的
+    參數化在 σ = 0 發散，不是 Heun 法本身的要求。留著這一次修正，N 步才恰好是 2N 次呼叫，可以與 Euler 的 2N 步對齊。
+
+    `generator` 只用來抽 x_0：Heun 與 Euler 在同一個種子下從同一批雜訊出發，兩者的差只來自積分器。
+    """
+    if steps < 1:
+        raise ValueError(f"步數必須為正，收到 {steps}")
+
+    n = labels.shape[0]
+    x = (
+        torch.randn(shape, generator=generator, device=device, dtype=torch.float32)
+        if x_init is None
+        else x_init.to(device)
+    )
+    if x.shape[0] != n:
+        raise ValueError(f"標籤數 {n} 與初始張量的批次 {x.shape[0]} 不符")
+
+    dt = 1.0 / steps
+    for index in range(steps):
+        # 這一步的兩端：t_k 與 t_k + h。最後一步的右端用 1.0 而不是 steps·dt，免得浮點誤差讓它落在 1 的另一邊。
+        t_start = torch.full((n,), index * dt * TIME_SCALE, device=device, dtype=x.dtype)
+        right = 1.0 if index + 1 == steps else (index + 1) * dt
+        t_end = torch.full((n,), right * TIME_SCALE, device=device, dtype=x.dtype)
+        v_start = guided_prediction(model, x, t_start, labels, w)
+        v_end = guided_prediction(model, x + dt * v_start, t_end, labels, w)
+        x = x + (0.5 * dt) * (v_start + v_end)
+        if on_step is not None:
+            on_step(index + 1, x)
+
+    return x
+
+
+__all__ = ["TIME_SCALE", "euler_sample", "flow_loss", "heun_sample"]

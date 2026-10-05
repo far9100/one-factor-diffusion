@@ -12,10 +12,13 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 import torch
 
-from genlab.diffusion.flow import TIME_SCALE, euler_sample, flow_loss
+from genlab.diffusion.flow import TIME_SCALE, euler_sample, flow_loss, heun_sample
+from genlab.matrix import Cell
 
 
 class _ConstantVelocity:
@@ -254,3 +257,110 @@ def test_loss_is_deterministic_given_the_same_generator_seed() -> None:
     c = flow_loss(_Linear(), x1, labels, torch.Generator().manual_seed(2))
     assert float(a) == float(b)
     assert float(a) != float(c)
+
+
+# --------------------------------------------------------------------------------------
+# Heun（Phase 17，plan.md §4.6）
+# --------------------------------------------------------------------------------------
+#
+# 上面的 `_Oracle` 在 t = 1 會除以零，而 Heun 最後一步的修正正好在 t = 1 取速度，所以這裡用自己的解析速度場。
+
+
+class _Field:
+    """解析的速度場 v(x, t)，t 以 [0, 1] 計；記下每次呼叫的時間與看到的列數。"""
+
+    null_label_index = 10
+
+    def __init__(self, fn) -> None:  # noqa: ANN001
+        self.fn = fn
+        self.calls = 0
+        self.rows = 0
+        self.times: list[float] = []
+
+    def __call__(self, x: torch.Tensor, t: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        self.calls += 1
+        self.rows += x.shape[0]
+        self.times.append(float(t.reshape(-1)[0]))
+        unit = (t.double() / TIME_SCALE).view(-1, *([1] * (x.dim() - 1)))
+        return self.fn(x.double(), unit).to(x.dtype)
+
+
+_SHAPE = (4, 1, 2, 2)
+_LABELS = torch.arange(4)
+
+
+def _run(sampler, field: _Field, steps: int, w: float = 1.0, seed: int = 7) -> torch.Tensor:  # noqa: ANN001
+    return sampler(field, _SHAPE, _LABELS, steps=steps, w=w, generator=torch.Generator().manual_seed(seed), device="cpu")
+
+
+def _x0(seed: int = 7) -> torch.Tensor:
+    return torch.randn(_SHAPE, generator=torch.Generator().manual_seed(seed))
+
+
+@pytest.mark.parametrize("steps", [1, 3, 8])
+def test_heun_is_exact_where_the_velocity_is_linear_in_time_and_euler_is_not(steps: int) -> None:
+    """v = a + b·t：真解是 x_0 + a + b/2。梯形法則對 t 的一次式沒有誤差，Euler 在每一步的起點取值，少算 b/(2N)。"""
+    a, b = 0.7, 3.0
+    exact = _x0() + a + b / 2
+    heun = _run(heun_sample, _Field(lambda x, t: (a + b * t).expand_as(x)), steps)
+    euler = _run(euler_sample, _Field(lambda x, t: (a + b * t).expand_as(x)), steps)
+    assert torch.allclose(heun, exact, atol=1e-5)
+    assert torch.allclose(euler - exact, torch.full(_SHAPE, -b / (2 * steps)), atol=1e-5)
+
+
+def test_heun_is_second_order_where_the_velocity_is_linear_in_x() -> None:
+    """v = λx：Heun 每一步乘 1 + λh + (λh)²/2，所以 N 步的結果有閉合式；步長減半，對真解 e^λ·x_0 的誤差約變四分之一。"""
+    lam = -1.5
+    x0 = _x0().double()
+
+    def error(sampler, steps: int) -> float:  # noqa: ANN001
+        return float((_run(sampler, _Field(lambda x, t: lam * x), steps).double() - math.exp(lam) * x0).abs().max())
+
+    steps = 8
+    h = 1.0 / steps
+    closed_form = (1 + lam * h + (lam * h) ** 2 / 2) ** steps * x0
+    assert torch.allclose(_run(heun_sample, _Field(lambda x, t: lam * x), steps).double(), closed_form, atol=1e-5)
+    heun = [error(heun_sample, n) for n in (8, 16, 32)]
+    euler = [error(euler_sample, n) for n in (8, 16, 32)]
+    assert 3.5 < heun[0] / heun[1] < 4.6 and 3.5 < heun[1] / heun[2] < 4.6  # 二階
+    assert 1.8 < euler[0] / euler[1] < 2.2  # 一階
+    assert heun[0] < euler[2]  # 8 步的 Heun 已經比 32 步的 Euler 準
+
+
+@pytest.mark.parametrize("w", [1.0, 2.0])
+def test_heun_calls_the_network_twice_per_step_and_its_cell_says_so(w: float) -> None:
+    """N 步是 2N 次呼叫（最後一步也做修正），w ≠ 1 時每次呼叫是兩倍的列；`Cell.nfe` 記的是同一個數（§4.6）。"""
+    steps = 5
+    field = _Field(lambda x, t: 0.0 * x)
+    _run(heun_sample, field, steps, w=w)
+    assert field.calls == 2 * steps
+    rows_per_image = field.rows / _SHAPE[0]
+    assert rows_per_image == Cell("fm_unet_pixel", "heun", steps, w, 0).nfe
+    # 相同 NFE 的 Euler 是兩倍的步數
+    assert Cell("fm_unet_pixel", "euler", 2 * steps, w, 0).nfe == rows_per_image
+    # 時間：每一步的兩端；最後一次恰好是 t = 1（訓練區間的閉端），不是 1 的另一邊
+    expected = [k / steps * TIME_SCALE for step in range(steps) for k in (step, step + 1)]
+    assert field.times == pytest.approx(expected)
+    assert field.times[-1] == TIME_SCALE
+
+
+def test_heun_starts_from_the_same_noise_as_euler() -> None:
+    """零速度場下兩個取樣器回傳的就是 x_0：同一個種子給同一批雜訊，而且除了 x_0 之外不再消耗 generator。"""
+    zero = lambda x, t: 0.0 * x  # noqa: E731
+    g_heun, g_euler = torch.Generator().manual_seed(3), torch.Generator().manual_seed(3)
+    heun = heun_sample(_Field(zero), _SHAPE, _LABELS, steps=4, w=2.0, generator=g_heun, device="cpu")
+    euler = euler_sample(_Field(zero), _SHAPE, _LABELS, steps=8, w=2.0, generator=g_euler, device="cpu")
+    assert torch.equal(heun, euler)
+    assert torch.equal(torch.randn(3, generator=g_heun), torch.randn(3, generator=g_euler))
+
+
+def test_heun_reports_completed_steps_and_rejects_bad_arguments() -> None:
+    seen: list[int] = []
+    heun_sample(_Field(lambda x, t: 0.0 * x), _SHAPE, _LABELS, steps=3, w=1.0, generator=torch.Generator().manual_seed(0),
+                device="cpu", on_step=lambda k, x: seen.append(k))
+    assert seen == [1, 2, 3]
+    with pytest.raises(ValueError):
+        _run(heun_sample, _Field(lambda x, t: 0.0 * x), 0)
+    with pytest.raises(ValueError):
+        heun_sample(_Field(lambda x, t: 0.0 * x), _SHAPE, torch.arange(3), steps=2, w=1.0,
+                    generator=torch.Generator().manual_seed(0), device="cpu", x_init=torch.zeros(_SHAPE))

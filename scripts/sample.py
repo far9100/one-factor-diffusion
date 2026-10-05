@@ -36,7 +36,7 @@ def main() -> int:
     # 網路由登錄表依 --model 建（§4.8）；checkpoint 的路徑仍由使用者給，冒煙與正式的都能看。
     parser.add_argument("--model", default="ddpm_unet_pixel", choices=list(DIFFUSION_MODELS))
     parser.add_argument("--sampler", default="ancestral", choices=list(DIFFUSION_SAMPLERS))
-    parser.add_argument("--steps", type=int, default=None, help="預設：ancestral 用協定的 T，ddim 與 euler 用 50")
+    parser.add_argument("--steps", type=int, default=None, help="預設：ancestral 用協定的 T，其餘取樣器用 50")
     parser.add_argument("--w", type=float, default=2.0)
     parser.add_argument("--out", default=None, help="輸出路徑；未給則放在 samples/ 下")
     parser.add_argument("--smoke", action="store_true")
@@ -63,6 +63,9 @@ def main() -> int:
         )
 
     spec = registry.spec(args.model)
+    if args.sampler not in spec.samplers:
+        # `diffusion_sampler` 只看取樣器的名字：ε 模型配 euler 或 heun 會把 ε 當成速度去積分，圖照樣畫得出來。
+        raise ValueError(f"模型 {args.model} 沒有取樣器 {args.sampler!r}（§4.8 允許的是 {spec.samplers}）")
     model = load_ema_model(registry.build_network(args.model, profile), args.checkpoint, device)
     # 潛空間模型的取樣器輸出是潛碼，要先解碼回像素（§4.6）。
     wrapper = registry.load_autoencoder(profile, args.smoke, device) if spec.space == "latent" else None

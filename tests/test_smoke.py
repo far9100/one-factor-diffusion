@@ -412,6 +412,37 @@ def test_flow_matching_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) 
     assert float(times.min()) == 0.0 and float(times.max()) < 1000.0
     assert sorted(set(float(v) for v in times)) == [0.0, 250.0, 500.0, 750.0]
 
+    # --- Phase 17：同一組權重上的 Heun（§4.6）。走評估用的同一個派工，確認新取樣器接得上整條流程 ---
+    from genlab import registry
+
+    heun_cell = Cell("fm_unet_pixel", "heun", cell.steps // 2, cell.w, 0)
+    assert heun_cell.axis == "B" and heun_cell.nfe == cell.nfe  # 步數減半、每步兩次呼叫，NFE 與 Euler 相同
+    assert heun_cell.gen_seed == cell.gen_seed  # 同一批初始雜訊，兩者是配對的
+    heun_images, _, heun_generation = generate_set(
+        registry.diffusion_sampler(heun_cell, model, None),
+        sample_shape=(profile.unet.in_channels, 28, 28),
+        n_per_class=profile.evaluation.images_per_class,
+        batch_size=profile.evaluation.generation_batch,
+        gen_seed=heun_cell.gen_seed,
+        w=heun_cell.w,
+        device=device,
+    )
+    assert heun_images.shape == images.shape and heun_images.dtype == torch.uint8
+    assert heun_generation["nonfinite_count"] == 0, "Heun 積分發散"
+    assert not torch.equal(heun_images, images)  # 真的是另一個積分器，不是又跑了一次 Euler
+
+    seen.clear()
+    monkeypatch.setattr(type(model), "forward", spy)
+    registry.diffusion_sampler(Cell("fm_unet_pixel", "heun", 4, cell.w, 0), model, None)(
+        shape=(4, profile.unet.in_channels, 28, 28), labels=torch.arange(4), w=cell.w,
+        generator=torch.Generator().manual_seed(0), device=device,
+    )
+    monkeypatch.undo()
+    heun_times = torch.cat([t.reshape(-1) for t in seen])
+    assert len(seen) == 8, "Heun 四步應該呼叫網路八次"
+    # 每一步的兩端都取一次；最後一次在 t = 1，也就是嵌入收到 1000.0（Euler 永遠到不了這一點）
+    assert sorted(set(float(v) for v in heun_times)) == [0.0, 250.0, 500.0, 750.0, 1000.0]
+
     # --- 評估：與其他軸向走完全相同的介面 ---
     judge, _ = train_classifier(
         train_split, epochs=profile.judge.epochs, lr=profile.judge.lr,

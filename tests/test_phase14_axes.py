@@ -70,8 +70,11 @@ def test_euler1000_costs_one_or_two_thousand_network_calls(primary_dir) -> None:
 
 
 def test_only_the_euler1000_ids_are_new_to_cifar10(primary_dir) -> None:
-    """其餘的 id（Phase 15 加的 18 個也是）都在 Phase 12 的研究矩陣裡（預算與 judge 不同，所以主資料集自成一個目錄）；Euler-1000 是新的。"""
-    primary = {c.cell_id for c in build_cifar10_primary_matrix(get_profile(False).evaluation)}
+    """其餘的 id（Phase 15 加的 18 個也是）都在 Phase 12 的研究矩陣裡（預算與 judge 不同，所以主資料集自成一個目錄）；Euler-1000 是新的。
+
+    這句話說的是 Phase 13 到 16 的 156 格；Phase 17 往後接的格位（Heun、組合配方）本來就不在 Phase 12 的版面裡。
+    """
+    primary = {c.cell_id for c in build_cifar10_primary_matrix(get_profile(False).evaluation)[:156]}
     study = {c.cell_id for c in build_cifar10_study_matrix(cifar10_profile(2, 12).evaluation)}
     assert primary - study == {f"fm_unet_pixel-euler1000-w{w}-s{s}" for w in ("1.0", "2.0") for s in TRAIN_SEEDS}
 

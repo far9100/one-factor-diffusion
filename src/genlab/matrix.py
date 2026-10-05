@@ -30,7 +30,10 @@ DIFFUSION_MODELS = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent", "ddp
 PHASE8_MODELS = ("cvae_bern_pixel", "cgan_sn_pixel", "cgan_mlp2014_pixel", "ae_prior_latent")
 MODELS = DIFFUSION_MODELS + PHASE8_MODELS
 
-DIFFUSION_SAMPLERS = ("ancestral", "ddim", "euler")
+# `heun` 是 Phase 17 加的（§4.6）：Flow Matching 權重上的二階積分器，每步呼叫網路兩次。
+DIFFUSION_SAMPLERS = ("ancestral", "ddim", "euler", "heun")
+# 每步的網路呼叫次數（§4.6 的 NFE 公式）；沒列的取樣器是一次。`Cell.nfe` 是全專案 NFE 的唯一來源。
+MODEL_CALLS_PER_STEP = {"heun": 2}
 # 一次前向的取樣器（§4.6）：NFE 恆為 1，cell id 裡的 steps 固定寫 1。
 ONE_SHOT_SAMPLERS = ("prior", "gauss", "gmm", "direct")
 SAMPLERS = DIFFUSION_SAMPLERS + ONE_SHOT_SAMPLERS
@@ -43,6 +46,7 @@ KNOB_BY_SAMPLER = {
     "ancestral": "w",
     "ddim": "w",
     "euler": "w",
+    "heun": "w",
     "prior": "tau",
     "gauss": "tau",
     "gmm": "tau",
@@ -77,6 +81,8 @@ AXIS_BY_MODEL_SAMPLER = {
     # Phase 11（§4.8）：先導的四個擴散列共用 50 步——潛空間與 DiT 的權重也走 DDIM。軸向仍由「換了什麼」決定。
     ("ddpm_unet_latent", "ddim"): "C",
     ("ddpm_dit_pixel", "ddim"): "D",
+    # Phase 17（§4.8）：同一組 Flow Matching 權重換成二階積分器，仍是軸向 B 裡的比較。
+    ("fm_unet_pixel", "heun"): "B",
 }
 
 
@@ -342,11 +348,11 @@ class Cell:
 
         w = 1 就是純條件生成，conditional 與 unconditional 的組合會化簡成
         conditional 本身，所以那一次雙倍前向可以省掉（§4.2）。一次前向的取樣器
-        沒有 guidance，NFE 恆為 1（§4.6）。
+        沒有 guidance，NFE 恆為 1（§4.6）。Heun 每步在兩端各取一次速度，再乘 2（Phase 17）。
         """
         if self.sampler in ONE_SHOT_SAMPLERS:
             return 1
-        return self.steps * (2 if self.w != 1.0 else 1)
+        return self.steps * MODEL_CALLS_PER_STEP.get(self.sampler, 1) * (2 if self.w != 1.0 else 1)
 
 
 def parse_cell_id(cell_id: str) -> Cell:
@@ -471,6 +477,9 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
     （w_grid 裡 1 與 w_main 以外的值；1000 步的取樣器不掃 w）、基準權重的 DDIM 與 Flow Matching 的 Euler 在 50 以外的步數
     （w_main）、E 的 τ 網格與 `gmm` 取樣器、F 的 ψ 網格、C-link 的三個先驗。這些格位不需要任何新的網路。
     補完之後這張表就是 Phase 12 研究矩陣的 150 格（同樣的 id）加上 Phase 14 的 Euler-1000 六格。
+
+    Phase 17 在這 156 格之後再往後接（§4.9 Phase 17）：Flow Matching 權重上的 Heun 12 格與 w = 1 的對照 9 格
+    （`_phase17_integrator_cells`）。前 156 個 id 與位置不動。
     """
     cfg = evaluation if evaluation is not None else get_profile(False).evaluation
     long_steps = cfg.ancestral_steps  # 協定是 T = 1000；冒煙設定的 T 較小，Flow Matching 的 Euler 跟著用同一個步數
@@ -524,6 +533,30 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
     for train_seed in TRAIN_SEEDS:
         for sampler in ("prior", "gauss", "gmm"):
             cells.append(Cell.of("ae_prior_latent", sampler, 1, "tau", cfg.tau_main, train_seed))
+
+    cells.extend(_phase17_integrator_cells(cfg))
+    return cells
+
+
+def _phase17_integrator_cells(cfg: EvalConfig) -> list[Cell]:
+    """Phase 17 的 A（plan.md §6）：Flow Matching 權重上的 Heun，以及 w = 1 的對照；不需要任何新的網路。
+
+    Heun 的步數是步數網格各值的一半：每步兩次呼叫，所以每一格的 NFE 與一個既有的 Euler 格位、一個既有的 DDIM 格位相同
+    （§4.9 Phase 17 第 1 點）。對照是 NFE 最少的那一點在 w = 1 上的三個取樣器，回答「少步數的差距在沒有引導時還在不在」。
+    """
+    cells: list[Cell] = []
+    heun_steps = tuple(dict.fromkeys(max(steps // 2, 1) for steps in cfg.step_grid))
+    for steps in heun_steps:
+        for train_seed in TRAIN_SEEDS:
+            cells.append(Cell("fm_unet_pixel", "heun", steps, cfg.w_main, train_seed))
+    fewest = min(cfg.step_grid)
+    for model, sampler, steps in (
+        ("ddpm_unet_pixel", "ddim", fewest),
+        ("fm_unet_pixel", "euler", fewest),
+        ("fm_unet_pixel", "heun", max(fewest // 2, 1)),
+    ):
+        for train_seed in TRAIN_SEEDS:
+            cells.append(Cell(model, sampler, steps, 1.0, train_seed))
     return cells
 
 
@@ -719,6 +752,7 @@ __all__ = [
     "E_LIK_VARIANTS",
     "KNOBS",
     "KNOB_BY_SAMPLER",
+    "MODEL_CALLS_PER_STEP",
     "MODELS",
     "ONE_SHOT_SAMPLERS",
     "PHASE8_MODELS",

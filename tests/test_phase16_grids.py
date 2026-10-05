@@ -28,6 +28,9 @@ W_GRID_CONFIGURATIONS = (
     ("ddpm_unet_pixel", "ddim"), ("fm_unet_pixel", "euler"), ("ddpm_unet_latent", "ddim"), ("ddpm_dit_pixel", "ddim"),
 )
 
+# Phase 13 到 16 的格位佔矩陣的前 156 個位置；之後的期只往後接（plan.md §6）
+PHASE16_END = 156
+
 # Phase 16 的 102 個 id，照它們在矩陣裡的位置
 PHASE16_IDS = (
     [f"{model}-{sampler}50-w{w}-s{seed}"
@@ -66,9 +69,10 @@ def test_the_first_fifty_four_cells_are_those_of_phases_13_to_15(primary_dir) ->
 def test_phase16_appends_the_grids(primary_dir) -> None:
     """§6 的 Phase 16 表：四個擴散設定的 w 網格、A 與 B 的步數網格、E 的 τ 網格與 gmm、F 的 ψ 網格、C-link。"""
     cells = build_cifar10_primary_matrix(get_profile(False).evaluation)
-    assert len(cells) == 156 == len(build_matrix(get_profile(False).evaluation))
-    assert len({c.cell_id for c in cells}) == 156  # 沒有任何一個旋鈕值被列了兩次
-    added = cells[54:]
+    assert [c.cell_id for c in cells] == [c.cell_id for c in build_matrix(get_profile(False).evaluation)]
+    assert len({c.cell_id for c in cells}) == len(cells)  # 沒有任何一個旋鈕值被列了兩次
+    added = cells[54:PHASE16_END]  # Phase 17 的格位接在第 156 格之後（tests/test_phase17_followups.py）
+    assert len(cells) >= PHASE16_END and len(added) == 102
     assert [c.cell_id for c in added] == PHASE16_IDS
     axes = {(c.model, c.sampler): c.axis for c in added}
     assert axes == {
@@ -84,7 +88,7 @@ def test_phase16_appends_the_grids(primary_dir) -> None:
 
 def test_the_primary_matrix_is_the_phase12_layout_plus_euler1000(primary_dir) -> None:
     """補完之後：Phase 12 研究矩陣的 150 個 id 全部都在，多出來的只有 Phase 14 的 Euler-1000 六格。"""
-    primary = {c.cell_id for c in build_cifar10_primary_matrix(get_profile(False).evaluation)}
+    primary = {c.cell_id for c in build_cifar10_primary_matrix(get_profile(False).evaluation)[:PHASE16_END]}
     study = {c.cell_id for c in build_cifar10_study_matrix(cifar10_profile(2, 12).evaluation)}
     assert len(study) == 150 and study <= primary
     assert primary - study == {f"fm_unet_pixel-euler1000-w{w}-s{s}" for w in ("1.0", "2.0") for s in TRAIN_SEEDS}
@@ -161,10 +165,10 @@ def test_f9_and_f10_draw_the_knob_grids_of_both_families(primary_dir) -> None:
 
 
 def test_the_grids_do_not_enter_the_main_table(primary_dir) -> None:
-    """156 格都在時主表仍是十列、每列三個種子：選格位靠 (模型, 取樣器, 步數, 旋鈕值)，網格的格位一格都不會被算進去。"""
+    """整個矩陣都在時主表仍是十列、每列三個種子：選格位靠 (模型, 取樣器, 步數, 旋鈕值)，網格與 Phase 17 的格位一格都不會被算進去。"""
     aggregate = load_script("aggregate")
     cells = _all_cells(primary_dir)
-    assert len(cells) == 156
+    assert len(cells) == len(build_cifar10_primary_matrix(get_profile(False).evaluation)) >= PHASE16_END
     text = aggregate.write_study_main_table(cells, get_profile(False))[0].read_text(encoding="utf-8")
     main = text[:text.index("## 參考列")]
     unsharpened = text[text.index("## 未銳利化操作點"):text.index("## 可分辨的差距")]
