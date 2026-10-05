@@ -28,7 +28,8 @@ Flow Matching 根本沒有排程，這裡不該有任何東西跟著 T 走（smo
 
 **二階積分器（Phase 17）。** `heun_sample` 在同一個向量場、同一組均勻的時間格點上把 Euler 換成 Heun：
 每一步在兩端各取一次速度再取平均，所以 N 步是 2N 次網路呼叫，與 Euler 的 2N 步等量。它只拿掉 §1.2 那三件
-「一起換掉的事」裡的積分階數；目標、路徑與均勻格點仍然綁在一起。
+「一起換掉的事」裡的積分階數；目標、路徑與均勻格點仍然綁在一起。Heun 最後一步的修正落在 t = 1，在那裡會留下雜訊
+（見 `heun_sample` 的說明）；`midpoint_sample` 是 plan.md §4.6 寫明的備案，第二次取速度在每一步的中間，不碰 t = 1。
 """
 
 from __future__ import annotations
@@ -180,4 +181,52 @@ def heun_sample(
     return x
 
 
-__all__ = ["TIME_SCALE", "euler_sample", "flow_loss", "heun_sample"]
+@torch.no_grad()
+def midpoint_sample(
+    model: ConditionalModel,
+    shape: tuple[int, ...],
+    labels: Tensor,
+    *,
+    steps: int,
+    w: float,
+    generator: torch.Generator,
+    device: torch.device | str,
+    x_init: Tensor | None = None,
+    on_step: Callable[[int, Tensor], None] | None = None,
+) -> Tensor:
+    """從 t = 0 到 t = 1 的顯式中點法（二階），共 `steps` 步、每步呼叫網路兩次（§4.6，Phase 17 的備案）。
+
+    介面與 `euler_sample`、`heun_sample` 相同。每一步：
+
+        v₀ = v̂(x, t_k),   x_mid = x + (h/2)·v₀,   x ← x + h·v̂(x_mid, t_k + h/2),   h = 1/N
+
+    第二次取速度在這一步的中間，所以最大的 t 是 1 − h/2：**永遠不在 t = 1 取速度**。這是它與 Heun 的差別所在——
+    速度場 (D(x, t) − x)/(1 − t) 在 t → 1 變硬，Heun 最後一步的修正落在那裡，會在影像裡留下與步長成正比的初始雜訊；
+    中點法對「殘留雜訊線性衰減」這個模型是精確的（與 Euler 一樣恰好落在去噪後的影像上），同時保有二階的精度。
+    N 步同樣是 2N 次呼叫，與 Euler 的 2N 步等量。`generator` 只用來抽 x_0。
+    """
+    if steps < 1:
+        raise ValueError(f"步數必須為正，收到 {steps}")
+
+    n = labels.shape[0]
+    x = (
+        torch.randn(shape, generator=generator, device=device, dtype=torch.float32)
+        if x_init is None
+        else x_init.to(device)
+    )
+    if x.shape[0] != n:
+        raise ValueError(f"標籤數 {n} 與初始張量的批次 {x.shape[0]} 不符")
+
+    dt = 1.0 / steps
+    for index in range(steps):
+        t_start = torch.full((n,), index * dt * TIME_SCALE, device=device, dtype=x.dtype)
+        t_middle = torch.full((n,), (index + 0.5) * dt * TIME_SCALE, device=device, dtype=x.dtype)
+        v_start = guided_prediction(model, x, t_start, labels, w)
+        x = x + dt * guided_prediction(model, x + (0.5 * dt) * v_start, t_middle, labels, w)
+        if on_step is not None:
+            on_step(index + 1, x)
+
+    return x
+
+
+__all__ = ["TIME_SCALE", "euler_sample", "flow_loss", "heun_sample", "midpoint_sample"]

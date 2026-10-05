@@ -17,7 +17,7 @@ import math
 import pytest
 import torch
 
-from genlab.diffusion.flow import TIME_SCALE, euler_sample, flow_loss, heun_sample
+from genlab.diffusion.flow import TIME_SCALE, euler_sample, flow_loss, heun_sample, midpoint_sample
 from genlab.matrix import Cell
 
 
@@ -364,3 +364,72 @@ def test_heun_reports_completed_steps_and_rejects_bad_arguments() -> None:
     with pytest.raises(ValueError):
         heun_sample(_Field(lambda x, t: 0.0 * x), _SHAPE, torch.arange(3), steps=2, w=1.0,
                     generator=torch.Generator().manual_seed(0), device="cpu", x_init=torch.zeros(_SHAPE))
+
+
+# --------------------------------------------------------------------------------------
+# 中點法（Phase 17 的備案，plan.md §4.6）
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("steps", [1, 3, 8])
+def test_midpoint_is_exact_where_the_velocity_is_linear_in_time(steps: int) -> None:
+    """v = a + b·t：中點法則對 t 的一次式沒有誤差，與 Heun 的梯形法則一樣。"""
+    a, b = 0.7, 3.0
+    result = _run(midpoint_sample, _Field(lambda x, t: (a + b * t).expand_as(x)), steps)
+    assert torch.allclose(result, _x0() + a + b / 2, atol=1e-5)
+
+
+def test_midpoint_is_second_order_and_never_looks_at_the_end_of_the_path() -> None:
+    """v = λx 時每一步乘 1 + λh + (λh)²/2（與 Heun 同一個多項式）；第二次取速度在每一步的中間，最大的 t 是 1 − h/2。"""
+    lam, steps = -1.5, 8
+    h = 1.0 / steps
+    x0 = _x0().double()
+    result = _run(midpoint_sample, _Field(lambda x, t: lam * x), steps).double()
+    assert torch.allclose(result, (1 + lam * h + (lam * h) ** 2 / 2) ** steps * x0, atol=1e-5)
+    errors = [float((_run(midpoint_sample, _Field(lambda x, t: lam * x), n).double() - math.exp(lam) * x0).abs().max()) for n in (8, 16, 32)]
+    assert 3.5 < errors[0] / errors[1] < 4.6 and 3.5 < errors[1] / errors[2] < 4.6
+
+    for w in (1.0, 2.0):
+        field = _Field(lambda x, t: 0.0 * x)
+        _run(midpoint_sample, field, 5, w=w)
+        assert field.calls == 10 and field.rows / _SHAPE[0] == Cell("fm_unet_pixel", "midpoint", 5, w, 0).nfe
+        assert field.rows / _SHAPE[0] == Cell("fm_unet_pixel", "heun", 5, w, 0).nfe == Cell("fm_unet_pixel", "euler", 10, w, 0).nfe
+        assert field.times == pytest.approx([k / 10 * TIME_SCALE for k in range(10)])
+        assert max(field.times) == pytest.approx(0.9 * TIME_SCALE) and max(field.times) < TIME_SCALE
+
+
+def test_midpoint_starts_from_the_same_noise_as_euler() -> None:
+    zero = lambda x, t: 0.0 * x  # noqa: E731
+    g_mid, g_euler = torch.Generator().manual_seed(3), torch.Generator().manual_seed(3)
+    mid = midpoint_sample(_Field(zero), _SHAPE, _LABELS, steps=4, w=2.0, generator=g_mid, device="cpu")
+    euler = euler_sample(_Field(zero), _SHAPE, _LABELS, steps=8, w=2.0, generator=g_euler, device="cpu")
+    assert torch.equal(mid, euler)
+    assert torch.equal(torch.randn(3, generator=g_mid), torch.randn(3, generator=g_euler))
+    seen: list[int] = []
+    midpoint_sample(_Field(zero), _SHAPE, _LABELS, steps=3, w=1.0, generator=torch.Generator().manual_seed(0), device="cpu",
+                    on_step=lambda k, x: seen.append(k))
+    assert seen == [1, 2, 3]
+    with pytest.raises(ValueError):
+        _run(midpoint_sample, _Field(zero), 0)
+
+
+@pytest.mark.parametrize("steps", [2, 5])
+def test_the_end_of_the_path_is_stiff_and_only_heun_evaluates_there(steps: int) -> None:
+    """為什麼 Heun 在少步數時差：路徑終點的速度場不是平滑的（CHANGELOG 2026-10-06-02）。
+
+    理想的去噪器 D 之下，速度場是 (D − x)/(1 − t)：殘留的雜訊隨 1 − t 線性衰減，對 x 的依賴在 t → 1 無限變硬。
+    在 t = 1 本身，一張沒有雜訊的影像對應的邊際速度是 x（x_0 與它無關）——訓練好的網路在那裡回傳的也接近這個值，
+    而不是軌跡的斜率 D − x_0。Euler 與中點法從不在 t = 1 取速度，對這個模型都精確地落在 D；
+    Heun 最後一步的修正取到 t = 1 的那個值，結果是 D + (h/2)·x_0：影像裡留下與步長成正比的初始雜訊。
+    """
+    target = torch.full(_SHAPE, 0.3, dtype=torch.float64)
+
+    def field(x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        return torch.where(t >= 1.0, x, (target - x) / (1.0 - t).clamp_min(1e-12))
+
+    x0 = _x0().double()
+    assert torch.allclose(_run(euler_sample, _Field(field), steps).double(), target, atol=1e-5)
+    assert torch.allclose(_run(midpoint_sample, _Field(field), steps).double(), target, atol=1e-5)
+    heun = _run(heun_sample, _Field(field), steps).double()
+    assert torch.allclose(heun, target + (0.5 / steps) * x0, atol=1e-5)
+    assert not torch.allclose(heun, target, atol=1e-3)

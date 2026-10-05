@@ -443,6 +443,31 @@ def test_flow_matching_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) 
     # 每一步的兩端都取一次；最後一次在 t = 1，也就是嵌入收到 1000.0（Euler 永遠到不了這一點）
     assert sorted(set(float(v) for v in heun_times)) == [0.0, 250.0, 500.0, 750.0, 1000.0]
 
+    # --- 中點法（Heun 的備案）：同樣每步兩次呼叫、NFE 相同，但第二次取速度在每一步的中間，永遠到不了 t = 1 ---
+    midpoint_cell = Cell("fm_unet_pixel", "midpoint", cell.steps // 2, cell.w, 0)
+    assert midpoint_cell.axis == "B" and midpoint_cell.nfe == cell.nfe == heun_cell.nfe and midpoint_cell.gen_seed == cell.gen_seed
+    midpoint_images, _, midpoint_generation = generate_set(
+        registry.diffusion_sampler(midpoint_cell, model, None),
+        sample_shape=(profile.unet.in_channels, 28, 28),
+        n_per_class=profile.evaluation.images_per_class,
+        batch_size=profile.evaluation.generation_batch,
+        gen_seed=midpoint_cell.gen_seed,
+        w=midpoint_cell.w,
+        device=device,
+    )
+    assert midpoint_images.shape == images.shape and midpoint_generation["nonfinite_count"] == 0
+    assert not torch.equal(midpoint_images, heun_images) and not torch.equal(midpoint_images, images)
+    seen.clear()
+    monkeypatch.setattr(type(model), "forward", spy)
+    registry.diffusion_sampler(Cell("fm_unet_pixel", "midpoint", 4, cell.w, 0), model, None)(
+        shape=(4, profile.unet.in_channels, 28, 28), labels=torch.arange(4), w=cell.w,
+        generator=torch.Generator().manual_seed(0), device=device,
+    )
+    monkeypatch.undo()
+    midpoint_times = torch.cat([t.reshape(-1) for t in seen])
+    assert len(seen) == 8
+    assert sorted(set(float(v) for v in midpoint_times)) == [0.0, 125.0, 250.0, 375.0, 500.0, 625.0, 750.0, 875.0]
+
     # --- 評估：與其他軸向走完全相同的介面 ---
     judge, _ = train_classifier(
         train_split, epochs=profile.judge.epochs, lr=profile.judge.lr,

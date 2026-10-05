@@ -58,7 +58,7 @@ def test_phase17_appends_the_integrator_cells(primary_dir) -> None:  # noqa: F81
         ("fm_unet_pixel", "heun"): "B", ("fm_unet_pixel", "euler"): "B", ("ddpm_unet_pixel", "ddim"): "A",
     }
     by_id = {c.cell_id: c for c in cells}
-    assert MODEL_CALLS_PER_STEP == {"heun": 2}
+    assert MODEL_CALLS_PER_STEP == {"heun": 2, "midpoint": 2}
     for heun_steps in (5, 10, 25, 50):
         nfe = by_id[f"fm_unet_pixel-heun{heun_steps}-w2.0-s0"].nfe
         assert nfe == 4 * heun_steps
@@ -79,7 +79,7 @@ def test_no_other_matrix_gains_a_heun_cell() -> None:
         (build_cifar10_study_matrix(cifar10_profile(2, 12).evaluation), 150),
     ):
         assert len(cells) == count
-        assert not any(c.sampler == "heun" for c in cells)
+        assert not any(c.sampler in ("heun", "midpoint") for c in cells)
 
 
 def test_the_contrast_threshold_reduces_to_the_mrd() -> None:
@@ -123,6 +123,7 @@ def _write_integrator_cells(directory, *, heun_lift: float) -> None:
 
     w = 2：DDIM 在 NFE 20／40／100／200 是 0.62／0.66／0.68／0.69，Euler 在 NFE 20 低 2 pp、其餘相同；
     Heun 在 NFE 20 比 Euler 高 `heun_lift`（逐種子差一點，配對差才有標準差），其餘與 Euler 相同。
+    中點法在每個 NFE 都與 DDIM 相同（NFE 20 上逐種子差一點），所以它在 NFE 20 比 Euler 高 2 pp：依準則是「補上」。
     """
     ddim = {20: 0.62, 40: 0.66, 100: 0.68, 200: 0.69}
     jitter = (-0.0005, 0.0, 0.0005)
@@ -130,13 +131,15 @@ def _write_integrator_cells(directory, *, heun_lift: float) -> None:
         seed_term = 0.004 * cell.train_seed
         tstr = 0.60 + 0.006 * cell.train_seed
         if cell.w == 2.0 and cell.nfe in ddim and (cell.model, cell.sampler) in (
-            ("ddpm_unet_pixel", "ddim"), ("fm_unet_pixel", "euler"), ("fm_unet_pixel", "heun"),
+            ("ddpm_unet_pixel", "ddim"), ("fm_unet_pixel", "euler"), ("fm_unet_pixel", "heun"), ("fm_unet_pixel", "midpoint"),
         ):
             euler = ddim[cell.nfe] - (0.02 if cell.nfe == 20 else 0.0)
             if cell.sampler == "ddim":
                 tstr = ddim[cell.nfe] + seed_term
             elif cell.sampler == "euler":
                 tstr = euler + seed_term
+            elif cell.sampler == "midpoint":
+                tstr = ddim[cell.nfe] + seed_term + (jitter[cell.train_seed] if cell.nfe == 20 else 0.0)
             else:
                 tstr = euler + seed_term + (heun_lift + jitter[cell.train_seed] if cell.nfe == 20 else 0.0)
         _write_cell(directory, cell, tstr=tstr)
@@ -149,30 +152,40 @@ def test_the_integrator_table_states_the_outcome(primary_dir, heun_lift: float, 
     _write_integrator_cells(primary_dir, heun_lift=heun_lift)
     cells = aggregate.load_cells()
     summary = aggregate.integrator_summary(cells, 2.0)
-    tstr = summary["metrics"]["TSTR (pp)"]
-    assert summary["nfe"] == [20, 40, 100, 200] and summary["primary_nfe"] == 20 and summary["check_nfe"] == 200
-    assert tstr["points"][20]["euler_minus_ddim"] == pytest.approx(-2.0)
-    assert tstr["points"][20]["heun_minus_euler"] == pytest.approx(100 * heun_lift)
+    heun = summary["samplers"]["Heun"]
+    tstr = heun["metrics"]["TSTR (pp)"]
+    assert summary["nfe"] == [20, 40, 100, 200] and heun["primary_nfe"] == 20 and heun["check_nfe"] == 200
+    assert summary["euler_minus_ddim"]["TSTR (pp)"][20] == pytest.approx(-2.0)
+    assert tstr["points"][20]["minus_euler"] == pytest.approx(100 * heun_lift)
     assert len(tstr["points"][20]["paired"]) == 3
     # 配對差只在 NFE 20 有離散（±0.05 pp），四個點合併：√(2·0.05² / 8)，自由度 8
     assert tstr["paired_dof"] == 8 and tstr["paired_std"] == pytest.approx(math.sqrt(2 * 0.05**2 / 8))
     # 每一組的種子標準差都是 0.4 pp 上下，十二組合併，自由度 24
     assert tstr["pooled_dof"] == 24 and tstr["pooled_std"] == pytest.approx(0.4, abs=0.02)
     assert tstr["mrd"] == pytest.approx(aggregate.minimum_resolvable_difference(tstr["pooled_std"], 3, 24))
-    assert summary["check_passed"] is True
+    assert heun["check_passed"] is True and tstr["wide"] == []
+    # 中點法各自判讀：它的門檻只合併 DDIM、Euler 與它自己的十二組，Heun 那幾組不在裡面
+    midpoint = summary["samplers"]["Midpoint"]
+    assert midpoint["outcome"] == "closed" and midpoint["check_passed"] is True
+    assert midpoint["metrics"]["TSTR (pp)"]["pooled_dof"] == 24 and midpoint["metrics"]["TSTR (pp)"]["paired_dof"] == 8
+    assert midpoint["metrics"]["TSTR (pp)"]["points"][20]["minus_euler"] == pytest.approx(2.0)
+    assert midpoint["metrics"]["TSTR (pp)"]["points"][20]["minus_ddim"] == pytest.approx(0.0, abs=1e-9)
 
     md_path, csv_path = aggregate.write_integrator_tables(cells)
     text = md_path.read_text(encoding="utf-8")
     main = text[text.index("## w = 2"):text.index("## w = 1")]
-    assert f"**{expected}" in main and "檢核（NFE 200 上 Heun 與 Euler 應在 MRD 內）：通過" in main
-    assert "## w = 1" in text and "主要的點是 NFE 10" in text
+    assert f"Heun：主要的點是 NFE 20（最少的那一點）：**{expected}" in main and "檢核（NFE 200 上 Heun 與 Euler 應在 MRD 內）：通過" in main
+    assert "Midpoint：主要的點是 NFE 20（最少的那一點）：**補上" in main and "檢核（NFE 200 上 Midpoint 與 Euler 應在 MRD 內）：通過" in main
+    assert "## w = 1" in text and "Heun：主要的點是 NFE 10" in text and "Midpoint：主要的點是 NFE 10" in text
+    assert "最後一步的修正因此落在 t = 1" in text  # Heun 那幾列量到的不只是積分階數，表上要寫
     assert "MNIST" not in text
     with csv_path.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     heun20 = [r for r in rows if (r["w"], r["nfe"], r["metric"], r["sampler"]) == ("2.0", "20", "TSTR (pp)", "Heun")]
     assert len(heun20) == 1 and heun20[0]["n_seeds"] == "3"
-    assert float(heun20[0]["heun_minus_euler"]) == pytest.approx(100 * heun_lift)
-    assert {r["sampler"] for r in rows} == {"DDIM", "Euler", "Heun"}
+    assert float(heun20[0]["minus_euler"]) == pytest.approx(100 * heun_lift)
+    assert {r["sampler"] for r in rows} == {"DDIM", "Euler", "Heun", "Midpoint"}
+    assert all(r["minus_euler"] == "" for r in rows if r["sampler"] in ("DDIM", "Euler"))
 
     record = aggregate.make_f12(cells)
     assert record["figure_id"] == "F12" and (primary_dir / "figures" / record["file"]).exists()
@@ -201,17 +214,36 @@ COMBINATION_IDS = [
     f"{model}-{sampler}50-w{w}-s{seed}"
     for model, sampler in COMBINATION_FAMILIES for w in ("1.0", "1.5", "2.0", "3.0", "5.0", "8.0") for seed in TRAIN_SEEDS
 ]
+COMBINATION_END = INTEGRATOR_END + len(COMBINATION_IDS)
+# 中點法的 15 格接在最後：四個步數在 w = 2，再來是 5 步在 w = 1
+MIDPOINT_IDS = (
+    [f"fm_unet_pixel-midpoint{steps}-w2.0-s{seed}" for steps in (5, 10, 25, 50) for seed in TRAIN_SEEDS]
+    + [f"fm_unet_pixel-midpoint5-w1.0-s{seed}" for seed in TRAIN_SEEDS]
+)
 
 
 def test_phase17_appends_the_combination_cells(primary_dir) -> None:  # noqa: F811
     """三個組合配方各在 50 步的確定性取樣器上掃整個 w 網格；1000 步的取樣器不跑（§4.9 Phase 17 第 2 點）。共 231 格。"""
     cells = _primary_cells()
-    added = cells[INTEGRATOR_END:]
-    assert [c.cell_id for c in added] == COMBINATION_IDS and len(cells) == 231
+    added = cells[INTEGRATOR_END:COMBINATION_END]
+    assert [c.cell_id for c in added] == COMBINATION_IDS and COMBINATION_END == 231
     assert {(c.model, c.sampler): c.axis for c in added} == {
         ("fm_unet_latent", "euler"): "BC", ("ddpm_dit_latent", "ddim"): "CD", ("fm_dit_latent", "euler"): "BCD",
     }
     assert all(c.steps == 50 and c.nfe == (50 if c.w == 1.0 else 100) for c in added)
+
+
+def test_phase17_appends_the_midpoint_cells_last(primary_dir) -> None:  # noqa: F811
+    """Heun 的備案（作者 2026-10-06 核准）：同樣的步數與 w，接在矩陣的最後，共 246 格；NFE 與 Heun、Euler、DDIM 的對應格位相同。"""
+    cells = _primary_cells()
+    assert [c.cell_id for c in cells[COMBINATION_END:]] == MIDPOINT_IDS and len(cells) == 246
+    assert {c.axis for c in cells[COMBINATION_END:]} == {"B"}
+    by_id = {c.cell_id: c for c in cells}
+    for steps in (5, 10, 25, 50):
+        assert by_id[f"fm_unet_pixel-midpoint{steps}-w2.0-s0"].nfe == by_id[f"fm_unet_pixel-heun{steps}-w2.0-s0"].nfe == 4 * steps
+    assert by_id["fm_unet_pixel-midpoint5-w1.0-s0"].nfe == by_id["fm_unet_pixel-euler10-w1.0-s0"].nfe == 10
+    # 前面每一段的位置都沒有動
+    assert [c.cell_id for c in cells[PHASE16_END:INTEGRATOR_END]] == INTEGRATOR_IDS
 
 
 def test_the_combination_recipes_live_in_their_own_table() -> None:

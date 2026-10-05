@@ -4395,12 +4395,15 @@ def phase17_table_section(name: str, title: str) -> list[str]:
 
 # ---- A：軸向 B 的積分器 ----
 
-# (標籤, 模型, 取樣器)：DDIM 走基準的權重，Euler 與 Heun 走同一組 Flow Matching 權重。
+# (標籤, 模型, 取樣器)：DDIM 走基準的權重，Euler、Heun 與中點法走同一組 Flow Matching 權重。
 INTEGRATOR_FAMILIES = (
     ("DDIM", "ddpm_unet_pixel", "ddim"),
     ("Euler", "fm_unet_pixel", "euler"),
     ("Heun", "fm_unet_pixel", "heun"),
+    ("Midpoint", "fm_unet_pixel", "midpoint"),
 )
+# 二階的取樣器：每一個各自與同 NFE 的 Euler（同權重、同初始雜訊，逐種子配對）及 DDIM（不同的網路）比。
+SECOND_ORDER = ("Heun", "Midpoint")
 # (欄名, JSON 路徑, 進對比前的轉換, 顯示格式)：TSTR 以百分點計，FD 以 ln FD 進對比（§4.7 第 9 項）。
 INTEGRATOR_METRICS = (
     ("TSTR (pp)", "tstr.accuracy", lambda v: 100.0 * v, ".2f"),
@@ -4408,23 +4411,23 @@ INTEGRATOR_METRICS = (
     ("coverage", "features.prdc.coverage", lambda v: v, ".3f"),
 )
 INTEGRATOR_OUTCOME_TEXT = {
-    "closed": "補上：Heun 高於 Euler 超過門檻，而且與 DDIM 的差在 MRD 內",
-    "not_closed": "沒有補上：Heun 與 Euler 的配對差在門檻內或為負",
-    "partly": "部分：Heun 高於 Euler 超過門檻，但與 DDIM 的差仍超過 MRD",
+    "closed": "補上：高於 Euler 超過門檻，而且與 DDIM 的差在 MRD 內",
+    "not_closed": "沒有補上：與 Euler 的配對差在門檻內或為負",
+    "partly": "部分：高於 Euler 超過門檻，但與 DDIM 的差仍超過 MRD",
     "undetermined": "未定：格位還沒有齊",
 }
 
 
 def integrator_groups(cells: list[dict], w: float) -> dict[int, dict[str, list[dict]]]:
-    """w 固定時 NFE → 取樣器標籤 → 依種子排序的格位，只含有 Heun 格位的 NFE。NFE 讀格位自己記的 `efficiency.nfe`（Heun 每步兩次呼叫）。"""
+    """w 固定時 NFE → 取樣器標籤 → 依種子排序的格位，只含有二階取樣器格位的 NFE。NFE 讀格位自己記的 `efficiency.nfe`。"""
     groups: dict[int, dict[str, list[dict]]] = {}
     for label, model, sampler in INTEGRATOR_FAMILIES:
         for cell in valid_cells(cells):
             nfe = dig(cell, "efficiency.nfe")
             if (cell["model"], cell["sampler"], cell["w"]) == (model, sampler, w) and nfe is not None:
                 groups.setdefault(int(nfe), {}).setdefault(label, []).append(cell)
-    # 只留有 Heun 的 NFE：比較的對象是步數網格上那幾個點（§4.7 第 9 項 (a) 的十二組），Euler-1000 之類的格位不在其中。
-    groups = {nfe: by_label for nfe, by_label in groups.items() if "Heun" in by_label}
+    # 只留步數網格上的那幾個點（§4.7 第 9 項 (a)）：Euler-1000 之類的格位也是同模型同取樣器，但不在比較裡。
+    groups = {nfe: by_label for nfe, by_label in groups.items() if any(label in by_label for label in SECOND_ORDER)}
     for by_label in groups.values():
         for group in by_label.values():
             group.sort(key=lambda c: c["train_seed"])
@@ -4445,68 +4448,77 @@ def _paired(a: list[dict], b: list[dict], path_: str, transform) -> list[float]:
     ]
 
 
-def integrator_outcome(heun_minus_euler: float | None, paired_threshold: float | None,
-                       heun_minus_ddim: float | None, mrd: float | None) -> str:
+def integrator_outcome(minus_euler: float | None, paired_threshold: float | None,
+                       minus_ddim: float | None, mrd: float | None) -> str:
     """§4.7 第 9 項 (a) 的三種結局；任何一個數字缺了就是未定。"""
-    if None in (heun_minus_euler, paired_threshold, heun_minus_ddim, mrd):
+    if None in (minus_euler, paired_threshold, minus_ddim, mrd):
         return "undetermined"
-    if heun_minus_euler <= paired_threshold:
+    if minus_euler <= paired_threshold:
         return "not_closed"
-    return "closed" if abs(heun_minus_ddim) <= mrd else "partly"
+    return "closed" if abs(minus_ddim) <= mrd else "partly"
+
+
+def integrator_comparison(groups: dict[int, dict[str, list[dict]]], label: str, path_: str, transform) -> dict:
+    """一個二階取樣器在一個指標上的比較，只用它有格位的 NFE。
+
+    配對差的標準差在它的各個 NFE 點上合併；MRD 用 {DDIM, Euler, 它自己} 在那些點上的每一組合併——只合併進入這個比較的組
+    （§4.7 第 9 項），所以一個取樣器某一組的種子離散特別大，不會改變另一個取樣器的門檻。
+    """
+    points_at = sorted(nfe for nfe, by in groups.items() if label in by)
+    paired = {nfe: _paired(groups[nfe][label], groups[nfe]["Euler"], path_, transform) for nfe in points_at if "Euler" in groups[nfe]}
+    s_d, dof_d = pooled_std(list(paired.values()))
+    pooled = {(nfe, name): _values(group, path_, transform)
+              for nfe in points_at for name, group in groups[nfe].items() if name in ("DDIM", "Euler", label)}
+    s, dof = pooled_std(list(pooled.values()))
+    n_seeds = max((len(d) for d in paired.values()), default=0)
+    points = {}
+    for nfe in points_at:
+        means = {name: mean_std(_values(group, path_, transform))[0] for name, group in groups[nfe].items()}
+        diffs = paired.get(nfe, [])
+        points[nfe] = {
+            "paired": diffs, "minus_euler": sum(diffs) / len(diffs) if diffs else None,
+            "minus_ddim": means[label] - means["DDIM"] if means.get("DDIM") is not None and means.get(label) is not None else None,
+        }
+    stds = {key: mean_std(values)[1] for key, values in pooled.items()}
+    return {
+        "points": points, "paired_std": s_d, "paired_dof": dof_d, "pooled_std": s, "pooled_dof": dof,
+        # 配對差的平均是一組數的平均，Σc² = 1；兩個獨立組相減是 2。
+        "paired_threshold": contrast_threshold(s_d, n_seeds, dof_d, (1.0,)) if n_seeds else None,
+        "mrd": contrast_threshold(s, n_seeds, dof, (1.0, -1.0)) if n_seeds else None,
+        # 等變異的前提：種子標準差超過合併值兩倍的組（§4.7 第 9 項要求先回報）
+        "wide": sorted(f"{name} NFE {nfe}" for (nfe, name), std in stds.items() if s and std is not None and std > 2 * s),
+    }
 
 
 def integrator_summary(cells: list[dict], w: float) -> dict | None:
-    """一個 w 上的積分器比較：每個 NFE 的三個取樣器、Heun 對 Euler 的配對差、對 DDIM 的差，與各自的門檻。
-
-    配對差的標準差在這個 w 的各個 NFE 點上合併；MRD 用這個 w 上三個取樣器的每一組合併（§4.7 第 9 項）。
-    """
+    """一個 w 上的積分器比較：每個 NFE 上各取樣器的 mean ± std，與每個二階取樣器依 §4.7 第 9 項 (a) 的判讀。"""
     groups = integrator_groups(cells, w)
-    if not any("Heun" in by_label for by_label in groups.values()):
+    if not groups:
         return None
-    summary: dict = {"w": w, "nfe": sorted(groups), "metrics": {}}
+    summary: dict = {"w": w, "nfe": sorted(groups), "means": {}, "euler_minus_ddim": {}, "samplers": {},
+                     "n": {nfe: {label: len(group) for label, group in by.items()} for nfe, by in groups.items()}}
     for title, path_, transform, _ in INTEGRATOR_METRICS:
-        paired = {nfe: _paired(by["Heun"], by["Euler"], path_, transform)
-                  for nfe, by in groups.items() if "Heun" in by and "Euler" in by}
-        s_d, dof_d = pooled_std(list(paired.values()))
-        s, dof = pooled_std([_values(group, path_, transform) for by in groups.values() for group in by.values()])
-        n_seeds = max((len(d) for d in paired.values()), default=0)
-        # 配對差的平均是一組數的平均，Σc² = 1；兩個獨立組相減是 2。
-        paired_threshold = contrast_threshold(s_d, n_seeds, dof_d, (1.0,)) if n_seeds else None
-        mrd = contrast_threshold(s, n_seeds, dof, (1.0, -1.0)) if n_seeds else None
-        points = {}
-        for nfe, by in sorted(groups.items()):
-            means = {label: mean_std(_values(group, path_, transform)) for label, group in by.items()}
-            diffs = paired.get(nfe, [])
-
-            def gap(a: str, b: str) -> float | None:
-                if a not in means or b not in means or means[a][0] is None or means[b][0] is None:
-                    return None
-                return means[a][0] - means[b][0]
-
-            points[nfe] = {
-                "means": means, "n": {label: len(group) for label, group in by.items()},
-                "paired": diffs, "heun_minus_euler": sum(diffs) / len(diffs) if diffs else None,
-                "heun_minus_ddim": gap("Heun", "DDIM"), "euler_minus_ddim": gap("Euler", "DDIM"),
-            }
-        summary["metrics"][title] = {
-            "points": points, "paired_std": s_d, "paired_dof": dof_d, "paired_threshold": paired_threshold,
-            "pooled_std": s, "pooled_dof": dof, "mrd": mrd,
-        }
-    primary_metric = summary["metrics"][INTEGRATOR_METRICS[0][0]]
-    with_heun = [nfe for nfe, point in primary_metric["points"].items() if point["heun_minus_euler"] is not None]
-    if with_heun:
-        first, last = primary_metric["points"][min(with_heun)], primary_metric["points"][max(with_heun)]
-        summary["primary_nfe"] = min(with_heun)
-        summary["outcome"] = integrator_outcome(first["heun_minus_euler"], primary_metric["paired_threshold"],
-                                                first["heun_minus_ddim"], primary_metric["mrd"])
-        # 檢核：NFE 最多的那一點兩個積分器都該收斂到同一個地方。只有一個點時沒有這個檢核。
-        summary["check_nfe"] = max(with_heun) if len(with_heun) > 1 else None
-        summary["check_passed"] = (
-            None if len(with_heun) < 2 or primary_metric["mrd"] is None
-            else abs(last["heun_minus_euler"]) <= primary_metric["mrd"]
-        )
-    else:
-        summary.update(primary_nfe=None, outcome="undetermined", check_nfe=None, check_passed=None)
+        summary["means"][title] = {
+            nfe: {label: mean_std(_values(group, path_, transform)) for label, group in by.items()} for nfe, by in groups.items()}
+        summary["euler_minus_ddim"][title] = {
+            nfe: (by["Euler"][0] - by["DDIM"][0] if "Euler" in by and "DDIM" in by else None)
+            for nfe, by in summary["means"][title].items()}
+    for label in SECOND_ORDER:
+        if not any(label in by for by in groups.values()):
+            continue
+        metrics = {title: integrator_comparison(groups, label, path_, transform) for title, path_, transform, _ in INTEGRATOR_METRICS}
+        primary = metrics[INTEGRATOR_METRICS[0][0]]
+        with_pairs = [nfe for nfe, point in primary["points"].items() if point["minus_euler"] is not None]
+        info: dict = {"metrics": metrics, "primary_nfe": None, "outcome": "undetermined", "check_nfe": None, "check_passed": None}
+        if with_pairs:
+            first, last = primary["points"][min(with_pairs)], primary["points"][max(with_pairs)]
+            info["primary_nfe"] = min(with_pairs)
+            info["outcome"] = integrator_outcome(first["minus_euler"], primary["paired_threshold"], first["minus_ddim"], primary["mrd"])
+            # 檢核：NFE 最多的那一點兩個積分器都該收斂到同一個地方。只有一個點時沒有這個檢核。
+            if len(with_pairs) > 1 and primary["mrd"] is not None:
+                info["check_nfe"] = max(with_pairs)
+                info["check_passed"] = abs(last["minus_euler"]) <= primary["mrd"]
+        summary["samplers"][label] = info
     return summary
 
 
@@ -4517,78 +4529,96 @@ def integrator_summaries(cells: list[dict]) -> list[dict]:
 
 
 def write_integrator_tables(cells: list[dict]) -> tuple[Path, Path] | tuple[()]:
-    """`results/tables/integrator.{md,csv}`（§4.10）：DDIM、Euler、Heun 在相同 NFE 下的比較與 §4.7 第 9 項 (a) 的結局。"""
+    """`results/tables/integrator.{md,csv}`（§4.10）：DDIM、Euler 與兩個二階取樣器在相同 NFE 下的比較，與 §4.7 第 9 項 (a) 的結局。"""
     summaries = integrator_summaries(cells) if is_primary_directory() else []
     if not summaries:
         return ()
     TABLES_DIR.mkdir(parents=True, exist_ok=True)
     lines = [
-        "# 軸向 B 的積分器：相同 NFE 下的 DDIM、Euler 與 Heun（plan.md §4.7 第 9 項 (a)，Phase 17）",
+        "# 軸向 B 的積分器：相同 NFE 下的 DDIM、Euler、Heun 與中點法（plan.md §4.7 第 9 項 (a)，Phase 17）",
         "",
-        "DDIM 跑在基準的權重上，Euler 與 Heun 跑在同一組 Flow Matching 的權重上。Heun 每步呼叫網路兩次，所以 Heun N 步與 Euler 2N 步的 NFE 相同；"
-        "兩者從同一批初始雜訊出發，表上的 Heun − Euler 是逐種子的配對差。數字是三個訓練種子的 mean ± std。",
+        "DDIM 跑在基準的權重上，Euler、Heun 與中點法跑在同一組 Flow Matching 的權重上。兩個二階取樣器每步呼叫網路兩次，"
+        "所以它們的 N 步與 Euler 的 2N 步 NFE 相同；三者從同一批初始雜訊出發，表上「− Euler」是逐種子的配對差。數字是三個訓練種子的 mean ± std。",
         "**這張表能回答的範圍**：換掉的只有積分的階數。均勻的時間格點、線性路徑與速度目標仍然綁在一起，DDIM 本身也是一階；"
         "結論只能寫成「相同的呼叫次數下，二階積分器有沒有補上差距」，不能寫成「目標函數本身的效果」。",
-        "**門檻**：Heun − Euler 用配對差的標準差（各 NFE 點合併）乘 t(0.975)，再除以 √n；Heun − DDIM 是兩組不同的網路，用 MRD"
-        "（這個 w 上每一組的種子標準差合併）。都是單一比較、α = 0.05 的門檻，沒有對比較的次數做校正。",
+        "**Heun 那幾列量到的不只是積分階數**：它每一步在兩端取速度，最後一步的修正因此落在 t = 1。沿著路徑，速度場是 (D(x, t) − x)/(1 − t)，"
+        "對 x 的依賴隨 1/(1 − t) 變硬；最後一步的預測點已經是去噪後的影像，網路在那裡回傳的不是軌跡的斜率，兩者取平均就在影像裡留下"
+        "一部分初始雜訊，大小與步長成正比（plan.md §4.6）。步數少時這一項蓋過積分階數的好處。中點法在每一步的中間取第二次速度，"
+        "最大的 t 是 1 − 1/(2N)，不碰 t = 1；它是事先寫明的備案，Heun 的格位照原樣保留。",
+        "**門檻**：「− Euler」用配對差的標準差（那個取樣器的各 NFE 點合併）乘 t(0.975)，再除以 √n；「− DDIM」是兩組不同的網路，用 MRD"
+        "（DDIM、Euler 與那個取樣器在這個 w 上的每一組合併）。都是單一比較、α = 0.05 的門檻，沒有對比較的次數做校正。",
     ]
     csv_rows: list[list] = []
     for summary in summaries:
         w = summary["w"]
+        labels = [label for label, *_ in INTEGRATOR_FAMILIES if any(label in by for by in summary["means"][INTEGRATOR_METRICS[0][0]].values())]
+        second = [label for label in SECOND_ORDER if label in summary["samplers"]]
         lines += ["", f"## {knob_text('w', w)}", ""]
-        if summary["primary_nfe"] is not None:
-            lines.append(f"主要的點是 NFE {summary['primary_nfe']}（最少的那一點）：**{INTEGRATOR_OUTCOME_TEXT[summary['outcome']]}**。")
-            if summary["check_passed"] is not None:
-                verdict = "通過" if summary["check_passed"] else "**不通過，先查實作再解讀**"
-                lines.append(f"檢核（NFE {summary['check_nfe']} 上 Heun 與 Euler 應在 MRD 內）：{verdict}。")
-            lines.append("")
+        for label in second:
+            info = summary["samplers"][label]
+            if info["primary_nfe"] is None:
+                continue
+            text = f"{label}：主要的點是 NFE {info['primary_nfe']}（最少的那一點）：**{INTEGRATOR_OUTCOME_TEXT[info['outcome']]}**。"
+            if info["check_passed"] is not None:
+                verdict = "通過" if info["check_passed"] else "**不通過，先查實作再解讀**"
+                text += f"檢核（NFE {info['check_nfe']} 上 {label} 與 Euler 應在 MRD 內）：{verdict}。"
+            lines.append(text)
+        lines.append("")
         for title, _, _, spec in INTEGRATOR_METRICS:
-            metric = summary["metrics"][title]
-            lines += [
-                f"### {title}",
-                "",
-                f"配對差的門檻 {num(metric['paired_threshold'], spec)}（合併標準差 {num(metric['paired_std'], spec)}、自由度 {metric['paired_dof']}）；"
-                f"MRD {num(metric['mrd'], spec)}（合併標準差 {num(metric['pooled_std'], spec)}、自由度 {metric['pooled_dof']}）。",
-                "",
-                "| NFE | DDIM | Euler | Heun | Heun − Euler（逐種子） | 平均 | Heun − DDIM | Euler − DDIM |",
-                "|---|---|---|---|---|---|---|---|",
-            ]
-            for nfe, point in metric["points"].items():
-                cellsof = [format_pm(*point["means"][label], spec) if label in point["means"] else "—" for label, *_ in INTEGRATOR_FAMILIES]
-                paired = "、".join(format(d, "+" + spec) for d in point["paired"]) or "—"
+            lines += [f"### {title}", ""]
+            for label in second:
+                metric = summary["samplers"][label]["metrics"][title]
                 lines.append(
-                    f"| {nfe} | " + " | ".join(cellsof) + f" | {paired} | {num(point['heun_minus_euler'], '+' + spec)} | "
-                    f"{num(point['heun_minus_ddim'], '+' + spec)} | {num(point['euler_minus_ddim'], '+' + spec)} |"
+                    f"{label}：配對差的門檻 {num(metric['paired_threshold'], spec)}（合併標準差 {num(metric['paired_std'], spec)}、自由度 {metric['paired_dof']}）；"
+                    f"MRD {num(metric['mrd'], spec)}（合併標準差 {num(metric['pooled_std'], spec)}、自由度 {metric['pooled_dof']}）。"
+                    + ("" if not metric["wide"] else f"種子標準差超過合併值兩倍的組：{'、'.join(metric['wide'])}，等變異的前提在這裡不成立。")
                 )
-                for label, *_ in INTEGRATOR_FAMILIES:
-                    if label in point["means"]:
-                        mean, std = point["means"][label]
-                        csv_rows.append([w, nfe, title, label, point["n"][label], mean, std,
-                                         point["heun_minus_euler"] if label == "Heun" else None,
-                                         metric["paired_threshold"] if label == "Heun" else None,
-                                         point["heun_minus_ddim"] if label == "Heun" else None,
-                                         metric["mrd"] if label == "Heun" else None])
+            header = ["NFE", *labels]
+            for label in second:
+                header += [f"{label} − Euler（逐種子）", "平均", f"{label} − DDIM"]
+            header.append("Euler − DDIM")
+            lines += ["", "| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+            for nfe in summary["nfe"]:
+                means = summary["means"][title][nfe]
+                row = [str(nfe)] + [format_pm(*means[label], spec) if label in means else "—" for label in labels]
+                for label in second:
+                    point = summary["samplers"][label]["metrics"][title]["points"].get(nfe)
+                    if point is None:
+                        row += ["—", "—", "—"]
+                        continue
+                    row += ["、".join(format(d, "+" + spec) for d in point["paired"]) or "—",
+                            num(point["minus_euler"], "+" + spec), num(point["minus_ddim"], "+" + spec)]
+                row.append(num(summary["euler_minus_ddim"][title][nfe], "+" + spec))
+                lines.append("| " + " | ".join(row) + " |")
+                for label in labels:
+                    if label not in means:
+                        continue
+                    point = summary["samplers"][label]["metrics"][title]["points"].get(nfe) if label in second else None
+                    metric = summary["samplers"][label]["metrics"][title] if label in second else {}
+                    csv_rows.append([w, nfe, title, label, summary["n"][nfe][label], means[label][0], means[label][1],
+                                     point and point["minus_euler"], metric.get("paired_threshold") if point else None,
+                                     point and point["minus_ddim"], metric.get("mrd") if point else None])
             lines.append("")
     md_path = TABLES_DIR / "integrator.md"
     md_path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
     csv_path = write_csv_table(
         TABLES_DIR / "integrator.csv",
-        ["w", "nfe", "metric", "sampler", "n_seeds", "mean", "std", "heun_minus_euler", "paired_threshold", "heun_minus_ddim", "mrd"],
+        ["w", "nfe", "metric", "sampler", "n_seeds", "mean", "std", "minus_euler", "paired_threshold", "minus_ddim", "mrd"],
         csv_rows,
     )
     return md_path, csv_path
 
 
 def make_f12(cells: list[dict]) -> dict | None:
-    """F12：三個取樣器對 NFE（對數橫軸）。Heun 的點與 Euler、DDIM 的點落在同一個橫座標上，因為步數是照 NFE 對齊的。"""
+    """F12：四個取樣器對 NFE（對數橫軸）。二階取樣器的點與 Euler、DDIM 的點落在同一個橫座標上，因為步數是照 NFE 對齊的。"""
     if not is_primary_directory():
         return None
     evaluation = get_profile(False).evaluation
     main, control = integrator_groups(cells, evaluation.w_main), integrator_groups(cells, 1.0)
-    if not any("Heun" in by_label for by_label in main.values()):
+    if not main:
         return None
     panels = [("TSTR", "tstr.accuracy", False), ("FD", "features.fd", True), ("coverage", "features.prdc.coverage", False)]
-    colours = {"DDIM": "#1f77b4", "Euler": "#2ca02c", "Heun": "#d62728"}
+    colours = {"DDIM": "#1f77b4", "Euler": "#2ca02c", "Heun": "#d62728", "Midpoint": "#9467bd"}
     figure, axes = plt.subplots(1, 3, figsize=(13, 4))
     for axis, (title, path_, logy) in zip(axes, panels):
         for label, *_ in INTEGRATOR_FAMILIES:
@@ -4618,9 +4648,10 @@ def make_f12(cells: list[dict]) -> dict | None:
         "file": path.relative_to(FIGURES_DIR).as_posix(),
         "caption": (
             f"F12 積分器（{knob_text('w', evaluation.w_main)}，空心點是 w = 1 的對照）。橫軸是每張影像的網路呼叫次數（對數）："
-            "Heun 每步呼叫兩次，所以 Heun N 步與 Euler 2N 步、DDIM 2N 步落在同一個橫座標上。點是三個訓練種子的平均、誤差棒是標準差。"
-            "Euler 與 Heun 用同一組 Flow Matching 的權重與同一批初始雜訊，兩條線的差只來自積分的階數；"
-            "DDIM 用基準的權重，它與另外兩條線的差仍然含著目標與路徑（§1.2 軸向 B）。判讀見 `results/tables/integrator.md`。"
+            "Heun 與中點法每步呼叫兩次，所以它們的 N 步與 Euler 2N 步、DDIM 2N 步落在同一個橫座標上。點是三個訓練種子的平均、誤差棒是標準差。"
+            "Euler、Heun 與中點法用同一組 Flow Matching 的權重與同一批初始雜訊；DDIM 用基準的權重，它與另外三條線的差仍然含著目標與路徑（§1.2 軸向 B）。"
+            "Heun 在步數少的那一端掉下去，不是因為積分階數：它最後一步的修正落在 t = 1，會在影像裡留下與步長成正比的初始雜訊；"
+            "中點法不碰 t = 1。判讀見 `results/tables/integrator.md`。"
             + CAPTION_CAVEAT
         ),
     }

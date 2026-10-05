@@ -30,10 +30,11 @@ DIFFUSION_MODELS = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent", "ddp
 PHASE8_MODELS = ("cvae_bern_pixel", "cgan_sn_pixel", "cgan_mlp2014_pixel", "ae_prior_latent")
 MODELS = DIFFUSION_MODELS + PHASE8_MODELS
 
-# `heun` 是 Phase 17 加的（§4.6）：Flow Matching 權重上的二階積分器，每步呼叫網路兩次。
-DIFFUSION_SAMPLERS = ("ancestral", "ddim", "euler", "heun")
+# `heun` 與 `midpoint` 是 Phase 17 加的（§4.6）：Flow Matching 權重上的兩個二階積分器，每步呼叫網路兩次。
+# `midpoint` 是 `heun` 的備案（作者 2026-10-06 核准）：Heun 最後一步在 t = 1 的修正會留下雜訊，中點法不碰 t = 1。
+DIFFUSION_SAMPLERS = ("ancestral", "ddim", "euler", "heun", "midpoint")
 # 每步的網路呼叫次數（§4.6 的 NFE 公式）；沒列的取樣器是一次。`Cell.nfe` 是全專案 NFE 的唯一來源。
-MODEL_CALLS_PER_STEP = {"heun": 2}
+MODEL_CALLS_PER_STEP = {"heun": 2, "midpoint": 2}
 # 一次前向的取樣器（§4.6）：NFE 恆為 1，cell id 裡的 steps 固定寫 1。
 ONE_SHOT_SAMPLERS = ("prior", "gauss", "gmm", "direct")
 SAMPLERS = DIFFUSION_SAMPLERS + ONE_SHOT_SAMPLERS
@@ -47,6 +48,7 @@ KNOB_BY_SAMPLER = {
     "ddim": "w",
     "euler": "w",
     "heun": "w",
+    "midpoint": "w",
     "prior": "tau",
     "gauss": "tau",
     "gmm": "tau",
@@ -83,6 +85,7 @@ AXIS_BY_MODEL_SAMPLER = {
     ("ddpm_dit_pixel", "ddim"): "D",
     # Phase 17（§4.8）：同一組 Flow Matching 權重換成二階積分器，仍是軸向 B 裡的比較。
     ("fm_unet_pixel", "heun"): "B",
+    ("fm_unet_pixel", "midpoint"): "B",
 }
 
 # Phase 17（§4.8）：三個變因組合的配方，名字照 `{目標}_{骨幹}_{空間}`，各自從零訓練。它們自成一張表，不進
@@ -363,7 +366,7 @@ class Cell:
 
         w = 1 就是純條件生成，conditional 與 unconditional 的組合會化簡成
         conditional 本身，所以那一次雙倍前向可以省掉（§4.2）。一次前向的取樣器
-        沒有 guidance，NFE 恆為 1（§4.6）。Heun 每步在兩端各取一次速度，再乘 2（Phase 17）。
+        沒有 guidance，NFE 恆為 1（§4.6）。Heun 與中點法每步取兩次速度，再乘 2（Phase 17）。
         """
         if self.sampler in ONE_SHOT_SAMPLERS:
             return 1
@@ -493,8 +496,9 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
     （w_main）、E 的 τ 網格與 `gmm` 取樣器、F 的 ψ 網格、C-link 的三個先驗。這些格位不需要任何新的網路。
     補完之後這張表就是 Phase 12 研究矩陣的 150 格（同樣的 id）加上 Phase 14 的 Euler-1000 六格。
 
-    Phase 17 在這 156 格之後再往後接 75 格，共 231 格（§4.9 Phase 17）：Flow Matching 權重上的 Heun 12 格與 w = 1 的
-    對照 9 格（`_phase17_integrator_cells`），再來是三個組合配方的 54 格（`_phase17_combination_cells`）。
+    Phase 17 在這 156 格之後再往後接 90 格，共 246 格（§4.9 Phase 17）：Flow Matching 權重上的 Heun 12 格與 w = 1 的
+    對照 9 格（`_phase17_integrator_cells`），三個組合配方的 54 格（`_phase17_combination_cells`），最後是中點法的 15 格
+    （`_phase17_midpoint_cells`，Heun 的備案，作者 2026-10-06 核准；接在最後是因為前面的格位已經有了位置）。
     前 156 個 id 與位置不動。
     """
     cfg = evaluation if evaluation is not None else get_profile(False).evaluation
@@ -552,6 +556,7 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
 
     cells.extend(_phase17_integrator_cells(cfg))
     cells.extend(_phase17_combination_cells(cfg))
+    cells.extend(_phase17_midpoint_cells(cfg))
     return cells
 
 
@@ -588,6 +593,21 @@ def _phase17_combination_cells(cfg: EvalConfig) -> list[Cell]:
         for w in cfg.w_grid:
             for train_seed in TRAIN_SEEDS:
                 cells.append(Cell(model, sampler, PILOT_STEPS, w, train_seed))
+    return cells
+
+
+def _phase17_midpoint_cells(cfg: EvalConfig) -> list[Cell]:
+    """Phase 17 的中點法（plan.md §6）：與 Heun 相同的步數（步數網格的一半）在 `w_main`，加上 NFE 最少的那一點在 w = 1。
+
+    Heun 的格位顯示它最後一步在 t = 1 的修正會在影像裡留下雜訊（CHANGELOG 2026-10-06-02），所以「二階積分器有沒有補上差距」
+    要由不碰 t = 1 的中點法來回答；對照的 Euler 與 DDIM 格位與 Heun 用的是同一批。不需要任何新的網路。
+    """
+    cells: list[Cell] = []
+    for steps in tuple(dict.fromkeys(max(steps // 2, 1) for steps in cfg.step_grid)):
+        for train_seed in TRAIN_SEEDS:
+            cells.append(Cell("fm_unet_pixel", "midpoint", steps, cfg.w_main, train_seed))
+    for train_seed in TRAIN_SEEDS:
+        cells.append(Cell("fm_unet_pixel", "midpoint", max(min(cfg.step_grid) // 2, 1), 1.0, train_seed))
     return cells
 
 

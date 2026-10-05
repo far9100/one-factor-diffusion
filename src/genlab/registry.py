@@ -31,7 +31,7 @@ from genlab.data import Split
 from genlab.diffusion.cfg import drop_labels
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.ddpm import ancestral_sample, ddpm_loss
-from genlab.diffusion.flow import euler_sample, flow_loss, heun_sample
+from genlab.diffusion.flow import euler_sample, flow_loss, heun_sample, midpoint_sample
 from genlab.diffusion.latent import LatentWrapper, latent_loss_fn, load_latent_wrapper
 from genlab.diffusion.schedule import NoiseSchedule
 from genlab.eval.efficiency import count_gflops, forward_gflops, parameter_count
@@ -97,7 +97,7 @@ _BASE_SPECS: dict[str, ModelSpec] = {
         "ddim", "ddpm_unet_pixel", None, "identity", "w", "baseline DDPM", backbone="unet",
     ),
     "fm_unet_pixel": ModelSpec(
-        "fm_unet_pixel", "diffusion", "velocity", "pixel", ("euler", "heun"), ("euler", 50),
+        "fm_unet_pixel", "diffusion", "velocity", "pixel", ("euler", "heun", "midpoint"), ("euler", 50),
         "euler", "fm_unet_pixel", None, "identity", "w", "Flow Matching", backbone="unet",
     ),
     "ddpm_unet_latent": ModelSpec(
@@ -388,7 +388,7 @@ def diffusion_sampler(cell: Cell, model, schedule: NoiseSchedule):
 
     `ancestral_sample` 與 `ddim_sample` 都多了 `model` 與 `schedule` 兩個位置引數，
     DDIM 還多一個必填的 `steps`，所以都不能直接當 `SamplerFn` 用。閉包把它們補上。
-    `euler_sample` 只多一個 `model`——Flow Matching 沒有雜訊排程（§4.6）；`heun_sample`（Phase 17）的介面與它相同。
+    `euler_sample` 只多一個 `model`——Flow Matching 沒有雜訊排程（§4.6）；`heun_sample` 與 `midpoint_sample`（Phase 17）的介面與它相同。
 
     **`steps` 一定要從 cell 傳進來**：漏掉的話 DDIM 會沿用預設值，
     `ddim{10,20,50,100}` 四格就全部變成同一個設定，而四份結果看起來都很正常。
@@ -419,6 +419,11 @@ def diffusion_sampler(cell: Cell, model, schedule: NoiseSchedule):
 
         def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
             return heun_sample(model, shape, labels, steps=cell.steps, w=w, generator=generator, device=device)
+
+    elif cell.sampler == "midpoint":
+
+        def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+            return midpoint_sample(model, shape, labels, steps=cell.steps, w=w, generator=generator, device=device)
 
     else:
         raise NotImplementedError(f"取樣器 {cell.sampler} 不是擴散取樣器")
