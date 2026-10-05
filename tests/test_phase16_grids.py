@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 
 import pytest
 
@@ -225,3 +226,19 @@ def test_v11_caption_reports_the_total_when_the_stored_errors_are_truncated() ->
     assert figures.failure_count_text({"trts": {"confusion": confusion}}, 10) == "judge 判錯的 10 張，"
     # 舊格位沒有混淆矩陣時退回留下的筆數，不報一個算不出來的總數。
     assert figures.failure_count_text({"trts": {}}, 7) == "judge 判錯的 7 張，"
+
+
+def test_the_tracked_primary_captions_carry_no_mnist_only_text() -> None:
+    """追蹤中的主資料集圖說（`runs/cifar10_primary/figures/figures_log.json`）不帶只對 MNIST 成立的字樣。
+
+    圖說的模板多數寫於 MNIST 階段，Phase 13 到 16 產生的頁面曾原樣印出「60,000 張訓練影像」「四個潛碼通道（7×7）」
+    「只低 0.03 pp」這些句子（2026-10-05 重產生時改掉）。這條測試讀的是倉庫裡的紀錄：之後若有人把資料集專屬的句子
+    寫回共用的模板並在這個目錄重跑，這裡會擋下來。
+    """
+    root = Path(__file__).resolve().parent.parent
+    log = json.loads((root / "runs" / "cifar10_primary" / "figures" / "figures_log.json").read_text(encoding="utf-8"))
+    captions = [record["caption"] for records in log["figures"].values() for record in records]
+    assert len(captions) >= 216  # V 系列 206 張加 F1–F10
+    for needle in ("MNIST", "筆畫", "字形", "60,000", "(4, 7, 7)", "7×7", "0.03 pp", "20 步就飽和"):
+        hits = [caption[:40] for caption in captions if needle in caption]
+        assert not hits, f"{needle!r} 出現在 {len(hits)} 則圖說裡，例如：{hits[0]}"

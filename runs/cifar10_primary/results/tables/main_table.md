@@ -1,6 +1,6 @@
 # CIFAR-10 主表（Phase 13 起，CIFAR-10 為主資料集；三個訓練種子；擴散設定 w = 2、E τ = 1、F ψ = ∞）
 
-訓練預算 192 個 epoch（74,880 步），judge 的門檻與自編碼器的重建閘門都依 CIFAR-10 重訂並且會擋（plan.md §4.9 Phase 13）。每個擴散設定有兩列：1000 步的取樣器（祖先取樣；Flow Matching 是 Euler-1000）與 50 步的確定性取樣器（DDIM-50；Flow Matching 是 Euler-50），同一組權重、同一個操作點；兩列的差是取樣器，在基準的權重上就是軸向 A。E（VAE）與 F（GAN）是一次前向的家族，沒有第二個取樣器，各只有一列（§4.9 Phase 15）。
+訓練預算 192 個 epoch（74,880 步），judge 的門檻與自編碼器的重建閘門都依 CIFAR-10 重訂（plan.md §4.9 Phase 13）：judge 的門檻與重建閘門的 TSTR 那一半會擋，重建閘門的 judge 那一半只記錄。每個擴散設定有兩列：1000 步的取樣器（祖先取樣；Flow Matching 是 Euler-1000）與 50 步的確定性取樣器（DDIM-50；Flow Matching 是 Euler-50），同一組權重、同一個操作點；兩列的差是取樣器，在基準的權重上就是軸向 A。E（VAE）與 F（GAN）是一次前向的家族，沒有 1000 步與 50 步這一對取樣器，各只有一列（§4.9 Phase 15）；E 的 `gmm` 取樣器在網格裡，不進主表。
 
 軸向 C 的三個種子共用同一個自編碼器 `ae_s0`（§4.8），所以那兩列的 ± 只含擴散階段的種子變異，不含自編碼器的。
 
@@ -55,7 +55,7 @@
 | D: DiT ancestral1000 (n=3) | w = 1 | 0.6872 ± 0.0027 | 0.7383 ± 0.0044 | 5.58 ± 0.57 | 1.176 ± 0.021 | 0.937 ± 0.002 | 0.770 ± 0.003 | 0.0036 ± 0.0009 |
 | D: DiT ddim50 (n=3) | w = 1 | 0.6791 ± 0.0043 | 0.7088 ± 0.0016 | 9.45 ± 0.54 | 1.326 ± 0.012 | 0.921 ± 0.001 | 0.727 ± 0.007 | 0.0050 ± 0.0002 |
 
-**coverage 與 recall 的排序不一致**。依 coverage：C: latent ddim50、C: latent ancestral1000、F: GAN、A: ddim50、B: euler50、D: DiT ddim50、B: euler1000、baseline: ancestral1000、D: DiT ancestral1000、E: VAE；依 recall：F: GAN、B: euler1000、baseline: ancestral1000、D: DiT ancestral1000、A: ddim50、B: euler50、D: DiT ddim50、C: latent ddim50、C: latent ancestral1000、E: VAE。名次不同的列：baseline: ancestral1000（coverage 第 8、recall 第 3）、A: ddim50（coverage 第 4、recall 第 5）、B: euler1000（coverage 第 7、recall 第 2）、B: euler50（coverage 第 5、recall 第 6）、C: latent ancestral1000（coverage 第 2、recall 第 9）、C: latent ddim50（coverage 第 1、recall 第 8）、D: DiT ancestral1000（coverage 第 9、recall 第 4）、D: DiT ddim50（coverage 第 6、recall 第 7）、F: GAN（coverage 第 3、recall 第 1）。coverage 問真實樣本有沒有被生成集合蓋到、recall 問生成樣本落不落在真實流形上，銳利化通常先傷 recall；只看 coverage 會把這件事讀漏。
+**coverage 與 recall 的排序不一致**。依 coverage：C: latent ddim50、C: latent ancestral1000、F: GAN、A: ddim50、B: euler50、D: DiT ddim50、B: euler1000、baseline: ancestral1000、D: DiT ancestral1000、E: VAE；依 recall：F: GAN、B: euler1000、baseline: ancestral1000、D: DiT ancestral1000、A: ddim50、B: euler50、D: DiT ddim50、C: latent ddim50、C: latent ancestral1000、E: VAE。名次不同的列：baseline: ancestral1000（coverage 第 8、recall 第 3）、A: ddim50（coverage 第 4、recall 第 5）、B: euler1000（coverage 第 7、recall 第 2）、B: euler50（coverage 第 5、recall 第 6）、C: latent ancestral1000（coverage 第 2、recall 第 9）、C: latent ddim50（coverage 第 1、recall 第 8）、D: DiT ancestral1000（coverage 第 9、recall 第 4）、D: DiT ddim50（coverage 第 6、recall 第 7）、F: GAN（coverage 第 3、recall 第 1）。coverage 問真實樣本自己的鄰域裡有沒有生成樣本、recall 問真實樣本落不落進生成樣本的鄰域，銳利化通常先傷 recall；只看 coverage 會把這件事讀漏。
 
 ## 可分辨的差距（MRD，plan.md §4.7 第 8 項）
 
