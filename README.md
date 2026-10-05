@@ -16,6 +16,13 @@ Phase 15 加上軸向 C 與 VAE、GAN 兩個家族，主表的四個軸向與兩
 主表不變，網格進檢視頁的 F1、F2、F9、F10；
 MNIST 的紀錄凍結於 v1.3，留作飽和資料集的對照。
 
+**以下各節寫的是哪個資料集。**「設計」「評估怎麼讀」、協定常數、「主表」「圖」與實測時間寫的是 MNIST 的協定與結果（凍結於 v1.3）。
+Phase 13 起的主資料集 CIFAR-10 用同一套設計與指標，不同的地方是：影像是 3×32×32；軸向 C 的潛碼是 12×8×8；
+設定 E 用高斯似然的 `cvae_bern_pixel_sigma`（Bernoulli 配二值化對彩色影像沒有意義）；不建 F0，也沒有消融、穩健性與訓練成本的表；
+每個擴散設定在主表有 1000 步與 50 步兩個取樣器，w 的網格走 50 步的確定性取樣器（DDIM-50／Euler-50）；
+訓練預算、judge 的門檻與自編碼器的重建閘門見 `plan.md` §4.9 Phase 13；TSTR 的差距對主表的 MRD 讀（`plan.md` §4.7 第 8 項）。
+它的主表與圖不在本檔，在 `runs/cifar10_primary/results/tables/main_table.md` 與 `runs/cifar10_primary/figures/index.html`（見檔案地圖）。
+
 ## 設計：一個基準、四個軸向、一次只換一個變因；Phase 8 另加兩個家族
 
 | 設定 | 相對於基準換掉的東西 | 比較對象 |
@@ -73,7 +80,7 @@ Phase 8 另有兩個不進主表的診斷設定：F0（Goodfellow 與 Mirza 的 
 每格 10,000 張生成影像（每類 1,000）；主矩陣共 153 格（Phase 8 前 108 格、Phase 8 後 147 格，Phase 9 補 C-link
 的種子 1、2；`plan.md` §6），另有 72 格消融放在 `results/phase8/ablation/`：每個變體改基底的一個設定（E-lik 把似然
 與資料表示法一起換，`cgan_sn_pixel_nosnns` 同時拿掉 spectral norm 並換損失）；E-dz、E-beta 與 F 系的變體取主值與
-`ablation_tau = 0.7`／`ablation_psi = 1.0` 兩點，E-lik、E-gate、C-cov 與 F-r1 只取主值，E-lik 與 C-cov 各三個種子。
+`ablation_tau = 0.7`／`ablation_psi = 1.0` 兩點，E-lik、E-gate、C-cov 與 F-r1 只取主值；E-lik、C-cov 與 F-ema 各三個種子，其餘只有種子 0。
 結果的解讀住在 `CHANGELOG.md` 的 phase 條目裡，本檔不下判斷。
 
 ## 環境
@@ -126,10 +133,11 @@ GENLAB_DATASET=cifar10 uv run python ../../scripts/train.py --model ddpm_unet_pi
 GENLAB_DATASET=cifar10 uv run python ../../scripts/run_matrix.py --missing
 ```
 
-`train.py` 在那裡另接受三個預算探針 `ddpm_unet_pixel_b2`、`ddpm_unet_pixel_b4`、`ddpm_dit_pixel_b2`，它們從前一個網路的
-`_last.pt` 接著訓練；`run_matrix.py` 跑的是先導矩陣，`aggregate.py` 只寫先導表與先導的檢視頁，`figures.py` 只畫 V2。
+在先導的目錄 `runs/cifar10/`，`train.py` 另接受四個預算探針 `ddpm_unet_pixel_b2`、`ddpm_unet_pixel_b4`、`ddpm_dit_pixel_b2`、
+`ddpm_dit_pixel_b4`（最後一個是 Phase 12 加的），它們從前一個網路的 `_last.pt` 接著訓練；`run_matrix.py` 跑的是先導矩陣，
+`aggregate.py` 只寫先導表與先導的檢視頁，`figures.py` 只畫 V2。研究與主資料集的目錄寫各自的主表與檢視頁，V 系列與 F 系列都畫。
 
-## 主表
+## 主表（MNIST，凍結於 v1.3）
 
 由 `scripts/aggregate.py` 從 `results/` 產生，與 `results/tables/main_table.md` 逐字相同；
 標記之間的內容不手動編輯（`plan.md` §2.2 第 10 條、§2.3 第 4 條）。
@@ -188,7 +196,7 @@ F 與 F0 ψ = ∞（不截斷）。主表的擴散列在 w = 2 是銳利化過�
 - 真實測試集一半對另一半（`blur_shift.json`）：原樣 precision 0.944、recall 0.942、density 0.998、coverage 0.966；高斯模糊 σ = 0.5 像素 precision 0.988、recall 0.424、density 1.449、coverage 0.728——judge 空間的 density 與 precision 隨模糊上升、recall 下降，模糊的樣本（例如 VAE）的 density 要對著這一列讀
 <!-- /aggregate:main-table -->
 
-## 圖
+## 圖（MNIST）
 
 F1：guidance 掃描（六個面板對 w，誤差棒是三個訓練種子的 std）。
 
@@ -207,9 +215,10 @@ F10：同一組序列，縱軸換成 density（`plan.md` §4.7 的 fidelity／di
 
 ![F10 跨家族的 coverage 對 density](figures/density_coverage_all_families.png)
 
-全部的圖、它們的中文說明、主表、格位瀏覽器與無效格位清單、Phase 8 的三張表（等效 w、消融格位、VAE 似然）、Phase 9 的穩健性表、Phase 10 的訓練成本表、
+MNIST 全部的圖、它們的中文說明、主表、格位瀏覽器與無效格位清單、Phase 8 的三張表（等效 w、消融格位、VAE 似然）、Phase 9 的穩健性表、Phase 10 的訓練成本表、
 參考數值與逐類的 PRDC 表都在一個本機頁面上：
 用瀏覽器開 `figures/index.html`（只用相對路徑、不連任何外部資源、不需要 JavaScript）。
+CIFAR-10 的三個執行目錄各有自己的一頁：`runs/cifar10/figures/index.html`、`runs/cifar10_b2/figures/index.html` 與 `runs/cifar10_primary/figures/index.html`。
 `aggregate.py` 另外寫一份 `figures/portable.html`，把所有圖內嵌成單一檔案，可以帶到別的裝置離線看
 （不進版控）。PNG 內只有數字與 ASCII 標籤，中文說明都在頁面上：matplotlib 的預設字型沒有中文字符，
 燒進圖裡會在別台機器變成空框。
@@ -242,7 +251,7 @@ bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
 CIFAR-10 另有自己的指令：`bash scripts/reproduce.sh --dataset cifar10|cifar10_b2|cifar10_primary [--dry-run] [--from STAGE]`，
 七個階段 `env → reference → ae → train → matrix → figures → aggregate`，分別在 `runs/cifar10/`、`runs/cifar10_b2/` 與
 `runs/cifar10_primary/` 裡跑；`reference` 不含 `--binarise`（CIFAR-10 的 E 是高斯似然）。先導的 `train` 先訓練種子 0 的六個網路，
-再依序接續三個預算探針；研究的 `train` 是六個配方 × 三個種子，從零訓練到標記檔寫的預算，沒有預算探針。主資料集的 `reference`
+再依序接續前三個預算探針（Phase 12 加的 `ddpm_dit_pixel_b4` 不在 `reproduce.sh` 的清單裡，先導矩陣裡它的兩格要另外訓練才有權重）；研究的 `train` 是六個配方 × 三個種子，從零訓練到標記檔寫的預算，沒有預算探針。主資料集的 `reference`
 在那個目錄重訓 judge、重算每一份參考值，judge 的門檻與自編碼器的重建閘門會擋；它的 `train` 是那個目錄的矩陣用到的配方 × 三個種子
 （Phase 13 是基準，Phase 14 加 Flow Matching 與 DiT，Phase 15 加潛空間、VAE 與 GAN；潛空間的網路用 `ae` 階段訓練的自編碼器）。
 Phase 16 的網格不訓練任何網路：`matrix` 階段在同一批權重上把那個目錄的 156 格跑完，C-link 用 `ae` 階段的自編碼器、沒有自己的訓練。
@@ -309,7 +318,7 @@ bash scripts/reproduce.sh --dry-run
 | 所有的圖與說明 | `figures/index.html` |
 | 設計、協定常數、實驗矩陣、各 phase 的驗收條件（規範文件） | `plan.md` |
 | Phase 8 的提案：查證、成本、作者的決定 | `plan-vae-gan.md` |
-| 程式怎麼寫：每個模組與腳本的走讀（v1.0 的走讀，加上 Phase 8–10、11、12、13、14 與 15 的增補章） | `IMPLEMENTATION.md` |
+| 程式怎麼寫：每個模組與腳本的走讀（v1.0 的走讀，加上 Phase 8–10 一章與 Phase 11 到 16 各一章的增補） | `IMPLEMENTATION.md` |
 | 每個數字怎麼來的、當時怎麼解讀 | `CHANGELOG.md` |
 
 表格與圖一律由 `scripts/aggregate.py` 與 `scripts/figures.py` 產生，不手動編輯（`plan.md` §2.3 第 4 條）。
