@@ -2,7 +2,7 @@
 
 本文件走讀倉庫裡的每一個模組與腳本，說明四個擴散網路是怎麼被程式訓練出來、
 怎麼取樣、怎麼被評估成 108 格的結果（v1.0）；Phase 8 的 VAE 與 GAN、Phase 9 的穩健性與收尾整理見第 16 節，
-Phase 11 的 CIFAR-10 先導、Phase 12 的三種子研究、Phase 13 起的主資料集與 Phase 14 的軸向 B、D 見第 17 到 20 節。它與其他三份文件的分工：
+Phase 11 的 CIFAR-10 先導、Phase 12 的三種子研究、Phase 13 起的主資料集、Phase 14 的軸向 B、D 與 Phase 15 的軸向 C、E、F 見第 17 到 21 節。它與其他三份文件的分工：
 
 | 文件 | 角色 |
 |---|---|
@@ -1590,8 +1590,8 @@ F 系列各圖讀什麼（`valid_cells()` 先排除 `valid: false`）：
     `build_cell_report` 已修，但依 §2.4 第 3 條不為時間戳重跑格位（CHANGELOG `-74`）。
 11. **MRD 的 t 值**（Phase 12 起）：plan.md §4.7 第 8 項寫 MRD = t(0.975, 2n − 2)·s·√(2/n)（n = 3 時 2.27 s），
     `aggregate.minimum_resolvable_difference` 在主表裡用的是合併 s 的自由度（各列 n − 1 的和），所以 Phase 12 的主表標
-    自由度 32、Phase 13 的標 8、Phase 14 的標 24；`T_975` 只列到自由度 20，超過時取自由度 20 的 2.086（自由度 32 的
-    正確值約 2.037、24 約 2.064，MRD 因此偏保守約 2.4 % 與 1.1 %）。兩點都等作者決定，程式與已產生的表維持原樣。
+    自由度 32、Phase 13 的標 8、Phase 14 的標 24、Phase 15 的標 36；`T_975` 只列到自由度 20，超過時取自由度 20 的 2.086（自由度 32 的
+    正確值約 2.037、24 約 2.064、36 約 2.028，MRD 因此偏保守約 2.4 %、1.1 % 與 2.9 %）。兩點都等作者決定，程式與已產生的表維持原樣。
 
 ---
 
@@ -1969,3 +1969,69 @@ Flow Matching 的 1000 步取樣器是 1000 個等距 Euler 步（§4.9 Phase 13
 
 `PRIMARY_MODELS=(ddpm_unet_pixel fm_unet_pixel ddpm_dit_pixel)`：`train` 階段是三個配方 × 三個種子，已有 checkpoint 與摘要
 的跳過（Phase 13 的基準）；估時的網路清單由這個目錄的矩陣決定。`matrix` 是 36 格，Phase 13 的 12 格被跳過。
+（Phase 15 把這個清單換成帶摘要目錄的 `PRIMARY_RUNS`，見第 21.5 節。）
+
+## 21. Phase 15 的增補：軸向 C 與 E、F 兩個家族在新協定下
+
+Phase 15 在 Phase 13 的執行目錄裡訓練潛空間的擴散網路、VAE 與 GAN（各三個種子，同樣 74,880 步或 G 更新），把主表剩下的
+四列補齊：軸向 C 的兩個協定取樣器，E、F 各一列。沒有新的常數（plan.md §4.9 Phase 15）；Phase 13–14 的 36 格、MNIST、先導與
+Phase 12 的目錄都不動。本節只描述程式行為，量測值在 `runs/cifar10_primary/results/` 與 CHANGELOG。
+
+### 21.1 矩陣的 54 格：`matrix.build_cifar10_primary_matrix`
+
+第四個「模型 × 兩個取樣器」的族是 `ddpm_unet_latent`（DDIM-50、祖先 1000，w ∈ {1, w_main} × 三個種子，12 格），接在
+Phase 14 的 36 格之後；再後面是兩個家族各 3 格：`cvae_bern_pixel_sigma` 的 `prior`（τ_main）與 `cgan_sn_pixel` 的 `direct`
+（ψ_main）。家族的格位用 `Cell.of(..., knob, value, seed)` 建：一次前向，`steps` 是 1、NFE 是 1、`w` 是 None，旋鈕由取樣器決定
+（§4.8）。它們只有主值一個點，因為主值同時是旋鈕的恆等值（`matrix.UNSHARPENED_KNOB_VALUE`：τ = 1、ψ = ∞）——擴散設定要
+w_main 與 w = 1 兩格才分別有「主表的點」與「未銳利化點」，家族一格就兩者都是。`tests/test_phase15_families.py` 把前 36 個 id
+逐字釘住，並檢查新的 18 個 id 全部也在 Phase 12 的研究矩陣裡（cell id 不帶預算也不帶 judge，所以主資料集自成一個目錄）。
+這個目錄仍然沒有 F0、C-link、E 的 `gmm` 取樣器，也沒有任何網格。
+
+### 21.2 三個配方怎麼吃到 Phase 13 的預算與自編碼器
+
+三個配方的預算欄位不在同一個設定區塊：潛空間走共用的 `TrainConfig`（`profile.train.epochs`），VAE 走 `profile.vae_train`，
+GAN 走 `profile.gan`（`epochs` 與 `budget_updates`，一個 epoch 是 390 次 G 更新）。`config.cifar10_profile(budget_multiplier)`
+把三處一起放大，`cifar10_primary_profile` 沿用，所以標記檔的 `budget_multiplier = 4` 對三者都是 192 個 epoch；測試檢查把 epoch 數
+換回 Phase 12 的值之後，三個配方與 Phase 12 逐欄相同。
+
+潛空間的網路由 `registry.build_network` 以基準的 `UNetConfig` 換進出通道為 `profile.ae.z_channels`（標記檔的 12）建出；
+訓練與取樣都經 `registry.load_autoencoder` 讀同一個 `checkpoints/ae_s0.pt`（Phase 13 任務 3 訓練、通過 enforced 閘門的那一個），
+`scale_factor` 跟著 checkpoint 走。三個種子共用它（§4.8），所以軸向 C 兩列的種子散布不含自編碼器的變異，主表前言寫明。
+
+E 是 §6 的變體：`registry.config_for("cvae_bern_pixel_sigma", profile)` 把似然換成高斯、資料表示法換成灰階，checkpoint 與摘要
+用變體自己的名字，摘要在 `results/phase8/ablation/train/`（`registry.train_summary_path`）——在 CIFAR-10 的目錄裡它是主矩陣的格位，
+寫進 `results/cells/`，只有訓練摘要的位置沿用變體的規則。
+
+### 21.3 閘門：哪些會擋
+
+這個目錄會擋的仍然只有 Phase 13 重訂的兩個（judge 的門檻、自編碼器的重建 TSTR 差）。G-E(ii) 由 `train_vae.py` 在訓練後計算並寫進
+摘要的 `gate`；`enforced` 只對基底模型為真，變體一律只記錄，所以 `cvae_bern_pixel_sigma` 的回傳碼不看閘門。G-F(iii) 由
+`train_gan.py` 從 `fd_curve` 的最後 10 個 epoch 算出、寫進摘要的 `fd_stability`，訓練那一次一律回 0，只有 `--gate` 重算時才以
+回傳碼表示沒過。G-E(iii)、G-F(i) 與 G-F(ii) 看的是格位的 TRTS 與逐類 coverage，沒有程式去判定，數字在格位的 JSON 裡。
+這些門檻都是 MNIST 的值（§5 Phase 8），在 CIFAR-10 上自 Phase 11 起只記錄（§4.9 Phase 15）。
+
+### 21.4 主表的十列：`aggregate.CIFAR10_PRIMARY_CONFIGURATIONS` 與 `CIFAR10_PRIMARY_ROWS`
+
+列組拆成兩個常數。`CIFAR10_PRIMARY_CONFIGURATIONS` 是八個擴散列（基準、B、C、D 各兩列，1000 步在前），列序照軸向排，
+所以 C 插在 B 與 D 之間——與矩陣「只往後附加」的順序無關，選格位靠 (模型, 取樣器, 步數, 旋鈕值)。`CIFAR10_PRIMARY_ROWS`
+再加 E、F 各一列，是 w_main 那張表的列組；w = 1 那張表只用前者，E、F 不重複（它們的列已經在恆等值上）。
+`main_table_rows` 對每一列用該取樣器的旋鈕選格位（`KNOB_BY_SAMPLER`）：擴散列取 w_main，E 取 τ_main、F 取 ψ_main。
+列組裡有旋鈕不是 w 的列時，`main_table_body` 的共用前言會說明三個旋鈕不互相比較、家族不配平參數量。
+
+MRD 合併兩張表所有有資料的列（主表十列加 w = 1 的八列，自由度 36，超過 `T_975` 的 20 時取 20 的 t 值，第 14 節第 11 條）；
+合併假設各列的種子變異相同，家族的列若變異明顯不同會拉動全表的門檻，解讀時的處理記在 CHANGELOG 的 audit 行。
+「軸向 C 的資訊上限」一節只在 `ae_s0.json` 的 `gate.passed` 為假時出現；這個目錄的閘門通過，所以不出現，閘門的數字在
+`results/train/ae_s0.json`。
+
+### 21.5 圖與重現
+
+`figures.py` 沒有為這一期改動：它畫輸入齊備的 V 系列，潛空間與 GAN 的 checkpoint、生成集合與快照到位後，它們的圖會自己出現——
+潛空間的 V1、V4、V6、V9、V11、V12，GAN 的 V1、V9、V11、V12，四個擴散模型到齊後才畫得出的 V7，以及每一格的 V2
+（清單在 `figures/figures_log.json`）。E 的圖不齊：`registry.protocol_cells()` 與 `aggregate.FAMILY_SERIES` 列舉的是基底模型名
+`cvae_bern_pixel`，CIFAR-10 的 E 是變體名，所以 V1／V9／V11 沒有 E、F9／F10 沒有 E 的序列（E 的每一格仍有 V2，種子 0 的主值格
+也有 V12）；Phase 12 的目錄也是如此，是否補上待作者決定。F1 到 F8 的列組沿用 MNIST 的五個主設定，潛空間那一條畫的是祖先取樣
+在 w = 1 與 w_main 的兩個點。
+
+`reproduce.sh` 的 `PRIMARY_RUNS` 取代 `PRIMARY_MODELS`：每行「模型 摘要目錄」，六個配方 × 三個種子，`train_one` 依模型名挑
+`train.py`、`train_vae.py` 或 `train_gan.py`；`ae` 階段在 `train` 之前，潛空間的網路因此讀得到 `ae_s0.pt`。`matrix` 是 54 格，
+已有 JSON 的 36 格被跳過。
