@@ -26,7 +26,7 @@ from torch import Tensor, nn
 from genlab.baselines.density import fit_class_gaussian, fit_class_gmm, posterior_means
 from genlab.baselines.samplers import density_sampler, direct_sampler, prior_sampler, unit_to_signed
 from genlab.baselines.vae import negative_elbo_loss_fn, prepare_inputs
-from genlab.config import Profile, dataset_name, replace
+from genlab.config import LATENT_DIT_PATCH_SIZE, DiTConfig, Profile, dataset_name, replace
 from genlab.data import Split
 from genlab.diffusion.cfg import drop_labels
 from genlab.diffusion.ddim import ddim_sample
@@ -37,6 +37,7 @@ from genlab.diffusion.schedule import NoiseSchedule
 from genlab.eval.efficiency import count_gflops, forward_gflops, parameter_count
 from genlab.matrix import (
     ALL_VARIANTS,
+    COMBINATION_MODELS,
     DIFFUSION_SAMPLERS,
     MODELS,
     ONE_SHOT_SAMPLERS,
@@ -63,6 +64,8 @@ class ModelSpec:
     （三個種子共用 `ae_s0.pt`，§4.8）。`pixel_transform`：取樣器輸出到像素的那一步——
     identity、decode_latent（unscale + decode）、unit_to_signed（sigmoid 的 [0, 1] → [−1, 1]）。
     `protocol`：主表用的 (取樣器, 步數)；`vis_sampler`：§4.10 規則 3 的視覺化取樣器。
+    `backbone`（Phase 17）：擴散網路是 `unet` 還是 `dit`，其他家族為 None。要建哪個網路只問這個欄位與 `space`，
+    不比對名字——名字比對在新名字上會安靜地建錯網路（`ddpm_dit_latent` 會被當成潛空間 U-Net）。
     """
 
     name: str
@@ -77,6 +80,7 @@ class ModelSpec:
     pixel_transform: str
     knob: str
     display: str
+    backbone: str | None = None
 
     @property
     def is_diffusion(self) -> bool:
@@ -90,19 +94,19 @@ class ModelSpec:
 _BASE_SPECS: dict[str, ModelSpec] = {
     "ddpm_unet_pixel": ModelSpec(
         "ddpm_unet_pixel", "diffusion", "eps", "pixel", ("ancestral", "ddim"), ("ancestral", 1000),
-        "ddim", "ddpm_unet_pixel", None, "identity", "w", "baseline DDPM",
+        "ddim", "ddpm_unet_pixel", None, "identity", "w", "baseline DDPM", backbone="unet",
     ),
     "fm_unet_pixel": ModelSpec(
         "fm_unet_pixel", "diffusion", "velocity", "pixel", ("euler", "heun"), ("euler", 50),
-        "euler", "fm_unet_pixel", None, "identity", "w", "Flow Matching",
+        "euler", "fm_unet_pixel", None, "identity", "w", "Flow Matching", backbone="unet",
     ),
     "ddpm_unet_latent": ModelSpec(
         "ddpm_unet_latent", "diffusion", "eps", "latent", ("ancestral", "ddim"), ("ancestral", 1000),
-        "ddim", "ddpm_unet_latent", None, "decode_latent", "w", "latent DDPM",
+        "ddim", "ddpm_unet_latent", None, "decode_latent", "w", "latent DDPM", backbone="unet",
     ),
     "ddpm_dit_pixel": ModelSpec(
         "ddpm_dit_pixel", "diffusion", "eps", "pixel", ("ancestral", "ddim"), ("ancestral", 1000),
-        "ddim", "ddpm_dit_pixel", None, "identity", "w", "DiT",
+        "ddim", "ddpm_dit_pixel", None, "identity", "w", "DiT", backbone="dit",
     ),
     "cvae_bern_pixel": ModelSpec(
         "cvae_bern_pixel", "vae", None, "pixel", ("prior", "gmm", "gauss"), ("prior", 1),
@@ -123,10 +127,31 @@ _BASE_SPECS: dict[str, ModelSpec] = {
 }
 
 
+# Phase 17 的三個變因組合（§4.8）：自成一張表，鍵就是 `matrix.COMBINATION_MODELS`。協定取樣器是那一族 50 步的確定性取樣器
+# （§4.9 Phase 17 第 2 點：組合不跑 1000 步）；`ddpm_dit_latent` 仍列出祖先取樣，之後要補格位時不必再動這裡。
+_COMBINATION_SPECS: dict[str, ModelSpec] = {
+    "fm_unet_latent": ModelSpec(
+        "fm_unet_latent", "diffusion", "velocity", "latent", ("euler",), ("euler", 50),
+        "euler", "fm_unet_latent", None, "decode_latent", "w", "latent Flow Matching", backbone="unet",
+    ),
+    "ddpm_dit_latent": ModelSpec(
+        "ddpm_dit_latent", "diffusion", "eps", "latent", ("ancestral", "ddim"), ("ddim", 50),
+        "ddim", "ddpm_dit_latent", None, "decode_latent", "w", "latent DiT", backbone="dit",
+    ),
+    "fm_dit_latent": ModelSpec(
+        "fm_dit_latent", "diffusion", "velocity", "latent", ("euler",), ("euler", 50),
+        "euler", "fm_dit_latent", None, "decode_latent", "w", "latent Flow Matching DiT", backbone="dit",
+    ),
+}
+assert tuple(_COMBINATION_SPECS) == COMBINATION_MODELS
+
+
 def spec(name: str) -> ModelSpec:
     """模型或變體的描述。變體沿用基底的一切，只換名字與 checkpoint 的檔名（有訓練的變體）。"""
     if name in _BASE_SPECS:
         return _BASE_SPECS[name]
+    if name in _COMBINATION_SPECS:
+        return _COMBINATION_SPECS[name]
     if name in ALL_VARIANTS:
         variant = ALL_VARIANTS[name]
         base = _BASE_SPECS[variant.base]
@@ -135,8 +160,27 @@ def spec(name: str) -> ModelSpec:
     raise ValueError(f"未知模型 {name!r}；登錄的是 {tuple(_BASE_SPECS)} 與變體 {tuple(ALL_VARIANTS)}")
 
 
+def latent_dit_config(profile: Profile) -> DiTConfig:
+    """潛空間 DiT 的設定（§4.4 的 Phase 17 段）：DiT 的設定原樣，只換輸入的形狀（自編碼器的潛碼）與 patch 大小。
+
+    對已經換過的 profile 再呼叫一次結果相同（輸入只看自編碼器的設定），所以 `config_for` 與 `build_network` 都可以放心呼叫。
+    """
+    return replace(
+        profile.dit,
+        image_size=profile.ae.image_size // 4,
+        in_channels=profile.ae.z_channels,
+        patch_size=LATENT_DIT_PATCH_SIZE,
+    )
+
+
 def config_for(name: str, profile: Profile) -> Profile:
-    """變體的 profile：把它覆寫的欄位套進對應的設定區塊；基底模型原樣回傳。"""
+    """變體的 profile：把它覆寫的欄位套進對應的設定區塊；基底模型原樣回傳。
+
+    Phase 17 的潛空間 DiT 把 `dit` 區塊換成它實際用的設定，格位與訓練摘要的 `metadata.config.dit` 才會自己說明 patch 與形狀。
+    """
+    if name in _COMBINATION_SPECS:
+        s = _COMBINATION_SPECS[name]
+        return replace(profile, dit=latent_dit_config(profile)) if (s.backbone, s.space) == ("dit", "latent") else profile
     if name not in ALL_VARIANTS:
         base_model(name)  # 未知名字在這裡就報錯
         return profile
@@ -202,10 +246,12 @@ def build_network(name: str, profile: Profile) -> nn.Module:
     """
     s = spec(name)
     if s.family == "diffusion":
-        # 依基底模型判斷骨幹：Phase 11 的預算探針 `ddpm_dit_pixel_b2` 是 DiT 的變體，比對名字本身會把它建成 U-Net
-        # （CHANGELOG 2026-09-17-05）。
-        if base_model(name) == "ddpm_dit_pixel":
-            return DiT(profile.dit)
+        # 骨幹問 spec（變體沿用基底的 spec，所以 Phase 11 的預算探針 `ddpm_dit_pixel_b2` 仍是 DiT；比對名字本身會把它
+        # 建成 U-Net，CHANGELOG 2026-09-17-05）。Phase 17 的潛空間 DiT 在這裡自己推導設定，不依賴呼叫端先過 `config_for`：
+        # `sample.py` 就不經過它，而 patch 1 的潛空間 DiT 與像素 DiT 的權重形狀完全相同（位置嵌入不存檔），
+        # 建成像素的網路再載入潛空間的權重，`load_state_dict` 不會報錯。
+        if s.backbone == "dit":
+            return DiT(latent_dit_config(profile) if s.space == "latent" else profile.dit)
         if s.space == "latent":
             z = profile.ae.z_channels
             return UNet(replace(profile.unet, in_channels=z, out_channels=z))
@@ -229,7 +275,7 @@ def training_loss_fn(
     擴散網路：標籤先以 `p_uncond` 逐樣本換成 null token（CFG 的訓練端，§4.2），再依目標算損失——像素空間的 ε 模型走
     `ddpm_loss`，速度模型走 `flow_loss`（沒有雜訊排程）。軸向 B 換掉的就是這一個分支：路徑與被回歸的量不同，其餘
     （丟棄的機率、generator 的用法、抽樣的順序）完全相同，§1.2 的「單一變因」在程式上長這樣。潛空間模型每一步先把影像
-    編碼成後驗樣本再算 `ddpm_loss`（`latent_loss_fn`，§4.4 的 on the fly）。VAE 是負 ELBO。GAN 家族走自己的迴圈
+    編碼成後驗樣本再算損失（`latent_loss_fn`，§4.4 的 on the fly）：ε 模型是 `ddpm_loss`，Phase 17 的速度模型是 `flow_loss`。VAE 是負 ELBO。GAN 家族走自己的迴圈
     （`training_gan.train_gan`），沒有單一的損失函式，這裡明白拒絕。
 
     原本寫在 `scripts/train.py` 的 `main()` 裡；Phase 10 的 `scripts/train_cost.py` 要用同一個損失量訓練成本，
@@ -244,8 +290,18 @@ def training_loss_fn(
     # null token 的索引只看設定，不需要先建一個模型出來問它：模型必須在 train() 內部播種之後才建構。
     null_index = profile.unet.num_classes
     if s.space == "latent":
-        if schedule is None or wrapper is None:
-            raise ValueError(f"{name!r} 在潛空間訓練，要傳 schedule 與自編碼器的 wrapper")
+        if wrapper is None:
+            raise ValueError(f"{name!r} 在潛空間訓練，要傳自編碼器的 wrapper")
+        if s.objective == "velocity":
+            # Phase 17：潛空間的 Flow Matching。`latent_loss_fn` 以 (model, latents, labels, schedule, generator) 呼叫損失，
+            # 而 `flow_loss` 沒有 schedule，這個轉接函式把那個位置丟掉；編碼、丟標籤、抽樣的順序與潛空間的 ε 模型相同。
+            # 目標的判斷必須在這個分支裡：寫在外面的話，潛空間的速度模型會安靜地用 ε 損失訓練、再被當成速度場去積分。
+            def latent_flow_loss(net, latents, labels, schedule, generator):  # noqa: ANN001, ANN202
+                return flow_loss(net, latents, labels, generator)
+
+            return latent_loss_fn(wrapper, None, latent_flow_loss, p_uncond, null_index)
+        if schedule is None:
+            raise ValueError(f"{name!r} 是潛空間的 ε 模型，要傳 schedule")
         return latent_loss_fn(wrapper, schedule, ddpm_loss, p_uncond, null_index)
     if s.objective == "velocity":
 
@@ -542,6 +598,7 @@ __all__ = [
     "diffusion_sampler",
     "flow_models",
     "known_models",
+    "latent_dit_config",
     "load_autoencoder",
     "load_trained",
     "pixel_transform",

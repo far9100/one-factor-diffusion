@@ -22,12 +22,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import torch
 
 from genlab import registry
-from genlab.config import get_profile
+from genlab.config import get_profile, run_marker
 from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.flow import euler_sample
 from genlab.diffusion.schedule import NoiseSchedule
-from genlab.matrix import DIFFUSION_MODELS, PILOT_VARIANTS, TRAIN_SEEDS, base_model
+from genlab.matrix import COMBINATION_MODELS, DIFFUSION_MODELS, PILOT_VARIANTS, TRAIN_SEEDS
 from genlab.training import SAMPLES_DIR, continuation_provenance, prepare_continuation, train
 from genlab.utils import (
     TRAIN_RESULTS_DIR,
@@ -47,14 +47,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="訓練一個擴散網路")
     # 這支只訓練四個擴散網路；Phase 8 的 VAE 與 GAN 各有自己的腳本（train_vae.py、train_gan.py）。
     # Phase 11 另接受預算探針（`matrix.PILOT_VARIANTS`）：同一個擴散網路從前一個的 `_last.pt` 接著訓練得更久。
-    parser.add_argument("--model", required=True, choices=list(DIFFUSION_MODELS) + list(PILOT_VARIANTS))
+    # Phase 17 再接受三個變因組合的配方（`matrix.COMBINATION_MODELS`），只在主資料集目錄。
+    parser.add_argument(
+        "--model", required=True, choices=list(DIFFUSION_MODELS) + list(PILOT_VARIANTS) + list(COMBINATION_MODELS)
+    )
     parser.add_argument("--train-seed", type=int, required=True, choices=list(TRAIN_SEEDS))
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
 
+    marker = run_marker()
+    if args.model in COMBINATION_MODELS and not args.smoke and (marker.dataset, marker.study) != ("cifar10", "primary"):
+        # 組合配方只屬於主資料集目錄（plan.md §3.4）：在別的目錄訓練會多出一份追蹤中的訓練摘要，而那些目錄的矩陣裡沒有它的格位。
+        raise SystemExit(f"{args.model} 是 Phase 17 的組合配方，只在 runs/cifar10_primary/ 訓練（冒煙測試加 --smoke）")
+
     start = utc_timestamp()
-    # 變體的覆寫（預算探針的 epoch 數）在這裡套上；四個基底模型原樣回傳。
+    # 變體的覆寫（預算探針的 epoch 數）與潛空間 DiT 的設定在這裡套上；四個基底模型原樣回傳。
     profile = registry.config_for(args.model, get_profile(args.smoke))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -71,7 +79,8 @@ def main() -> int:
     is_flow = spec.objective == "velocity"
     # 軸向 D：骨幹換成 Transformer。目標、取樣器、操作空間全部不動，
     # 所以下面的損失、快照、訓練迴圈一行都不必為它分支；這個旗標只決定設定要印哪一行。
-    is_dit = base_model(args.model) == "ddpm_dit_pixel"
+    # 問 spec 而不是比對名字：Phase 17 的 `ddpm_dit_latent`、`fm_dit_latent` 也是 DiT。
+    is_dit = spec.backbone == "dit"
 
     print("=== 設定 ===")
     print(f"argv       : {' '.join(sys.argv)}")
@@ -83,7 +92,7 @@ def main() -> int:
         print("objective  : flow matching（線性路徑，t ~ U[0,1)，回歸速度 x_1 − x_0，無雜訊排程）")
     else:
         print(f"schedule   : T={profile.schedule.num_timesteps} β∈[{profile.schedule.beta_start:.3g}, {profile.schedule.beta_end:.3g}]")
-    print(f"backbone   : {'DiT d=' + str(profile.dit.hidden_size) + ' N=' + str(profile.dit.depth) if is_dit else 'U-Net'}")
+    print(f"backbone   : {'DiT d=' + str(profile.dit.hidden_size) + ' N=' + str(profile.dit.depth) + ' patch=' + str(profile.dit.patch_size) if is_dit else 'U-Net'}")
     print(f"budget     : {profile.train.epochs} epochs, batch {profile.train.batch_size}, lr {profile.train.lr}")
     print(f"ema decay  : {profile.train.ema_decay}, p_uncond {profile.train.p_uncond}")
 

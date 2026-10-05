@@ -85,6 +85,18 @@ AXIS_BY_MODEL_SAMPLER = {
     ("fm_unet_pixel", "heun"): "B",
 }
 
+# Phase 17（§4.8）：三個變因組合的配方，名字照 `{目標}_{骨幹}_{空間}`，各自從零訓練。它們自成一張表，不進
+# `MODELS`／`DIFFUSION_MODELS`，軸向也不進上面那張表：MNIST 的矩陣、消融、訓練成本的 30 個配方、既有的 F 與 V 圖，
+# 還有「軸向表裡配 euler 的模型就是 Flow Matching 的模型清單」這條測試，都靠那幾個清單——這裡加一個名字它們就全部跟著變。
+# 名字的解析（`known_models`、`base_model`、`axis_of`、登錄表）讀每一張表。
+COMBINATION_MODELS = ("fm_unet_latent", "ddpm_dit_latent", "fm_dit_latent")
+COMBINATION_AXIS_BY_MODEL_SAMPLER = {
+    ("fm_unet_latent", "euler"): "BC",
+    ("ddpm_dit_latent", "ddim"): "CD",
+    ("ddpm_dit_latent", "ancestral"): "CD",
+    ("fm_dit_latent", "euler"): "BCD",
+}
+
 
 # --------------------------------------------------------------------------------------
 # 消融變體（§6）：一個名字 = 一個基底模型 + 恰好一個被改掉的設定
@@ -182,13 +194,13 @@ E_LIK_VARIANTS = (
 
 
 def known_models() -> tuple[str, ...]:
-    """§4.8 的模型名加上全部的變體名（消融的與 Phase 11 預算探針的）。"""
-    return MODELS + tuple(ALL_VARIANTS)
+    """§4.8 的模型名加上全部的變體名（消融的與 Phase 11 預算探針的），以及 Phase 17 的組合配方。"""
+    return MODELS + tuple(ALL_VARIANTS) + COMBINATION_MODELS
 
 
 def base_model(model: str) -> str:
     """變體回到它的基底模型；非變體回傳自己。未知名字丟 ValueError。"""
-    if model in MODELS:
+    if model in MODELS or model in COMBINATION_MODELS:
         return model
     if model in ALL_VARIANTS:
         return ALL_VARIANTS[model].base
@@ -261,9 +273,12 @@ def make_cell_id(
 
 
 def axis_of(model: str, sampler: str) -> str:
-    """變體繼承基底模型的 axis。"""
+    """變體繼承基底模型的 axis；Phase 17 的組合配方查自己的表。"""
+    key = (base_model(model), sampler)
+    if key in COMBINATION_AXIS_BY_MODEL_SAMPLER:
+        return COMBINATION_AXIS_BY_MODEL_SAMPLER[key]
     try:
-        return AXIS_BY_MODEL_SAMPLER[(base_model(model), sampler)]
+        return AXIS_BY_MODEL_SAMPLER[key]
     except KeyError:
         raise ValueError(f"(model, sampler) = ({model!r}, {sampler!r}) 不在 §4.8 的 axis 對照表內") from None
 
@@ -478,8 +493,9 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
     （w_main）、E 的 τ 網格與 `gmm` 取樣器、F 的 ψ 網格、C-link 的三個先驗。這些格位不需要任何新的網路。
     補完之後這張表就是 Phase 12 研究矩陣的 150 格（同樣的 id）加上 Phase 14 的 Euler-1000 六格。
 
-    Phase 17 在這 156 格之後再往後接（§4.9 Phase 17）：Flow Matching 權重上的 Heun 12 格與 w = 1 的對照 9 格
-    （`_phase17_integrator_cells`）。前 156 個 id 與位置不動。
+    Phase 17 在這 156 格之後再往後接 75 格，共 231 格（§4.9 Phase 17）：Flow Matching 權重上的 Heun 12 格與 w = 1 的
+    對照 9 格（`_phase17_integrator_cells`），再來是三個組合配方的 54 格（`_phase17_combination_cells`）。
+    前 156 個 id 與位置不動。
     """
     cfg = evaluation if evaluation is not None else get_profile(False).evaluation
     long_steps = cfg.ancestral_steps  # 協定是 T = 1000；冒煙設定的 T 較小，Flow Matching 的 Euler 跟著用同一個步數
@@ -535,6 +551,7 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
             cells.append(Cell.of("ae_prior_latent", sampler, 1, "tau", cfg.tau_main, train_seed))
 
     cells.extend(_phase17_integrator_cells(cfg))
+    cells.extend(_phase17_combination_cells(cfg))
     return cells
 
 
@@ -557,6 +574,20 @@ def _phase17_integrator_cells(cfg: EvalConfig) -> list[Cell]:
     ):
         for train_seed in TRAIN_SEEDS:
             cells.append(Cell(model, sampler, steps, 1.0, train_seed))
+    return cells
+
+
+def _phase17_combination_cells(cfg: EvalConfig) -> list[Cell]:
+    """Phase 17 的 B（plan.md §6）：三個組合配方各在自己那一族的 50 步確定性取樣器上掃整個 w 網格，三個種子。
+
+    1000 步的取樣器不跑（§4.9 Phase 17 第 2 點）：「每個設定兩個協定取樣器」只管主表的設定，而潛空間 DiT 的前向讓那些格位
+    佔掉這一期大半的成本。矩陣只往後附加、權重都留著，之後要補就接在這後面。
+    """
+    cells: list[Cell] = []
+    for model, sampler in (("fm_unet_latent", "euler"), ("ddpm_dit_latent", "ddim"), ("fm_dit_latent", "euler")):
+        for w in cfg.w_grid:
+            for train_seed in TRAIN_SEEDS:
+                cells.append(Cell(model, sampler, PILOT_STEPS, w, train_seed))
     return cells
 
 
@@ -751,6 +782,8 @@ __all__ = [
     "DIFFUSION_SAMPLERS",
     "E_LIK_VARIANTS",
     "KNOBS",
+    "COMBINATION_AXIS_BY_MODEL_SAMPLER",
+    "COMBINATION_MODELS",
     "KNOB_BY_SAMPLER",
     "MODEL_CALLS_PER_STEP",
     "MODELS",

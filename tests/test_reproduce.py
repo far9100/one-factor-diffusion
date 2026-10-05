@@ -151,7 +151,8 @@ def test_cifar10_primary_dry_run_lists_the_recipes_of_its_matrix() -> None:
     assert all(p >= 0 for p in positions) and positions == sorted(positions), result.stdout
     assert "runs/cifar10_primary" in result.stdout
     train = result.stdout[result.stdout.find("：train ==="):result.stdout.find("：matrix ===")]
-    models = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_dit_pixel", "ddpm_unet_latent", "cvae_bern_pixel_sigma", "cgan_sn_pixel")
+    models = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_dit_pixel", "ddpm_unet_latent", "cvae_bern_pixel_sigma", "cgan_sn_pixel",
+              "fm_unet_latent", "ddpm_dit_latent", "fm_dit_latent")  # 最後三個是 Phase 17 的組合配方，都走 train.py
     for model in models:
         for seed in (0, 1, 2):
             assert (f"--model {model} --train-seed {seed}" in train) or (f"跳過 {model} s{seed}" in train), train
@@ -159,7 +160,9 @@ def test_cifar10_primary_dry_run_lists_the_recipes_of_its_matrix() -> None:
         assert (f"{script} --model {model} " in train) or (f"跳過 {model} s0" in train), train
     for probe in ("ddpm_unet_pixel_b2", "ddpm_unet_pixel_b4", "ddpm_dit_pixel_b2"):
         assert f"--model {probe} " not in train and f"跳過 {probe} " not in train, train
-    assert "/18 個主資料集網路有紀錄" in train  # Phase 16 不訓練新的網路
+    assert f"/{3 * len(models)} 個主資料集網路有紀錄" in train  # Phase 13 到 15 的 18 個，加 Phase 17 的 9 個
+    for model in models[-3:]:
+        assert f"train_vae.py --model {model} " not in train and f"train_gan.py --model {model} " not in train
     # Phase 13 的 12 格、Phase 14 的 24 格、Phase 15 的 18 格、Phase 16 的 102 格，加上 Phase 17 往後接的
     from genlab.config import cifar10_primary_profile
     from genlab.matrix import build_cifar10_primary_matrix

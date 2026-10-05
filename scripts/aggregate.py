@@ -46,6 +46,7 @@ from genlab.eval.feature_spaces import (
     agreement,
 )
 from genlab.matrix import (
+    COMBINATION_MODELS,
     DIFFUSION_MODELS,
     DIFFUSION_SAMPLERS,
     E_LIK_VARIANTS,
@@ -128,6 +129,22 @@ AXIS_GROUPS = [
     ("C-link", "診斷 C-link：軸向 C 的自編碼器配三種先驗"),
     ("shared", "跨軸向共用"),
 ]
+
+# Phase 17 的三個組合軸向（plan.md §4.8）。只在主資料集目錄出現：直接加進上面的清單，MNIST 的頁會多出「尚未開始」的軸向。
+PHASE17_AXIS_GROUPS = [
+    ("BC", "組合 B＋C：潛空間的 Flow Matching"),
+    ("CD", "組合 C＋D：潛空間的 DiT"),
+    ("BCD", "組合 B＋C＋D：潛空間的 Flow Matching DiT"),
+]
+
+
+def axis_groups() -> list[tuple[str, str]]:
+    """檢視頁的軸向分組：`AXIS_GROUPS`，主資料集目錄在「跨軸向共用」之前多三個組合軸向。每次呼叫都讀模組的清單。"""
+    groups = list(AXIS_GROUPS)
+    if is_primary_directory():
+        shared = [group for group in groups if group[0] == "shared"]
+        groups = [group for group in groups if group[0] != "shared"] + PHASE17_AXIS_GROUPS + shared
+    return groups
 
 # F 系列不分軸向：每一張都是跨設定的比較。F9／F10 是 Phase 8 的跨家族平面（§4.10）。
 # F12 到 F14 是 Phase 17 的三張（積分器、變因組合、DiT 的引導分支），只在主資料集目錄有。
@@ -932,6 +949,10 @@ MODEL_STYLE = {
     "cgan_sn_pixel": ("#e377c2", "X"),
     "cgan_mlp2014_pixel": ("#7f7f7f", "x"),
     "ae_prior_latent": ("#17becf", "*"),
+    # Phase 17 的三個組合配方（F3 與 F13 用）
+    "fm_unet_latent": ("#17a589", "s"),
+    "ddpm_dit_latent": ("#c0392b", "<"),
+    "fm_dit_latent": ("#34495e", ">"),
 }
 DEFAULT_STYLE = ("#7f7f7f", "x")
 
@@ -2747,7 +2768,7 @@ def figure_section(log: dict) -> list[str]:
     # 這個目錄的矩陣裡沒有的軸向不出小節：CIFAR-10 不建 F0（plan.md §6），印「尚未產生」會讓人以為之後會有。
     # 矩陣裡有、只是還沒畫的軸向照舊標「尚未產生」。
     axes_in_matrix = {cell.axis for cell in build_matrix()} | {"shared"}
-    for axis, title in AXIS_GROUPS:
+    for axis, title in axis_groups():
         records = [r for r in everything if r.get("axis", "shared") == axis]
         if not records and axis not in axes_in_matrix:
             continue
@@ -2981,7 +3002,7 @@ def progress_paragraph() -> str:
     cells = [read_json(path) for path in sorted(CELLS_DIR.glob("*.json"))] if CELLS_DIR.exists() else []
     valid = sum(1 for cell in cells if cell.get("valid"))
     covered = {cell.get("axis") for cell in cells}
-    pending = [title for axis, title in AXIS_GROUPS if axis not in covered and axis != "shared"]
+    pending = [title for axis, title in axis_groups() if axis not in covered and axis != "shared"]
 
     parts = ["<p><strong>目前進度：</strong>"]
     if networks:
@@ -4312,6 +4333,7 @@ def build_study_index(cells: list[dict], profile) -> str:
     parts += main_table_section()
     # Phase 17 的三張表各一節（§4.10）；檔案不存在的不出現，Phase 12 的頁因此不變。
     parts += phase17_table_section("integrator", "Phase 17：軸向 B 的積分器")
+    parts += phase17_table_section("combinations", "Phase 17：變因的組合")
     parts += f_series_section(load_figure_log())
     parts += figure_section(load_figure_log())
     # 研究與主資料集的目錄畫整個 V 系列，格位瀏覽器照 MNIST 的寫法連到 V11、V12（只連存在的檔案）。
@@ -4601,8 +4623,270 @@ def make_f12(cells: list[dict]) -> dict | None:
     }
 
 
+# ---- B：變因的組合 ----
+
+# 三個變因各兩個水準；一個角是 (目標, 骨幹, 空間)，由 `registry.spec` 讀出來，不另寫一張對照表。
+COMBINATION_FACTORS = (
+    ("B", "objective", ("eps", "velocity"), "目標：ε → 速度"),
+    ("D", "backbone", ("unet", "dit"), "骨幹：U-Net → DiT"),
+    ("C", "space", ("pixel", "latent"), "空間：像素 → 潛空間"),
+)
+COMBINATION_LEVEL_TEXT = {"eps": "ε", "velocity": "速度", "unet": "U-Net", "dit": "DiT", "pixel": "像素", "latent": "潛空間"}
+# 圖例用英文：matplotlib 的預設字型沒有中文字形。
+COMBINATION_LEVEL_TEXT_EN = {"eps": "eps", "velocity": "velocity", "unet": "U-Net", "dit": "DiT", "pixel": "pixel", "latent": "latent"}
+COMBINATION_METRICS = INTEGRATOR_METRICS  # TSTR（百分點）、ln FD、coverage：同一組轉換
+
+
+def combination_corners() -> dict[tuple[str, str, str], dict]:
+    """(目標, 骨幹, 空間) → 這個角的模型與它那一族 50 步的確定性取樣器（§4.7 第 9 項 (b)）。八個角有七個。"""
+    protocol = registry.protocol_cells()  # CIFAR-10 的四個擴散設定是 DDIM-50／Euler-50
+    corners: dict[tuple[str, str, str], dict] = {}
+    for model in DIFFUSION_MODELS + COMBINATION_MODELS:
+        spec = registry.spec(model)
+        sampler, steps = protocol.get(model, spec.protocol)
+        corners[(spec.objective, spec.backbone, spec.space)] = {"model": model, "sampler": sampler, "steps": steps}
+    return corners
+
+
+def combination_groups(cells: list[dict], w: float) -> dict[tuple[str, str, str], list[dict]]:
+    """w 固定時每個角的格位（依種子排序）；沒有格位的角不出現。"""
+    good = valid_cells(cells)
+    groups = {}
+    for key, corner in combination_corners().items():
+        group = [c for c in good
+                 if (c["model"], c["sampler"], c["steps"], c["w"]) == (corner["model"], corner["sampler"], corner["steps"], w)]
+        if group:
+            groups[key] = sorted(group, key=lambda c: c["train_seed"])
+    return groups
+
+
+def _corner(base: tuple[str, str, str], **levels: str) -> tuple[str, str, str]:
+    names = [name for _, name, _, _ in COMBINATION_FACTORS]
+    return tuple(levels.get(name, base[index]) for index, name in enumerate(names))
+
+
+def combination_contrasts() -> list[dict]:
+    """能算的對比：每個變因在另外兩個變因的每一種設定下的效果、兩兩的交互作用、三者合一對加成預測的殘差。
+
+    只列四個（或兩個、五個）角都存在的對比；缺像素的 Flow Matching + DiT，所以每一對變因只剩一個交互作用，三階交互作用不在裡面。
+    每個對比是 [(角, 係數), …]；`kind` 是 effect／interaction／residual。
+    """
+    corners = combination_corners()
+    names = [name for _, name, _, _ in COMBINATION_FACTORS]
+    contrasts: list[dict] = []
+    settings = sorted({key for key in corners})
+    for index, (letter, name, (low, high), text) in enumerate(COMBINATION_FACTORS):
+        for key in settings:
+            if key[index] != low:
+                continue
+            other = _corner(key, **{name: high})
+            if other in corners:
+                context = "、".join(COMBINATION_LEVEL_TEXT[key[i]] for i in range(3) if i != index)
+                contrasts.append({"kind": "effect", "name": letter, "context": context, "terms": [(other, 1.0), (key, -1.0)]})
+    for i in range(3):
+        for j in range(i + 1, 3):
+            (li, ni, (lo_i, hi_i), _), (lj, nj, (lo_j, hi_j), _) = COMBINATION_FACTORS[i], COMBINATION_FACTORS[j]
+            third = 3 - i - j
+            for level in COMBINATION_FACTORS[third][2]:
+                base = _corner(("eps", "unet", "pixel"), **{names[third]: level})
+                four = [(_corner(base, **{ni: hi_i, nj: hi_j}), 1.0), (_corner(base, **{ni: hi_i, nj: lo_j}), -1.0),
+                        (_corner(base, **{ni: lo_i, nj: hi_j}), -1.0), (_corner(base, **{ni: lo_i, nj: lo_j}), 1.0)]
+                if all(key in corners for key, _ in four):
+                    # 名字照 B、C、D 的字母順序排，與 plan.md 的寫法一致（B×C、C×D、B×D）
+                    first, second = sorted((li, lj))
+                    contrasts.append({"kind": "interaction", "name": f"{first}×{second}",
+                                      "context": COMBINATION_LEVEL_TEXT[level], "terms": four})
+    full, zero = ("velocity", "dit", "latent"), ("eps", "unet", "pixel")
+    singles = [_corner(zero, **{name: levels[1]}) for _, name, levels, _ in COMBINATION_FACTORS]
+    if full in corners and all(key in corners for key in singles):
+        contrasts.append({"kind": "residual", "name": "三者合一 − 三個單一效果之和", "context": "",
+                          "terms": [(full, 1.0)] + [(key, -1.0) for key in singles] + [(zero, 2.0)]})
+    return contrasts
+
+
+def combination_summary(cells: list[dict], w: float) -> dict | None:
+    """一個 w 上的七個角與全部對比。標準差只在這個 w 的各個角上合併（§4.7 第 9 項：不跨 w、不沿用主表的）。"""
+    groups = combination_groups(cells, w)
+    combos = {key for key, corner in combination_corners().items() if corner["model"] in COMBINATION_MODELS}
+    if not combos & set(groups):
+        return None
+    summary: dict = {"w": w, "corners": {}, "metrics": {}}
+    for key, group in groups.items():
+        summary["corners"][key] = {
+            "model": group[0]["model"], "sampler": f"{group[0]['sampler']}{group[0]['steps']}", "n": len(group),
+            "gflops_forward": dig(group[0], "efficiency.gflops_forward"), "params": dig(group[0], "efficiency.params"),
+        }
+    for title, path_, transform, _ in COMBINATION_METRICS:
+        values = {key: _values(group, path_, transform) for key, group in groups.items()}
+        s, dof = pooled_std(list(values.values()))
+        n_seeds = min((len(v) for v in values.values()), default=0)
+        stds = {key: mean_std(v)[1] for key, v in values.items()}
+        rows = []
+        for contrast in combination_contrasts():
+            if not all(key in values and values[key] for key, _ in contrast["terms"]):
+                continue
+            value = sum(c * sum(values[key]) / len(values[key]) for key, c in contrast["terms"])
+            threshold = contrast_threshold(s, n_seeds, dof, tuple(c for _, c in contrast["terms"]))
+            rows.append({**contrast, "value": value, "threshold": threshold,
+                         "resolved": None if threshold is None else abs(value) > threshold})
+        summary["metrics"][title] = {
+            "means": {key: mean_std(v) for key, v in values.items()}, "pooled_std": s, "pooled_dof": dof, "n_seeds": n_seeds,
+            "contrasts": rows,
+            # 等變異的前提：哪一個角的種子標準差超過合併值的兩倍（§4.7 第 9 項要求先回報）
+            "wide": sorted(key for key, std in stds.items() if s and std is not None and std > 2 * s),
+        }
+    return summary
+
+
+def corner_text(key: tuple[str, str, str]) -> str:
+    return "＋".join(COMBINATION_LEVEL_TEXT[level] for level in key)
+
+
+def write_combination_tables(cells: list[dict]) -> tuple[Path, Path] | tuple[()]:
+    """`results/tables/combinations.{md,csv}`（§4.10）：七個角沿 w 網格、三個變因的效果、交互作用與它們的門檻。"""
+    if not is_primary_directory():
+        return ()
+    evaluation = get_profile(False).evaluation
+    summaries = [s for s in (combination_summary(cells, w) for w in evaluation.w_grid) if s is not None]
+    if not summaries:
+        return ()
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    corners = combination_corners()
+    primary_ws = (1.0, evaluation.w_main)
+    lines = [
+        "# 變因的組合：目標 × 骨幹 × 空間的七個角（plan.md §4.7 第 9 項 (b)，Phase 17）",
+        "",
+        "軸向 B、C、D 各自只換一個變因。這張表加上三個同時換兩個或三個變因的配方，問兩件事：同一個變因在另一個情境下的效果是否相同，"
+        "兩個變因一起換的效果是否等於各自效果的和。每個角都在它那一族 50 步的確定性取樣器上（ε 模型是 DDIM-50，速度模型是 Euler-50），"
+        "數字是三個訓練種子的 mean ± std。",
+        "**讀這張表之前**：(1) 八個角缺像素空間的 Flow Matching + DiT，所以目標與骨幹的交互作用只能在潛空間裡估，三個變因的三階交互作用無法估計。"
+        "(2) 潛空間的四個配方共用同一個自編碼器，跨空間的對比都以這一個自編碼器為條件。"
+        "(3) 潛空間 DiT 用 patch 1：它對 U-Net 的前向計算量比與像素空間的不同（見下表），骨幹在潛空間的效果帶著這個差別。"
+        "(4) 潛空間 DiT 沒有預算探針，它在這個預算下是否收斂沒有量過。"
+        "(5) 目標的效果是在 50 步的取樣器上比的，兩個取樣器隨步數收斂的速度不同，這個差別也在裡面。",
+        "**門檻**：t(0.975) × 合併標準差 × √(Σc²/n)，標準差只在同一個 w 的七個角上合併。單一效果是兩個角相減（Σc² = 2，就是 MRD），"
+        "交互作用是四個角的對比（Σc² = 4），三者合一對加成預測的殘差是五個角（Σc² = 8）。在門檻內只表示「小於可分辨的大小」，不表示效果相加。"
+        f"主要的對比事先指定為 TSTR 在 {knob_text('w', 1.0)} 與 {knob_text('w', evaluation.w_main)} 上的三個交互作用；其餘是描述性的。",
+        "",
+        "## 七個角",
+        "",
+        "| 角（目標＋骨幹＋空間） | 模型 | 取樣器 | 參數 | GFLOPs／前向 |",
+        "|---|---|---|---|---|",
+    ]
+    reference = summaries[0]["corners"]
+    for key in sorted(corners):
+        info = reference.get(key)
+        lines.append(
+            f"| {corner_text(key)} | `{corners[key]['model']}` | {corners[key]['sampler']}{corners[key]['steps']} | "
+            f"{num(info and info['params'], ',d')} | {num(info and info['gflops_forward'], '.4f')} |"
+        )
+    ratios = []
+    for space in ("pixel", "latent"):
+        unet, dit = reference.get(("eps", "unet", space)), reference.get(("eps", "dit", space))
+        if unet and dit and unet["gflops_forward"] and dit["gflops_forward"]:
+            ratios.append(f"{COMBINATION_LEVEL_TEXT[space]} {dit['gflops_forward'] / unet['gflops_forward']:.2f}")
+    if ratios:
+        lines += ["", f"DiT 對 U-Net 的前向計算量比：{'、'.join(ratios)}。"]
+    csv_rows: list[list] = []
+    for summary in summaries:
+        w = summary["w"]
+        primary = w in primary_ws
+        lines += ["", f"## {knob_text('w', w)}" + ("（主要的對比在這個 w 上）" if primary else ""), ""]
+        header = "| 角 | " + " | ".join(title for title, *_ in COMBINATION_METRICS) + " |"
+        lines += [header, "|---|" + "---|" * len(COMBINATION_METRICS)]
+        for key in sorted(summary["corners"]):
+            cells_of = []
+            for title, _, _, spec in COMBINATION_METRICS:
+                mean, std = summary["metrics"][title]["means"][key]
+                cells_of.append(format_pm(mean, std, spec))
+                csv_rows.append([w, "corner", corner_text(key), "", title, mean, std, None, None, summary["corners"][key]["n"]])
+            lines.append(f"| {corner_text(key)} (n={summary['corners'][key]['n']}) | " + " | ".join(cells_of) + " |")
+        for title, _, _, spec in COMBINATION_METRICS:
+            metric = summary["metrics"][title]
+            lines += [
+                "",
+                f"**{title}** 的對比（合併標準差 {num(metric['pooled_std'], spec)}、自由度 {metric['pooled_dof']}）："
+                + ("" if not metric["wide"] else
+                   " 種子標準差超過合併值兩倍的角：" + "、".join(corner_text(key) for key in metric["wide"]) + "，等變異的前提在這裡不成立。"),
+                "",
+                "| 對比 | 情境 | 值 | 門檻 | 超過門檻 |",
+                "|---|---|---|---|---|",
+            ]
+            for row in metric["contrasts"]:
+                kind = {"effect": "效果", "interaction": "交互作用", "residual": "殘差"}[row["kind"]]
+                flag = "—" if row["resolved"] is None else ("是" if row["resolved"] else "否")
+                lines.append(f"| {kind} {row['name']} | {row['context'] or '—'} | {num(row['value'], '+' + spec)} | "
+                             f"{num(row['threshold'], spec)} | {flag} |")
+                csv_rows.append([w, row["kind"], row["name"], row["context"], title, row["value"], None,
+                                 row["threshold"], row["resolved"], metric["n_seeds"]])
+    md_path = TABLES_DIR / "combinations.md"
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    csv_path = write_csv_table(
+        TABLES_DIR / "combinations.csv",
+        ["w", "kind", "name", "context", "metric", "value", "std", "threshold", "resolved", "n_seeds"], csv_rows,
+    )
+    return md_path, csv_path
+
+
+def make_f13(cells: list[dict]) -> dict | None:
+    """F13：七個角的 w 曲線（像素一欄、潛空間一欄），與三個交互作用對它們的門檻。上列 TSTR，下列 ln FD。"""
+    if not is_primary_directory():
+        return None
+    evaluation = get_profile(False).evaluation
+    summaries = [s for s in (combination_summary(cells, w) for w in evaluation.w_grid) if s is not None]
+    if not summaries:
+        return None
+    rows = [COMBINATION_METRICS[0], COMBINATION_METRICS[1]]
+    figure, axes = plt.subplots(2, 3, figsize=(15, 7.5))
+    for axis_row, (title, _, _, _) in zip(axes, rows):
+        for column, space in enumerate(("pixel", "latent")):
+            axis = axis_row[column]
+            for key in sorted(combination_corners()):
+                if key[2] != space:
+                    continue
+                curve = [(s["w"], *s["metrics"][title]["means"][key]) for s in summaries if key in s["metrics"][title]["means"]]
+                if not curve:
+                    continue
+                colour, marker = MODEL_STYLE.get(combination_corners()[key]["model"], DEFAULT_STYLE)
+                axis.errorbar([w for w, _, _ in curve], [mean for _, mean, _ in curve], yerr=[std or 0.0 for _, _, std in curve],
+                              marker=marker, color=colour, linewidth=1.4, capsize=3,
+                              label=f"{COMBINATION_LEVEL_TEXT_EN[key[0]]} + {COMBINATION_LEVEL_TEXT_EN[key[1]]}")
+            axis.set_title(f"{title}: {space} space", fontsize=10)
+            axis.set_xlabel("guidance weight w", fontsize=8)
+            axis.grid(alpha=0.3)
+            axis.tick_params(labelsize=8)
+            axis.legend(fontsize=7)
+        axis = axis_row[2]
+        names = [row["name"] for row in summaries[0]["metrics"][title]["contrasts"] if row["kind"] == "interaction"]
+        for name, colour in zip(names, ("#1f77b4", "#ff7f0e", "#2ca02c")):
+            points = [(s["w"], row["value"], row["threshold"]) for s in summaries
+                      for row in s["metrics"][title]["contrasts"] if row["kind"] == "interaction" and row["name"] == name]
+            axis.plot([w for w, _, _ in points], [value for _, value, _ in points], marker="o", color=colour, linewidth=1.4, label=name)
+            axis.fill_between([w for w, _, _ in points], [-(t or 0.0) for _, _, t in points], [(t or 0.0) for _, _, t in points],
+                              color=colour, alpha=0.08)
+        axis.axhline(0.0, color="#555", linewidth=0.8)
+        axis.set_title(f"{title}: interactions (band = threshold)", fontsize=10)
+        axis.set_xlabel("guidance weight w", fontsize=8)
+        axis.grid(alpha=0.3)
+        axis.tick_params(labelsize=8)
+        axis.legend(fontsize=7)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "combinations.png")
+    return {
+        "figure_id": "F13",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "caption": (
+            "F13 變因的組合。左兩欄是七個角沿 w 網格的曲線（像素空間一欄、潛空間一欄；上列 TSTR 以百分點計，下列 ln FD），"
+            "每個角都在它那一族 50 步的確定性取樣器上，點是三個訓練種子的平均、誤差棒是標準差。右欄是三個交互作用對 w："
+            "線落在同色的帶子裡表示交互作用小於可分辨的大小（不等於效果相加），帶子的半寬是各個 w 自己的門檻。"
+            "八個角缺像素空間的 Flow Matching + DiT，所以目標與骨幹的交互作用只在潛空間裡有。但書與數字見 `results/tables/combinations.md`。"
+            + CAPTION_CAVEAT
+        ),
+    }
+
+
 # 這一節的產生函式定義在 `F_SERIES` 建立之後，所以在這裡才接上去；順序就是圖號的順序。
-F_SERIES += [make_f12]
+F_SERIES += [make_f12, make_f13]
 
 
 def study_main(smoke: bool) -> int:
@@ -4623,7 +4907,7 @@ def study_main(smoke: bool) -> int:
     for path in write_study_main_table(cells, profile):
         print(f"已寫入 {path}")
     # Phase 17 的表（§4.10）：只有主資料集目錄、而且輸入齊備時才寫。
-    for path in write_integrator_tables(cells):
+    for path in (*write_integrator_tables(cells), *write_combination_tables(cells)):
         print(f"已寫入 {path}")
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     INDEX_PATH.write_text(build_study_index(cells, profile), encoding="utf-8")

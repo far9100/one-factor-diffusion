@@ -190,3 +190,226 @@ def test_the_integrator_outputs_exist_only_in_the_primary_directory(tmp_path, mo
     assert aggregate.write_integrator_tables(fake) == ()
     assert aggregate.make_f12(fake) is None
     assert not (tmp_path / "results").exists() and not (tmp_path / "figures").exists()
+
+
+# --------------------------------------------------------------------------------------
+# B：變因的組合
+# --------------------------------------------------------------------------------------
+
+COMBINATION_FAMILIES = (("fm_unet_latent", "euler"), ("ddpm_dit_latent", "ddim"), ("fm_dit_latent", "euler"))
+COMBINATION_IDS = [
+    f"{model}-{sampler}50-w{w}-s{seed}"
+    for model, sampler in COMBINATION_FAMILIES for w in ("1.0", "1.5", "2.0", "3.0", "5.0", "8.0") for seed in TRAIN_SEEDS
+]
+
+
+def test_phase17_appends_the_combination_cells(primary_dir) -> None:  # noqa: F811
+    """三個組合配方各在 50 步的確定性取樣器上掃整個 w 網格；1000 步的取樣器不跑（§4.9 Phase 17 第 2 點）。共 231 格。"""
+    cells = _primary_cells()
+    added = cells[INTEGRATOR_END:]
+    assert [c.cell_id for c in added] == COMBINATION_IDS and len(cells) == 231
+    assert {(c.model, c.sampler): c.axis for c in added} == {
+        ("fm_unet_latent", "euler"): "BC", ("ddpm_dit_latent", "ddim"): "CD", ("fm_dit_latent", "euler"): "BCD",
+    }
+    assert all(c.steps == 50 and c.nfe == (50 if c.w == 1.0 else 100) for c in added)
+
+
+def test_the_combination_recipes_live_in_their_own_table() -> None:
+    """名字的解析認得它們，但早先各期釘住的清單一個都沒有變（plan.md §4.8）。"""
+    from genlab import registry
+    from genlab.matrix import AXIS_BY_MODEL_SAMPLER, COMBINATION_MODELS, DIFFUSION_MODELS, MODELS, base_model, known_models
+
+    assert COMBINATION_MODELS == ("fm_unet_latent", "ddpm_dit_latent", "fm_dit_latent")
+    assert set(COMBINATION_MODELS) <= set(known_models()) and not set(COMBINATION_MODELS) & set(MODELS)
+    assert all(base_model(name) == name for name in COMBINATION_MODELS)
+    assert DIFFUSION_MODELS == ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent", "ddpm_dit_pixel")
+    assert not any(model in COMBINATION_MODELS for model, _ in AXIS_BY_MODEL_SAMPLER)
+    assert len(registry.trained_recipes()) == 30 and not set(COMBINATION_MODELS) & set(registry.trained_recipes())
+    assert set(registry.protocol_cells()) == set(MODELS)
+    assert registry.flow_models() == ("fm_unet_pixel",)
+    described = {name: (registry.spec(name).objective, registry.spec(name).backbone, registry.spec(name).space)
+                 for name in COMBINATION_MODELS}
+    assert described == {
+        "fm_unet_latent": ("velocity", "unet", "latent"),
+        "ddpm_dit_latent": ("eps", "dit", "latent"),
+        "fm_dit_latent": ("velocity", "dit", "latent"),
+    }
+    assert all(registry.spec(name).pixel_transform == "decode_latent" for name in COMBINATION_MODELS)
+    assert registry.spec("fm_unet_latent").samplers == ("euler",) and "ddim" in registry.spec("ddpm_dit_latent").samplers
+    # 既有模型的骨幹欄位；變體沿用基底的
+    assert registry.spec("ddpm_dit_pixel").backbone == "dit" and registry.spec("ddpm_dit_pixel_b2").backbone == "dit"
+    assert registry.spec("ddpm_unet_latent").backbone == "unet" and registry.spec("cgan_sn_pixel").backbone is None
+
+
+def test_the_registry_builds_the_network_the_name_says() -> None:
+    """骨幹與空間問 spec。這條測試檢查建出來的網路的**形狀設定**，不只是權重的形狀：
+
+    patch 1 的潛空間 DiT 與像素 DiT 每一個權重的形狀都相同（token 維度都是 12，位置嵌入不存檔），
+    所以把潛空間的權重載進一個像素的 DiT，`load_state_dict` 不會報錯——網路建錯了只有這裡看得出來。
+    """
+    from genlab import registry
+    from genlab.config import LATENT_DIT_PATCH_SIZE, cifar10_primary_profile
+    from genlab.eval.efficiency import parameter_count
+    from genlab.nn.dit import DiT
+    from genlab.nn.unet import UNet
+
+    profile = cifar10_primary_profile()
+    latent_unet = registry.build_network("ddpm_unet_latent", profile)
+    for name in ("ddpm_dit_latent", "fm_dit_latent"):
+        for prepared in (profile, registry.config_for(name, profile)):  # 不論呼叫端有沒有先過 config_for
+            net = registry.build_network(name, prepared)
+            assert isinstance(net, DiT)
+            assert (net.config.image_size, net.config.in_channels, net.config.patch_size) == (8, 12, LATENT_DIT_PATCH_SIZE) == (8, 12, 1)
+            assert net.pos_embed.shape[1] == 64
+        # §4.4 的 ±10 %，對象是潛空間的 U-Net
+        assert abs(parameter_count(net) / parameter_count(latent_unet) - 1.0) < 0.10
+    assert registry.config_for("ddpm_dit_latent", profile).dit.patch_size == 1 and profile.dit.patch_size == 2
+    assert registry.config_for("fm_unet_latent", profile) is profile
+
+    pixel_dit = registry.build_network("ddpm_dit_pixel", profile)
+    latent_dit = registry.build_network("ddpm_dit_latent", profile)
+    assert {k: v.shape for k, v in pixel_dit.state_dict().items()} == {k: v.shape for k, v in latent_dit.state_dict().items()}
+    assert pixel_dit.pos_embed.shape[1] == 256 != latent_dit.pos_embed.shape[1]
+
+    fm_latent = registry.build_network("fm_unet_latent", profile)
+    assert isinstance(fm_latent, UNet) and fm_latent.config.in_channels == 12
+    assert {k: v.shape for k, v in fm_latent.state_dict().items()} == {k: v.shape for k, v in latent_unet.state_dict().items()}
+    # Phase 11 的預算探針仍是像素的 DiT
+    assert registry.build_network("ddpm_dit_pixel_b2", profile).config.patch_size == 2
+
+
+def test_the_latent_velocity_loss_is_encode_then_drop_then_flow_loss() -> None:
+    """潛空間的速度模型用 `flow_loss`，不是 ε 損失：與手寫的「編碼、丟標籤、`flow_loss`」逐位元相同，也與潛空間的 ε 損失不同。"""
+    import torch
+
+    from genlab import registry
+    from genlab.config import smoke_profile
+    from genlab.diffusion.cfg import drop_labels
+    from genlab.diffusion.flow import flow_loss
+    from genlab.diffusion.schedule import NoiseSchedule
+
+    profile = smoke_profile()
+    shape = (profile.ae.z_channels, profile.ae.image_size // 4, profile.ae.image_size // 4)
+
+    class Wrapper:
+        def encode(self, images, *, sample=True, generator=None):  # noqa: ANN001, ANN202
+            return torch.randn(images.shape[0], *shape, generator=generator)
+
+    torch.manual_seed(0)
+    net = registry.build_network("fm_unet_latent", profile)
+    with torch.no_grad():  # 新建的網路輸出層是零；擾動一下，損失才看得出目標的差別
+        for parameter in net.parameters():
+            parameter.add_(0.05 * torch.randn_like(parameter))
+    images = torch.randn(8, *profile.data.image_shape)
+    labels = torch.arange(8) % 10
+    null_index = profile.unet.num_classes
+
+    loss_fn = registry.training_loss_fn("fm_unet_latent", profile, wrapper=Wrapper())  # 速度模型不需要 schedule
+    got = loss_fn(net, images, labels, torch.Generator().manual_seed(5))
+    generator = torch.Generator().manual_seed(5)
+    latents = Wrapper().encode(images, sample=True, generator=generator)
+    expected = flow_loss(net, latents, drop_labels(labels, profile.train.p_uncond, null_index, generator), generator)
+    assert float(got) == float(expected)
+
+    schedule = NoiseSchedule(profile.schedule, device="cpu")
+    eps_loss = registry.training_loss_fn("ddpm_unet_latent", profile, schedule=schedule, wrapper=Wrapper())
+    assert float(eps_loss(net, images, labels, torch.Generator().manual_seed(5))) != float(got)
+    with pytest.raises(ValueError):
+        registry.training_loss_fn("ddpm_dit_latent", profile, wrapper=Wrapper())  # ε 模型要 schedule
+    with pytest.raises(ValueError):
+        registry.training_loss_fn("fm_dit_latent", profile, schedule=schedule)  # 潛空間要自編碼器
+
+
+def test_train_refuses_a_combination_recipe_outside_the_primary_directory(tmp_path, monkeypatch) -> None:
+    """沒有標記檔的目錄是 MNIST：在那裡訓練組合配方會多出一份追蹤中的訓練摘要，所以直接拒絕（冒煙除外）。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["train.py", "--model", "fm_dit_latent", "--train-seed", "0"])
+    with pytest.raises(SystemExit) as raised:
+        load_script("train").main()
+    assert "runs/cifar10_primary" in str(raised.value)
+    assert not (tmp_path / "results").exists() and not (tmp_path / "checkpoints").exists()
+
+
+def test_the_contrasts_are_the_ones_the_seven_corners_allow() -> None:
+    """九個單一效果（每個變因三個情境）、三個交互作用（每一對變因各一個）、一個五個角的殘差；缺的那個角讓其餘的都算不出來。"""
+    aggregate = load_script("aggregate")
+    corners = aggregate.combination_corners()
+    assert len(corners) == 7 and ("velocity", "dit", "pixel") not in corners
+    assert corners[("velocity", "dit", "latent")]["model"] == "fm_dit_latent"
+    contrasts = aggregate.combination_contrasts()
+    effects = [c for c in contrasts if c["kind"] == "effect"]
+    assert sorted(c["name"] for c in effects) == ["B"] * 3 + ["C"] * 3 + ["D"] * 3
+    assert {(c["name"], c["context"]) for c in contrasts if c["kind"] == "interaction"} == {
+        ("B×C", "U-Net"), ("C×D", "ε"), ("B×D", "潛空間"),
+    }
+    residual = [c for c in contrasts if c["kind"] == "residual"]
+    assert len(residual) == 1 and sum(weight**2 for _, weight in residual[0]["terms"]) == 8
+    for contrast in contrasts:
+        assert sum(weight for _, weight in contrast["terms"]) == pytest.approx(0.0)  # 都是對比
+        assert sum(weight**2 for _, weight in contrast["terms"]) == {"effect": 2, "interaction": 4, "residual": 8}[contrast["kind"]]
+
+
+def _write_combination_cells(directory) -> None:
+    """合成的格位：TSTR = 0.60 + 目標 0.01 + 骨幹 −0.02 + 空間 −0.03，潛空間裡目標與骨幹一起換再多 +0.02；種子每個 +0.004。"""
+    from genlab import registry
+
+    for cell in _primary_cells():
+        spec = registry.spec(cell.model)
+        tstr = 0.60 + 0.004 * cell.train_seed
+        if spec.family == "diffusion":
+            velocity, dit, latent = spec.objective == "velocity", spec.backbone == "dit", spec.space == "latent"
+            tstr += 0.01 * velocity - 0.02 * dit - 0.03 * latent + 0.02 * (velocity and dit and latent)
+        _write_cell(directory, cell, tstr=tstr)
+
+
+def test_the_combination_table_recovers_a_planted_interaction(primary_dir) -> None:  # noqa: F811
+    aggregate = load_script("aggregate")
+    _write_combination_cells(primary_dir)
+    cells = aggregate.load_cells()
+    summary = aggregate.combination_summary(cells, 2.0)
+    tstr = summary["metrics"]["TSTR (pp)"]
+    assert len(summary["corners"]) == 7 and tstr["pooled_dof"] == 14 and tstr["pooled_std"] == pytest.approx(0.4)
+    assert tstr["wide"] == []
+    by = {(c["kind"], c["name"], c["context"]): c for c in tstr["contrasts"]}
+    assert by[("effect", "B", "U-Net、像素")]["value"] == pytest.approx(1.0)
+    assert by[("effect", "B", "U-Net、潛空間")]["value"] == pytest.approx(1.0)
+    assert by[("effect", "B", "DiT、潛空間")]["value"] == pytest.approx(3.0)
+    assert by[("effect", "D", "ε、像素")]["value"] == pytest.approx(-2.0)
+    assert by[("effect", "C", "ε、U-Net")]["value"] == pytest.approx(-3.0)
+    assert by[("interaction", "B×C", "U-Net")]["value"] == pytest.approx(0.0, abs=1e-9)
+    assert by[("interaction", "C×D", "ε")]["value"] == pytest.approx(0.0, abs=1e-9)
+    assert by[("interaction", "B×D", "潛空間")]["value"] == pytest.approx(2.0)
+    assert by[("residual", "三者合一 − 三個單一效果之和", "")]["value"] == pytest.approx(2.0)
+    mrd = aggregate.minimum_resolvable_difference(0.4, 3, 14)
+    assert by[("effect", "B", "U-Net、像素")]["threshold"] == pytest.approx(mrd)
+    assert by[("interaction", "B×D", "潛空間")]["threshold"] == pytest.approx(math.sqrt(2) * mrd)
+    assert by[("residual", "三者合一 − 三個單一效果之和", "")]["threshold"] == pytest.approx(2 * mrd)
+    assert by[("interaction", "B×D", "潛空間")]["resolved"] is True and by[("interaction", "B×C", "U-Net")]["resolved"] is False
+
+    md_path, csv_path = aggregate.write_combination_tables(cells)
+    text = md_path.read_text(encoding="utf-8")
+    assert text.count("## w = ") == 6 and "（主要的對比在這個 w 上）" in text and "MNIST" not in text
+    assert "| 交互作用 B×D | 潛空間 | +2.00 |" in text and "三階交互作用無法估計" in text
+    assert "`fm_dit_latent`" in text and "DiT 對 U-Net 的前向計算量比：像素 1.00、潛空間 1.00" in text
+    with csv_path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert {r["kind"] for r in rows} == {"corner", "effect", "interaction", "residual"}
+    assert len([r for r in rows if r["kind"] == "corner" and r["metric"] == "TSTR (pp)"]) == 7 * 6
+
+    record = aggregate.make_f13(cells)
+    assert record["figure_id"] == "F13" and (primary_dir / "figures" / record["file"]).exists()
+    assert aggregate.make_f13 in aggregate.F_SERIES and "MNIST" not in record["caption"]
+    # F3 照定義替每個 w_main 的設定畫一點：新配方有自己的顏色，不是預設的灰
+    assert all(name in aggregate.MODEL_STYLE for name in ("fm_unet_latent", "ddpm_dit_latent", "fm_dit_latent"))
+    assert aggregate.make_f3(cells) is not None
+
+
+def test_the_combination_outputs_and_axis_groups_exist_only_in_the_primary_directory(primary_dir, tmp_path_factory, monkeypatch) -> None:  # noqa: F811
+    aggregate = load_script("aggregate")
+    groups = aggregate.axis_groups()
+    assert [axis for axis, _ in groups][-4:] == ["BC", "CD", "BCD", "shared"]
+    assert [g for g in groups if g[0] not in ("BC", "CD", "BCD")] == aggregate.AXIS_GROUPS
+    root = tmp_path_factory.mktemp("mnist_root")
+    monkeypatch.chdir(root)
+    assert aggregate.axis_groups() == aggregate.AXIS_GROUPS
+    assert aggregate.write_combination_tables([]) == () and aggregate.make_f13([]) is None

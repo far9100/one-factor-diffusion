@@ -701,6 +701,11 @@ CIFAR10_MEM_HIST_MAX: float | None = 16.0
 # 50,000 張、batch 128、drop_last 時一個 epoch 是 390 步，恰好 48 個 epoch。
 CIFAR10_EPOCHS = 48
 
+# 潛空間 DiT 的 patch 大小（plan.md §4.4 的 Phase 17 段，作者 2026-10-05 的選擇）。潛碼的邊長是影像的四分之一，
+# patch 1 讓每個潛碼位置自成一個 token（主資料集 64 個）。它是模組常數而不是 `DiTConfig` 的欄位：像素 DiT 的設定不變，
+# 每個目錄序列化進 metadata 的設定也不會多出一個鍵；潛空間 DiT 實際用的設定由 `registry.latent_dit_config` 給。
+LATENT_DIT_PATCH_SIZE = 1
+
 
 def cifar10_profile(budget_multiplier: int = 1, ae_z_channels: int | None = None) -> Profile:
     """Phase 11 的 CIFAR-10 先導（plan.md §4.1、§4.4、§4.5、§4.7 第 7 項、§4.9）。
@@ -774,6 +779,7 @@ __all__ = [
     "AEConfig",
     "AETrainConfig",
     "CIFAR10_DATA",
+    "LATENT_DIT_PATCH_SIZE",
     "CIFAR10_EPOCHS",
     "CIFAR10_MEM_HIST_MAX",
     "ClassifierConfig",

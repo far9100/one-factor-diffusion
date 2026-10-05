@@ -783,3 +783,103 @@ def test_gan_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) -> None:
     same_image_gap = (a - b).abs().mean()
     shuffled_gap = (a - b.roll(1, dims=0)).abs().mean()
     assert same_image_gap < shuffled_gap
+
+
+def test_combination_recipes_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) -> None:
+    """Phase 17 的三個變因組合：訓練 → 取樣 → 解碼 → 評估，全部經過登錄表（plan.md §2.5、§4.8）。
+
+    這三個配方沒有一行自己的訓練或取樣程式——它們是既有零件的新組合，所以會出錯的地方只有「登錄表把哪個零件接給哪個名字」：
+    骨幹建成哪一個、損失用哪一個、取樣器輸出的潛碼有沒有解碼。每一樣接錯都不會拋例外，只會得到一組看起來正常的數字。
+    """
+    import genlab.training as training_module
+    from genlab import registry
+    from genlab.matrix import COMBINATION_MODELS
+
+    monkeypatch.setattr(training_module, "CHECKPOINT_DIR", tmp_path / "checkpoints")
+    profile = smoke_profile()
+    device = "cpu"
+    train_split = Split(images=fake_train.images, labels=fake_train.labels)
+
+    # 第一階段共用一個自編碼器，與軸向 C 相同（§4.8：`ae_s0`）
+    seed_everything(0)
+    autoencoder = Autoencoder(profile.ae)
+    optimizer = torch.optim.Adam(autoencoder.parameters(), lr=profile.ae_train.lr)
+    noise_gen, data_gen = torch.Generator().manual_seed(0), torch.Generator().manual_seed(1)
+    autoencoder.train()
+    for _ in range(profile.ae_train.epochs):
+        for images, _ in iter_batches(train_split, 32, generator=data_gen, drop_last=True):
+            recon, mu, logvar = autoencoder(images, noise_gen)
+            loss, _ = ae_loss(recon, images, mu, logvar, profile.ae.beta_kl)
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+    wrapper = LatentWrapper(autoencoder, scale_factor=1.0)
+
+    schedule = NoiseSchedule(profile.schedule, device=device)
+    judge, _ = train_classifier(
+        train_split, epochs=profile.judge.epochs, lr=profile.judge.lr,
+        batch_size=profile.judge.batch_size, seed=profile.judge.seed, device=device,
+        cosine_decay=profile.judge.cosine_decay, config=profile.classifier,
+    )
+    expected = {"fm_unet_latent": ("BC", UNet), "ddpm_dit_latent": ("CD", DiT), "fm_dit_latent": ("BCD", DiT)}
+    assert tuple(expected) == COMBINATION_MODELS
+
+    for name, (axis, backbone) in expected.items():
+        spec = registry.spec(name)
+        prepared = registry.config_for(name, profile)
+        summary = train(
+            model_factory=lambda: registry.build_network(name, prepared),
+            model_name=f"smoke_{name}",
+            train_seed=0,
+            split=train_split,
+            loss_fn=registry.training_loss_fn(name, prepared, schedule=schedule, wrapper=wrapper),
+            config=prepared.train,
+            device=device,
+        )
+        assert summary["steps"] == summary["expected_steps"] > 0, name
+
+        model = load_ema_model(registry.build_network(name, prepared), summary["checkpoint"], device)
+        assert isinstance(model, backbone), name
+        if backbone is DiT:
+            # 潛碼是 7×7、patch 1：49 個 token，輸入通道是潛碼的通道數
+            assert (model.config.image_size, model.config.in_channels, model.config.patch_size) == (7, profile.ae.z_channels, 1)
+
+        sampler_name, _ = spec.protocol
+        cell = Cell(name, sampler_name, profile.evaluation.step_grid[0], profile.evaluation.w_main, 0)
+        assert cell.axis == axis
+        images, labels, generation = generate_set(
+            registry.diffusion_sampler(cell, model, schedule),
+            sample_shape=wrapper.latent_shape,
+            to_pixels=wrapper.decode,
+            n_per_class=profile.evaluation.images_per_class,
+            batch_size=profile.evaluation.generation_batch,
+            gen_seed=cell.gen_seed,
+            w=cell.w,
+            device=device,
+        )
+        # 取樣器在潛碼上跑，存下來的是解碼後的像素
+        assert images.shape == (10 * profile.evaluation.images_per_class, 1, 28, 28) and images.dtype == torch.uint8
+        assert generation["nonfinite_count"] == 0, name
+
+        report = evaluate_generated_set(
+            cell,
+            Split(images=from_uint8(images), labels=labels),
+            generation=generation,
+            judge=judge,
+            real_train=train_split,
+            real_test=Split(images=fake_test.images, labels=fake_test.labels),
+            profile=prepared,
+            efficiency=efficiency_report(
+                params=parameter_count(model),
+                gflops_forward=forward_gflops(model, wrapper.latent_shape),
+                nfe=cell.nfe,
+                train_seconds=summary["total_seconds"],
+                gen_seconds=generation["generation_seconds"],
+                gen_seconds_per_image=generation["generation_seconds_per_image"],
+                params_ae=parameter_count(autoencoder),
+                params_decoder=parameter_count(autoencoder.decoder),
+            ),
+            metadata=metadata_block(start_timestamp=utc_timestamp(), config=prepared),
+        )
+        assert set(report) == set(CELL_KEYS) and report["axis"] == axis, name
+        assert report["efficiency"]["nfe"] == 2 * cell.steps and report["efficiency"]["params_ae"] is not None

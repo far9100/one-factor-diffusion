@@ -20,7 +20,7 @@ from genlab import registry
 from genlab.config import get_profile
 from genlab.data import from_uint8, to_uint8
 from genlab.diffusion.schedule import NoiseSchedule
-from genlab.matrix import DIFFUSION_MODELS, DIFFUSION_SAMPLERS, Cell
+from genlab.matrix import COMBINATION_MODELS, DIFFUSION_MODELS, DIFFUSION_SAMPLERS, Cell
 from genlab.training import SAMPLES_DIR, load_ema_model
 from genlab.utils import clip_stats, save_image_grid, setup_runtime, timed
 
@@ -34,7 +34,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="從 checkpoint 取樣並存成 10×8 類別網格")
     parser.add_argument("--checkpoint", required=True)
     # 網路由登錄表依 --model 建（§4.8）；checkpoint 的路徑仍由使用者給，冒煙與正式的都能看。
-    parser.add_argument("--model", default="ddpm_unet_pixel", choices=list(DIFFUSION_MODELS))
+    parser.add_argument("--model", default="ddpm_unet_pixel", choices=list(DIFFUSION_MODELS) + list(COMBINATION_MODELS))
     parser.add_argument("--sampler", default="ancestral", choices=list(DIFFUSION_SAMPLERS))
     parser.add_argument("--steps", type=int, default=None, help="預設：ancestral 用協定的 T，其餘取樣器用 50")
     parser.add_argument("--w", type=float, default=2.0)
