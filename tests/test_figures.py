@@ -31,10 +31,11 @@ aggregate = load_script("aggregate")
 def test_registry_covers_what_phase_2_promises() -> None:
     # plan.md §5：Phase 1F 交付 V4、V6、V10；Phase 2 加上 V1、V2、V3、V5、V11、V12；
     # V8 屬 Phase 3（軸向 C）、V7 屬 Phase 5（要四個模型）、V9 屬 Phase 6（要訓練快照）。
-    # 十二個 id 就是 §4.10 圖錄的全部。
+    # 十二個 id 是 §4.10 圖錄到 Phase 16 為止的全部；V13（分支交換的樣本）是 Phase 17 加的，只屬於主資料集目錄。
     assert set(figures.REGISTRY) == {
-        "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11", "V12"
+        "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11", "V12", "V13"
     }
+    assert figures.PRIMARY_ONLY_FIGURES == ["V13"] and "V13" not in figures.figure_ids(None)
 
 
 def test_v4_columns_are_the_protocol_w_grid_plus_zero() -> None:

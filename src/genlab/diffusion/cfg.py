@@ -57,6 +57,35 @@ def guided_prediction(model: ConditionalModel, x: Tensor, t: Tensor, y: Tensor, 
     return out_u + w * (out_c - out_u)
 
 
+class BranchSwap:
+    """條件分支與無條件分支來自兩個網路的「模型」（plan.md §4.2、§4.7 第 9 項，Phase 17 的診斷）。
+
+    它滿足 `ConditionalModel`：標籤是 null token 的列交給 `uncond_model`，其餘的列交給 `cond_model`。
+    `guided_prediction` 與每一個取樣器因此一行都不用改——它們只是照常把條件與無條件串成一批、呼叫一次模型。
+    這是診斷用的構造，不是一個模型：它不進矩陣，也沒有自己的權重。兩個引數是同一個網路時，結果就是那個網路。
+
+    每個網路只看到屬於它的那幾列（不是整批算完再挑），所以兩個網路各做一半的前向，總量與一個網路相同。
+    """
+
+    def __init__(self, cond_model: ConditionalModel, uncond_model: ConditionalModel) -> None:
+        if cond_model.null_label_index != uncond_model.null_label_index:
+            raise ValueError("兩個網路的 null token 索引不同，不能互換分支")
+        self.cond_model = cond_model
+        self.uncond_model = uncond_model
+        self.null_label_index = cond_model.null_label_index
+
+    def __call__(self, x: Tensor, t: Tensor, y: Tensor) -> Tensor:
+        null = y == self.null_label_index
+        if not bool(null.any()):
+            return self.cond_model(x, t, y)
+        if bool(null.all()):
+            return self.uncond_model(x, t, y)
+        out = torch.empty_like(x)
+        out[~null] = self.cond_model(x[~null], t[~null], y[~null]).to(out.dtype)
+        out[null] = self.uncond_model(x[null], t[null], y[null]).to(out.dtype)
+        return out
+
+
 def drop_labels(
     labels: Tensor, p_uncond: float, null_index: int, generator: torch.Generator | None = None
 ) -> Tensor:
@@ -72,4 +101,4 @@ def drop_labels(
     return torch.where(mask, torch.full_like(labels, null_index), labels)
 
 
-__all__ = ["ConditionalModel", "drop_labels", "guided_prediction"]
+__all__ = ["BranchSwap", "ConditionalModel", "drop_labels", "guided_prediction"]

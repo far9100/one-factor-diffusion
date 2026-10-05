@@ -161,6 +161,12 @@ def test_cifar10_primary_dry_run_lists_the_recipes_of_its_matrix() -> None:
     for probe in ("ddpm_unet_pixel_b2", "ddpm_unet_pixel_b4", "ddpm_dit_pixel_b2"):
         assert f"--model {probe} " not in train and f"跳過 {probe} " not in train, train
     assert f"/{3 * len(models)} 個主資料集網路有紀錄" in train  # Phase 13 到 15 的 18 個，加 Phase 17 的 9 個
+    # Phase 17：主資料集目錄是八個階段，matrix 之後多一個 diagnostics（另外兩個 CIFAR-10 目錄仍是七個）
+    assert f"/{len(PILOT_STAGES) + 1}：" in result.stdout and result.stdout.count("估時：") == len(PILOT_STAGES) + 1
+    assert result.stdout.find("：matrix ===") < result.stdout.find("：diagnostics ===") < result.stdout.find("：figures ===")
+    assert "dit_guidance.py --run" in result.stdout and "/24 組交換有紀錄" in result.stdout
+    for other in ("cifar10", "cifar10_b2"):
+        assert "diagnostics" not in _dry_run("--dataset", other).stdout
     for model in models[-3:]:
         assert f"train_vae.py --model {model} " not in train and f"train_gan.py --model {model} " not in train
     # Phase 13 的 12 格、Phase 14 的 24 格、Phase 15 的 18 格、Phase 16 的 102 格，加上 Phase 17 往後接的

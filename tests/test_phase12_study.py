@@ -146,7 +146,9 @@ def test_figures_draw_the_whole_v_series_in_the_study_directory(study_dir) -> No
     所以 `figure_ids` 必須看標記的 `study`，不能只看資料集名字。
     """
     figures = load_script("figures")
-    assert figures.figure_ids(None) == list(figures.REGISTRY)
+    # V13（分支交換的樣本）是 Phase 17 加的，只屬於主資料集目錄；這裡仍是 V1 到 V12 的十二張
+    assert figures.figure_ids(None) == [name for name in figures.REGISTRY if name not in figures.PRIMARY_ONLY_FIGURES]
+    assert len(figures.figure_ids(None)) == 12 and "V13" not in figures.figure_ids(None)
     assert figures.figure_ids("V4") == ["V4"]
 
 

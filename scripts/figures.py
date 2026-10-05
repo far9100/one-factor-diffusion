@@ -43,7 +43,8 @@ from genlab.matrix import AXIS_BY_MODEL_SAMPLER, DIFFUSION_MODELS, cell_knob, ma
 from genlab.nn.autoencoder import Autoencoder
 from genlab.nn.unet import UNet
 from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR
-from genlab.generate import generated_paths, load_generated
+from genlab.eval import guidance_branches
+from genlab.generate import generated_paths, generated_root, load_generated
 from genlab.utils import (
     CELLS_DIR,
     FIGURES_DIR,
@@ -1146,6 +1147,51 @@ def make_v8(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
 
 
 # figure id → (產生函式, 需要的輸入的說明)
+def make_v13(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
+    """V13：分支交換的樣本（Phase 17，plan.md §4.10）。每個 w、每個骨幹取種子 0 當條件網路，
+    把它的純格位、對照（無條件分支換成同骨幹的下一個種子）與跨骨幹的交換（換成另一個骨幹的下一個種子）並排。
+
+    三者用的是同一批初始雜訊（交換集合以條件網路的 `gen_seed` 生成），所以同一列的影像只差在無條件分支來自哪個網路。
+    全部取自已存的集合，不取樣；缺的集合（對照沒通過有效性規則的 w 不跑跨骨幹）那一欄就不畫。
+    """
+    root = generated_root(smoke) / "phase17"
+    columns: list[tuple[str, torch.Tensor]] = []
+    inputs: list[str] = []
+    short = {"unet": "U", "dit": "D"}
+    for w in guidance_branches.SWAP_WS:
+        for backbone in guidance_branches.BACKBONES:
+            sets = [s for s in guidance_branches.swap_sets() if (s.cond, s.cond_seed, s.w) == (backbone, 0, w)]
+            reference = generated_paths(sets[0].reference_cell)[0]
+            sources = [(f"w{w:g} {short[backbone]}", sets[0].reference_cell, None, reference)]
+            sources += [(f"w{w:g} {short[s.cond]}|{short[s.uncond]}'", s.set_id, root, generated_paths(s.set_id, root=root)[0]) for s in sets]
+            if not all(path.exists() for *_, path in sources[:2]):
+                continue  # 沒有純格位或沒有對照，這一組就沒有可比的東西
+            for label, name, where, path in sources:
+                if path.exists():
+                    split = load_generated(name) if where is None else load_generated(name, root=where)
+                    columns.append((label, take_per_class(split, 1)))
+                    inputs.append(str(path))
+    if not columns:
+        return []
+    # (類別, 欄) 的順序：一列一個類別
+    grid = torch.stack([images for _, images in columns], dim=1).reshape(-1, *columns[0][1].shape[1:])
+    path = labelled_grid(
+        grid, FIGURES_DIR / "branch_swap.png", rows=10, cols=len(columns),
+        col_labels=[label for label, _ in columns], row_labels=[str(c) for c in range(10)],
+        col_title="cond | uncond' (U = U-Net, D = DiT; ' = the next seed)", row_title="class",
+    )
+    return [{
+        "figure_id": "V13", "axis": "shared", "file": path.relative_to(FIGURES_DIR).as_posix(), "inputs": inputs,
+        "sampler": f"{guidance_branches.SWAP_SAMPLER}{guidance_branches.SWAP_STEPS}",
+        "caption": (
+            "V13 分支交換的樣本。每列一個類別。欄名「U」「D」是純 U-Net、純 DiT 的格位（種子 0），「U|U'」是條件分支用 U-Net 種子 0、"
+            "無條件分支用 U-Net 的下一個種子（對照），「U|D'」是無條件分支換成 DiT 的下一個種子（跨骨幹），DiT 那三欄同理；"
+            "前面的 w 是引導權重。同一個骨幹的三欄從同一批初始雜訊出發，影像的差別只來自無條件分支換成了哪個網路。"
+            "沒有畫出來的欄是那個 w 的對照沒有通過有效性規則、跨骨幹的集合因此沒有跑。"
+        ),
+    }]
+
+
 REGISTRY = {
     "V4": (make_v4, "checkpoints/ddpm_unet_pixel_s0.pt"),
     "V6": (make_v6, "checkpoints/ddpm_unet_pixel_s0.pt"),
@@ -1159,7 +1205,11 @@ REGISTRY = {
     "V8": (make_v8, "checkpoints/ae_s0.pt"),
     "V9": (make_v9, "samples/{model}_s{seed}/ 的訓練快照"),
     "V12": (make_v12, "results/cells/ 的 memorization.nearest"),
+    "V13": (make_v13, "generated/phase17/ 的交換集合"),
 }
+
+# Phase 17：只屬於主資料集目錄的圖。其他目錄的 log 裡不該多出一個空的 V13。
+PRIMARY_ONLY_FIGURES = ["V13"]
 
 
 # Phase 11：CIFAR-10 先導的目錄裡只畫 V2（plan.md §4.10）。其他 V 圖的輸入（MNIST 的四個 checkpoint、V9 的快照、
@@ -1172,7 +1222,8 @@ def figure_ids(only: str | None) -> list[str]:
     是 `REGISTRY` 的全部；`--only` 只能挑其中一張。研究目錄要完整的 V 系列，因為它有三個種子與整條 w 曲線。"""
     marker = run_marker()
     pilot = marker.dataset == "cifar10" and marker.study == "pilot"
-    available = PILOT_FIGURES if pilot else list(REGISTRY)
+    primary = marker.dataset == "cifar10" and marker.study == "primary"
+    available = PILOT_FIGURES if pilot else [name for name in REGISTRY if primary or name not in PRIMARY_ONLY_FIGURES]
     requested = [only] if only else list(available)
     unknown = [name for name in requested if name not in available]
     if unknown:

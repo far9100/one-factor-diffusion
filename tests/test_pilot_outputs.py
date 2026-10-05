@@ -282,5 +282,7 @@ def test_figures_keep_every_v_figure_at_the_repository_root(tmp_path, monkeypatc
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv(DATASET_ENV, raising=False)
     figures = load_script("figures")
-    assert figures.figure_ids(None) == list(figures.REGISTRY)
+    # V13（分支交換的樣本）是 Phase 17 加的，只屬於主資料集目錄；這裡仍是 V1 到 V12 的十二張
+    assert figures.figure_ids(None) == [name for name in figures.REGISTRY if name not in figures.PRIMARY_ONLY_FIGURES]
+    assert len(figures.figure_ids(None)) == 12 and "V13" not in figures.figure_ids(None)
     assert figures.figure_ids("V4") == ["V4"]

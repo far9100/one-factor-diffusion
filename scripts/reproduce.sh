@@ -41,6 +41,8 @@ export PYTHONUTF8=1
 
 MNIST_STAGES=(env reference ae train baselines matrix ablation robustness train_cost figures aggregate)
 PILOT_STAGES=(env reference ae train matrix figures aggregate)
+# Phase 17：主資料集目錄在 matrix 之後多一個 diagnostics（DiT 的引導分支診斷，`dit_guidance.py`）；另外兩個 CIFAR-10 目錄仍是七個階段。
+PRIMARY_STAGES=(env reference ae train matrix diagnostics figures aggregate)
 MODELS=(ddpm_unet_pixel fm_unet_pixel ddpm_unet_latent ddpm_dit_pixel)
 SEEDS=(0 1 2)
 # Phase 8 的主模型（訓練腳本由 train_script_for 依名字挑；E 的似然在 baselines 階段另算）。
@@ -87,7 +89,7 @@ FROM=env
 ARGV="$0 $*"
 
 usage() {
-  echo "用法：bash scripts/reproduce.sh [--dry-run] [--from STAGE] [--dataset mnist|cifar10|cifar10_b2|cifar10_primary]；STAGE 在 MNIST 是 ${MNIST_STAGES[*]} 之一，其餘是 ${PILOT_STAGES[*]} 之一" >&2
+  echo "用法：bash scripts/reproduce.sh [--dry-run] [--from STAGE] [--dataset mnist|cifar10|cifar10_b2|cifar10_primary]；STAGE 在 MNIST 是 ${MNIST_STAGES[*]} 之一，cifar10_primary 是 ${PRIMARY_STAGES[*]} 之一，其餘是 ${PILOT_STAGES[*]} 之一" >&2
 }
 
 while [ $# -gt 0 ]; do
@@ -108,6 +110,7 @@ case "$DATASET" in
   mnist) STAGES=("${MNIST_STAGES[@]}"); SCRIPTS=scripts; SRC=src ;;
   cifar10|cifar10_b2|cifar10_primary)
     STAGES=("${PILOT_STAGES[@]}"); SCRIPTS=../../scripts; SRC=../../src
+    if [ "$DATASET" = cifar10_primary ]; then STAGES=("${PRIMARY_STAGES[@]}"); fi
     if [ ! -f "runs/$DATASET/dataset.json" ]; then
       echo "缺少 runs/$DATASET/dataset.json（plan.md §3.2 的標記檔）" >&2
       exit 2
@@ -309,6 +312,16 @@ elif stage == "train_cost":
     seconds = estimate["flops_seconds"] + estimate["timing_seconds"]
     tail = f"約 {fmt(seconds)}（依記錄的每 epoch 秒數，含前後錨點；量測前關掉會用 GPU 的程式）" if seconds else "紀錄都在，不會跑任何東西"
     print(f"  估時：FLOPs 紀錄 {flops}/{len(names)} 份、量測紀錄 {timing}/{len(names)} 份；{tail}")
+elif stage == "diagnostics":
+    from genlab.eval import guidance_branches as gb
+
+    records = [load(p) for p in glob.glob("results/phase17/dit_guidance/swaps/*.json")]
+    generation = sum(r["generation"]["generation_seconds"] for r in records if r)
+    branches = len(glob.glob("results/phase17/dit_guidance/branches/*.json"))
+    print(
+        f"  估時：{len(records)}/{len(gb.swap_sets())} 組交換有紀錄，生成合計 {fmt(generation)}；分支紀錄 {branches}/13 份（每份不到一分鐘）。"
+        "跨骨幹的集合只在對照通過有效性規則的 w 上跑；缺的用 dit_guidance.py --dry-run 實測"
+    )
 elif stage == "figures":
     log = load("figures/figures_log.json") or {}
     seconds = sum(r.get("seconds", 0) for records in log.get("figures", {}).values() for r in records)
@@ -433,6 +446,11 @@ stage_baselines() {
 
 stage_matrix() {
   run uv run python "$SCRIPTS/run_matrix.py" --run
+}
+
+stage_diagnostics() {
+  # Phase 17：分支的內積紀錄、對照集合，再來是對照通過的 w 上的跨骨幹集合；有紀錄的單位一律跳過。
+  run uv run python "$SCRIPTS/dit_guidance.py" --run
 }
 
 stage_ablation() {

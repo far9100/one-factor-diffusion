@@ -29,6 +29,7 @@ SCRIPTS = [
     "model_report",
     "reference",
     "rescore",
+    "dit_guidance",
     "run_matrix",
     "sample",
     "train",

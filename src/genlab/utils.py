@@ -51,6 +51,9 @@ ROBUSTNESS_DIR = RESULTS_DIR / "robustness"
 ROBUSTNESS_REFERENCE_DIR = ROBUSTNESS_DIR / "reference"
 # Phase 10（§4.7 第 5 項、§4.8）：每個有訓練的配方的訓練 FLOPs、受控短跑的量測，與每一批短跑的錨點紀錄。
 TRAIN_COST_DIR = RESULTS_DIR / "train_cost"
+# Phase 17 的診斷紀錄（plan.md §4.8）：DiT 的引導分支，分支的內積紀錄與交換集合的評分各一個子目錄。
+PHASE17_DIR = RESULTS_DIR / "phase17"
+DIT_GUIDANCE_DIR = PHASE17_DIR / "dit_guidance"
 TRAIN_COST_FLOPS_DIR = TRAIN_COST_DIR / "flops"
 TRAIN_COST_TIMING_DIR = TRAIN_COST_DIR / "timing"
 TRAIN_COST_BATCHES_DIR = TRAIN_COST_DIR / "batches"
@@ -422,6 +425,8 @@ __all__ = [
     "SEED_KEYS",
     "TABLES_DIR",
     "TRAIN_COST_BATCHES_DIR",
+    "DIT_GUIDANCE_DIR",
+    "PHASE17_DIR",
     "TRAIN_COST_DIR",
     "TRAIN_COST_FLOPS_DIR",
     "TRAIN_COST_TIMING_DIR",

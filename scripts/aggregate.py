@@ -37,6 +37,7 @@ import torch
 
 from genlab import registry
 from genlab.config import dataset_name, get_profile, run_marker
+from genlab.eval import guidance_branches as guidance
 from genlab.eval.feature_spaces import (
     AGREEMENT_ABSOLUTE,
     AGREEMENT_FD_RELATIVE,
@@ -66,6 +67,7 @@ from genlab.matrix import (
     unsharpened_knob_value,
 )
 from genlab.utils import (
+    DIT_GUIDANCE_DIR,
     ABLATION_CELLS_DIR,
     ABLATION_TRAIN_DIR,
     ARCHIVE_CELLS_DIR,
@@ -4334,6 +4336,7 @@ def build_study_index(cells: list[dict], profile) -> str:
     # Phase 17 的三張表各一節（§4.10）；檔案不存在的不出現，Phase 12 的頁因此不變。
     parts += phase17_table_section("integrator", "Phase 17：軸向 B 的積分器")
     parts += phase17_table_section("combinations", "Phase 17：變因的組合")
+    parts += phase17_table_section("dit_guidance", "Phase 17：DiT 的引導分支")
     parts += f_series_section(load_figure_log())
     parts += figure_section(load_figure_log())
     # 研究與主資料集的目錄畫整個 V 系列，格位瀏覽器照 MNIST 的寫法連到 V11、V12（只連存在的檔案）。
@@ -4885,8 +4888,308 @@ def make_f13(cells: list[dict]) -> dict | None:
     }
 
 
+# ---- C：DiT 的引導分支 ----
+
+# 判讀用的指標（§4.7 第 9 項 (c)）：ln FD 為主，coverage 與 TSTR 並列。交換紀錄與格位 JSON 的欄位相同。
+GUIDANCE_METRICS = (
+    ("ln FD", lambda r: math.log(r["features"]["fd"]), ".3f"),
+    ("coverage", lambda r: r["features"]["prdc"]["coverage"], ".3f"),
+    ("TSTR (pp)", lambda r: 100.0 * r["tstr"]["accuracy"], ".2f"),
+)
+GUIDANCE_VERDICT_TEXT = {
+    "unconditional": "差距在無條件分支",
+    "conditional": "差距在條件分支",
+    "inseparable": "兩者都有或分不開，照數字報告",
+    "undetermined": "未定：跨骨幹的集合還沒有紀錄",
+}
+BACKBONE_TEXT = {"unet": "U-Net", "dit": "DiT"}
+
+
+def guidance_records(kind: str) -> dict[str, dict]:
+    """`results/phase17/dit_guidance/{branches,swaps}/` 的紀錄，鍵是檔名（不含副檔名）。"""
+    directory = DIT_GUIDANCE_DIR / kind
+    return {path.stem: read_json(path) for path in sorted(directory.glob("*.json"))} if directory.exists() else {}
+
+
+def branch_statistics(record: dict) -> dict[int, dict]:
+    """一份內積紀錄 → 每個時間步的導出量（每維平均）。全部由 `guidance_branches` 的兩個恆等式算出。
+
+    `power`：同網路的引導向量大小，各骨幹對網路取平均。`reproducible`：同骨幹、不同種子的兩個引導向量的內積——
+    兩個獨立訓練的網路都同意的那一部分；`power` 減它就是只屬於單一網路的部分。`agreement`：跨骨幹的引導向量的
+    餘弦（以各自的 `power` 正規化）。`between`／`within`：同一種分支在兩個骨幹之間、在同骨幹的種子之間差多少。
+    `error`：預測減實際雜訊的大小，只有真實影像的紀錄才有。
+    """
+    labels = record["labels"]
+    networks = {backbone: sorted({name.split(":")[0] for name in labels if name.startswith(backbone)}) for backbone in guidance.BACKBONES}
+    pair = lambda name: (f"{name}:cond", f"{name}:uncond")  # noqa: E731
+
+    def mean(values: list[float]) -> float | None:
+        return sum(values) / len(values) if values else None
+
+    stats: dict[int, dict] = {}
+    for t in record["timesteps"]:
+        gram = record["gram"][str(t)]
+        row: dict = {"power": {}, "reproducible": {}, "within": {}, "between": {}, "error": {}}
+        for backbone, names in networks.items():
+            row["power"][backbone] = mean([guidance.difference_power(gram, labels, *pair(name)) for name in names])
+            row["reproducible"][backbone] = mean([
+                guidance.guidance_inner(gram, labels, pair(a), pair(b)) for a in names for b in names if a != b])
+            for branch in guidance.BRANCHES:
+                row["within"][(backbone, branch)] = mean([
+                    guidance.difference_power(gram, labels, f"{a}:{branch}", f"{b}:{branch}") for a in names for b in names if a < b])
+                if guidance.NOISE_LABEL in labels:
+                    row["error"][(backbone, branch)] = mean([
+                        guidance.difference_power(gram, labels, f"{name}:{branch}", guidance.NOISE_LABEL) for name in names])
+        unet, dit = networks["unet"], networks["dit"]
+        for branch in guidance.BRANCHES:
+            row["between"][branch] = mean([
+                guidance.difference_power(gram, labels, f"{a}:{branch}", f"{b}:{branch}") for a in unet for b in dit])
+        inner = mean([guidance.guidance_inner(gram, labels, pair(a), pair(b)) for a in unet for b in dit])
+        scale = (row["power"]["unet"] or 0.0) * (row["power"]["dit"] or 0.0)
+        row["agreement"] = inner / scale**0.5 if inner is not None and scale > 0 else None
+        stats[int(t)] = row
+    return stats
+
+
+def equivalent_w(curve: list[tuple[float, float]], value: float) -> float | None:
+    """U-Net 的曲線（w 遞增）在極值之後的那一段上，值等於 `value` 的 w（線性內插）；超出那一段就是 None。
+
+    FD 在某個 w 最低、coverage 在某個 w 最高，之後都是單調的；DiT 在引導之下的格位落在那一段才有對應的 w。
+    """
+    values = [v for _, v in curve]
+    rising = values[-1] > values[0]
+    start = values.index(min(values) if rising else max(values))
+    for (w0, v0), (w1, v1) in zip(curve[start:], curve[start + 1:]):
+        if min(v0, v1) <= value <= max(v0, v1) and v0 != v1:
+            return w0 + (w1 - w0) * (value - v0) / (v1 - v0)
+    return None
+
+
+def guidance_summary(cells: list[dict]) -> dict | None:
+    """C 的全部判讀：每個 w 的 λ、有效性與歸因，跨網路配對的代價，以及 DiT 每個格位在 U-Net 曲線上的等效 w。"""
+    swaps = guidance_records("swaps")
+    by_id = {c["cell_id"]: c for c in valid_cells(cells) if "cell_id" in c}
+    sets = guidance.swap_sets()
+    if not swaps:
+        return None
+    lambdas = {title: guidance.set_lambdas(sets, swaps, by_id, value) for title, value, _ in GUIDANCE_METRICS}
+    validity = guidance.validity_by_w(sets, lambdas["ln FD"])
+    summary: dict = {"ws": {}, "lambdas": lambdas, "sets": sets}
+    primary_title, primary_value, _ = GUIDANCE_METRICS[0]
+    for w in sorted({item.w for item in sets}):
+        pure = {backbone: [by_id[i] for i in (guidance.pure_cell_id(backbone, seed, w) for seed in TRAIN_SEEDS) if i in by_id]
+                for backbone in guidance.BACKBONES}
+        groups = [[primary_value(c) for c in group] for group in pure.values()]
+        std, dof = pooled_std(groups)
+        mrd = contrast_threshold(std, len(TRAIN_SEEDS), dof, (1.0, -1.0))
+        gap = (sum(groups[1]) / len(groups[1]) - sum(groups[0]) / len(groups[0])) if all(groups) else None
+        cross = {cond: [lambdas[primary_title][s.set_id] for s in sets
+                        if s.w == w and s.kind == "cross" and s.cond == cond and s.set_id in lambdas[primary_title]]
+                 for cond in guidance.BACKBONES}
+        penalty = {}
+        for backbone in guidance.BACKBONES:
+            controls = [s for s in sets if s.w == w and s.kind == "control" and s.cond == backbone and s.set_id in swaps]
+            penalty[backbone] = {
+                title: (sum(value(swaps[s.set_id]) - value(by_id[s.reference_cell]) for s in controls) / len(controls)
+                        if controls and all(s.reference_cell in by_id for s in controls) else None)
+                for title, value, _ in GUIDANCE_METRICS
+            }
+        valid = validity.get(w)
+        summary["ws"][w] = {
+            "gap": gap, "mrd": mrd, "precondition": None if gap is None or mrd is None else abs(gap) > mrd,
+            "valid": valid, "leverage": guidance.leverage(w), "penalty": penalty,
+            "verdict": guidance.attribution(cross["unet"], cross["dit"], w) if valid else None,
+            "x1": cross["unet"], "x2": cross["dit"],
+        }
+    # 等效 w：DiT 在每個 w 的格位，相當於 U-Net 的曲線上的哪個 w（由既有格位內插，不花 GPU）
+    evaluation = get_profile(False).evaluation
+    equivalents = []
+    for title, value, _ in GUIDANCE_METRICS[:2]:
+        curves = {}
+        for backbone in guidance.BACKBONES:
+            points = []
+            for w in evaluation.w_grid:
+                group = [by_id[i] for i in (guidance.pure_cell_id(backbone, seed, w) for seed in TRAIN_SEEDS) if i in by_id]
+                if group:
+                    points.append((w, sum(value(c) for c in group) / len(group)))
+            curves[backbone] = points
+        for w, dit_value in curves["dit"]:
+            if w > 1.0 and len(curves["unet"]) > 1:
+                matched = equivalent_w(curves["unet"], dit_value)
+                equivalents.append({"metric": title, "w": w, "equivalent_w": matched,
+                                    "multiplier": None if matched is None else (matched - 1.0) / (w - 1.0)})
+    summary["equivalents"] = equivalents
+    return summary
+
+
+def write_dit_guidance_tables(cells: list[dict]) -> tuple[Path, Path] | tuple[()]:
+    """`results/tables/dit_guidance.{md,csv}`（§4.10）：分支紀錄的導出量、每一組交換的 λ、有效性與歸因。"""
+    if not is_primary_directory():
+        return ()
+    branches = guidance_records("branches")
+    summary = guidance_summary(cells)
+    if not branches and summary is None:
+        return ()
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    csv_rows: list[list] = []
+    lines = [
+        "# DiT 的引導分支：差距在條件分支、無條件分支，還是引導向量本身（plan.md §4.7 第 9 項 (c)，Phase 17）",
+        "",
+        "用基準（U-Net）與 DiT 各三個種子的既有權重，不訓練任何網路；這些集合與紀錄不在矩陣裡，不進主表。",
+        "**分支交換**：條件分支取自一個網路、無條件分支取自另一個（下一個種子），DDIM-50，初始雜訊與條件網路自己的純格位相同。"
+        "「對照」的兩個分支同骨幹，「跨骨幹」的不同。λ 把每一組放在兩個純模型之間：0 像純 U-Net，1 像純 DiT；"
+        "以條件網路的純格位為起點，離開起點的距離以兩個純模型的種子平均之差為單位，指標是 ln FD（coverage 與 TSTR 並列）。",
+        "**讀法**：(1) 交換後的預測等於「條件那一邊的純模型」加上 (w − 1) 倍的無條件分歧，所以天生比較像條件那一邊；"
+        "兩個分支差得一樣多時，換掉無條件分支只會移動 b = (w − 1)/(2w − 1)。(2) 有效性：兩個骨幹的對照，λ 的平均都要留在自己那一端的 1/3 以內；"
+        "不成立的 w 不跑跨骨幹的集合。(3) 歸因：X₁（條件 U-Net、無條件 DiT）≥ 2/3 而且 X₂（條件 DiT、無條件 U-Net）≤ 1/3 是「無條件分支」；"
+        "X₁ ≤ b/2 而且 X₂ ≥ 1 − b/2 是「條件分支」；其他情形不歸因到單一分支。每個判定還要求三組配對都在界線的同一側。"
+        "(4) 三組配對共用網路，不是獨立的重複，所以下面逐組列出。",
+    ]
+    if summary is not None:
+        for w, info in summary["ws"].items():
+            lines += ["", f"## 分支交換，{knob_text('w', w)}", ""]
+            state = {True: "通過", False: "**不通過：這個 w 不跑跨骨幹的集合**", None: "未定（對照還沒有齊）"}[info["valid"]]
+            precondition = {True: "成立", False: "**不成立**", None: "未定"}[info["precondition"]]
+            lines.append(f"兩個純模型的 ln FD 差 {num(info['gap'], '+.3f')}，MRD {num(info['mrd'], '.3f')}：前提（差距超過 MRD）{precondition}。"
+                         f"有效性：{state}。b = {info['leverage']:.3f}。")
+            if info["verdict"] is not None:
+                lines.append(f"歸因：**{GUIDANCE_VERDICT_TEXT[info['verdict']]}**（X₁ 的平均 "
+                             f"{num(sum(info['x1']) / len(info['x1']) if info['x1'] else None, '.3f')}，X₂ 的平均 "
+                             f"{num(sum(info['x2']) / len(info['x2']) if info['x2'] else None, '.3f')}）。")
+            lines += ["", "| 集合 | 種類 | 條件分支 | 無條件分支 | " + " | ".join(f"λ（{title}）" for title, *_ in GUIDANCE_METRICS) + " |",
+                      "|---|---|---|---|" + "---|" * len(GUIDANCE_METRICS)]
+            for item in summary["sets"]:
+                if item.w != w:
+                    continue
+                values = [summary["lambdas"][title].get(item.set_id) for title, *_ in GUIDANCE_METRICS]
+                if all(v is None for v in values):
+                    continue
+                kind = "對照" if item.kind == "control" else "跨骨幹"
+                lines.append(f"| `{item.set_id}` | {kind} | {BACKBONE_TEXT[item.cond]} s{item.cond_seed} | "
+                             f"{BACKBONE_TEXT[item.uncond]} s{item.uncond_seed} | " + " | ".join(num(v, ".3f") for v in values) + " |")
+                for (title, *_), v in zip(GUIDANCE_METRICS, values):
+                    csv_rows.append(["swap", w, item.set_id, item.kind, title, "lambda", v])
+            lines += ["", "跨網路配對本身的代價（對照減它的純格位，三組的平均）：" + "；".join(
+                f"{BACKBONE_TEXT[backbone]} " + "、".join(f"{title} {num(info['penalty'][backbone][title], '+' + spec)}"
+                                                        for title, _, spec in GUIDANCE_METRICS)
+                for backbone in guidance.BACKBONES) + "。"]
+            for backbone in guidance.BACKBONES:
+                for title, *_ in GUIDANCE_METRICS:
+                    csv_rows.append(["penalty", w, backbone, "control", title, "set_minus_pure", info["penalty"][backbone][title]])
+            csv_rows.append(["verdict", w, "", "", "ln FD", "valid", info["valid"]])
+            csv_rows.append(["verdict", w, "", "", "ln FD", "attribution", info["verdict"]])
+        if summary["equivalents"]:
+            lines += ["", "## DiT 的格位相當於 U-Net 的哪個 w", "",
+                      "由既有的 DDIM-50 格位內插（U-Net 的曲線在極值之後的那一段）；倍率是 (等效 w − 1) ÷ (w − 1)。超出 U-Net 曲線範圍的記「—」。",
+                      "", "| 指標 | DiT 的 w | 等效的 U-Net w | 倍率 |", "|---|---|---|---|"]
+            for row in summary["equivalents"]:
+                lines.append(f"| {row['metric']} | {row['w']:g} | {num(row['equivalent_w'], '.2f')} | {num(row['multiplier'], '.2f')} |")
+                csv_rows.append(["equivalent_w", row["w"], "", "", row["metric"], "equivalent_w", row["equivalent_w"]])
+    for name, record in branches.items():
+        stats = branch_statistics(record)
+        where = ("真實測試影像加噪後的點" if record["kind"] == "real"
+                 else f"`{record.get('model')}` 種子 {record.get('train_seed')} 自己的取樣軌跡，{knob_text('w', record['w'])}")
+        lines += ["", f"## 分支紀錄：{where}（{record['n_images']} 張）", "",
+                  "每維平均。「可重現」是同骨幹、不同種子的兩個引導向量的內積除以引導向量的大小；"
+                  "「骨幹之間 ÷ 種子之間」是同一種分支在 U-Net 與 DiT 之間的差，除以同骨幹不同種子之間的差（兩個骨幹的平均）。",
+                  "", "| t | 引導向量大小 U-Net | DiT | DiT ÷ U-Net | 可重現 U-Net | DiT | 跨骨幹的餘弦 | 條件：骨幹之間 ÷ 種子之間 | 無條件 |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        for t, row in stats.items():
+            power, repro = row["power"], row["reproducible"]
+            ratio = power["dit"] / power["unet"] if power["unet"] else None
+            fraction = {b: (repro[b] / power[b] if repro[b] is not None and power[b] else None) for b in guidance.BACKBONES}
+            relative = {}
+            for branch in guidance.BRANCHES:
+                within = [row["within"][(b, branch)] for b in guidance.BACKBONES if row["within"][(b, branch)]]
+                relative[branch] = row["between"][branch] / (sum(within) / len(within)) if within and row["between"][branch] is not None else None
+            lines.append(f"| {t} | {num(power['unet'], '.3e')} | {num(power['dit'], '.3e')} | {num(ratio, '.2f')} | "
+                         f"{num(fraction['unet'], '.2f')} | {num(fraction['dit'], '.2f')} | {num(row['agreement'], '.2f')} | "
+                         f"{num(relative['cond'], '.2f')} | {num(relative['uncond'], '.2f')} |")
+            for key, value in (("power_unet", power["unet"]), ("power_dit", power["dit"]), ("reproducible_unet", fraction["unet"]),
+                               ("reproducible_dit", fraction["dit"]), ("agreement", row["agreement"]),
+                               ("cond_between_over_within", relative["cond"]), ("uncond_between_over_within", relative["uncond"])):
+                csv_rows.append(["branches", record.get("w"), name, record["kind"], f"t={t}", key, value])
+            for (backbone, branch), value in row["error"].items():
+                csv_rows.append(["branches", record.get("w"), name, record["kind"], f"t={t}", f"error_{backbone}_{branch}", value])
+    md_path = TABLES_DIR / "dit_guidance.md"
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    csv_path = write_csv_table(TABLES_DIR / "dit_guidance.csv", ["section", "w", "name", "kind", "metric", "quantity", "value"], csv_rows)
+    return md_path, csv_path
+
+
+def make_f14(cells: list[dict]) -> dict | None:
+    """F14：分支紀錄（真實影像加噪後的點）對 t，與每一組交換的 λ。"""
+    if not is_primary_directory():
+        return None
+    real = guidance_records("branches").get("real")
+    summary = guidance_summary(cells)
+    if real is None and summary is None:
+        return None
+    figure, axes = plt.subplots(1, 4, figsize=(18, 4.2))
+    colours = {"unet": "#1f77b4", "dit": "#ff7f0e"}
+    if real is not None:
+        stats = branch_statistics(real)
+        ts = list(stats)
+        for backbone in guidance.BACKBONES:
+            power = [stats[t]["power"][backbone] for t in ts]
+            repro = [stats[t]["reproducible"][backbone] for t in ts]
+            axes[0].plot(ts, power, marker="o", color=colours[backbone], label=f"{BACKBONE_TEXT[backbone]}: within one network")
+            axes[0].plot(ts, repro, marker="o", color=colours[backbone], linestyle="--", markerfacecolor="white",
+                         label=f"{BACKBONE_TEXT[backbone]}: shared across seeds")
+            axes[1].plot(ts, [1.0 - r / p if p else None for r, p in zip(repro, power)], marker="o", color=colours[backbone],
+                         label=BACKBONE_TEXT[backbone])
+        for branch, style in (("cond", "-"), ("uncond", "--")):
+            relative = []
+            for t in ts:
+                within = [stats[t]["within"][(b, branch)] for b in guidance.BACKBONES]
+                relative.append(stats[t]["between"][branch] / (sum(within) / len(within)) if all(within) else None)
+            axes[2].plot(ts, relative, marker="o", linestyle=style, color="#555", label=f"{branch} branch")
+        axes[0].set_yscale("log")
+        axes[2].axhline(1.0, color="#999", linewidth=0.8)
+    axes[0].set_title("guidance vector power (noised real images)", fontsize=10)
+    axes[1].set_title("share not reproduced across seeds", fontsize=10)
+    axes[2].set_title("branch distance: between backbones / between seeds", fontsize=10)
+    for axis in axes[:3]:
+        axis.set_xlabel("timestep t", fontsize=8)
+        axis.legend(fontsize=7)
+    if summary is not None:
+        columns = [("control", "unet", "U | U'"), ("control", "dit", "D | D'"), ("cross", "unet", "U | D'"), ("cross", "dit", "D | U'")]
+        ws = list(summary["ws"])
+        for index, (kind, cond, _) in enumerate(columns):
+            for offset, w in enumerate(ws):
+                values = [summary["lambdas"]["ln FD"].get(s.set_id) for s in summary["sets"] if (s.kind, s.cond, s.w) == (kind, cond, w)]
+                values = [v for v in values if v is not None]
+                axes[3].scatter([index + 0.18 * (offset - (len(ws) - 1) / 2)] * len(values), values, s=28,
+                                color=("#2ca02c", "#d62728", "#9467bd")[offset % 3], label=f"w = {w:g}" if index == 0 else "_nolegend_")
+        for level in (0.0, 1.0):
+            axes[3].axhline(level, color="#555", linewidth=0.9)
+        for level in (1 / 3, 2 / 3):
+            axes[3].axhline(level, color="#999", linewidth=0.8, linestyle=":")
+        axes[3].set_xticks(range(len(columns)))
+        axes[3].set_xticklabels([label for *_, label in columns], fontsize=8)
+        axes[3].legend(fontsize=7)
+    axes[3].set_title("placement of each set (0 = U-Net, 1 = DiT), ln FD", fontsize=10)
+    axes[3].set_xlabel("conditional | unconditional branch", fontsize=8)
+    for axis in axes:
+        axis.grid(alpha=0.3)
+        axis.tick_params(labelsize=8)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "dit_guidance.png")
+    return {
+        "figure_id": "F14",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "caption": (
+            "F14 DiT 的引導分支。前三格來自分支的內積紀錄（真實測試影像加噪後的點，橫軸是時間步）：左一是引導向量的大小，"
+            "實線是同一個網路的兩個分支相減，虛線是其中跨種子可重現的部分；左二是不可重現的比例；左三是同一種分支在兩個骨幹之間的差，"
+            "除以同骨幹不同種子之間的差（1 表示換骨幹不比換種子差得多）。右一是每一組分支交換落在兩個純模型之間的位置（ln FD）："
+            "0 像純 U-Net、1 像純 DiT，橫軸的「U | D'」是條件分支用 U-Net、無條件分支用另一個種子的 DiT；點線是 1/3 與 2/3。"
+            "交換天生偏向條件那一邊，判讀的界線與結論見 `results/tables/dit_guidance.md`。" + CAPTION_CAVEAT
+        ),
+    }
+
+
 # 這一節的產生函式定義在 `F_SERIES` 建立之後，所以在這裡才接上去；順序就是圖號的順序。
-F_SERIES += [make_f12, make_f13]
+F_SERIES += [make_f12, make_f13, make_f14]
 
 
 def study_main(smoke: bool) -> int:
@@ -4907,7 +5210,7 @@ def study_main(smoke: bool) -> int:
     for path in write_study_main_table(cells, profile):
         print(f"已寫入 {path}")
     # Phase 17 的表（§4.10）：只有主資料集目錄、而且輸入齊備時才寫。
-    for path in (*write_integrator_tables(cells), *write_combination_tables(cells)):
+    for path in (*write_integrator_tables(cells), *write_combination_tables(cells), *write_dit_guidance_tables(cells)):
         print(f"已寫入 {path}")
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     INDEX_PATH.write_text(build_study_index(cells, profile), encoding="utf-8")
