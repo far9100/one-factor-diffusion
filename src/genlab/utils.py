@@ -54,6 +54,12 @@ TRAIN_COST_DIR = RESULTS_DIR / "train_cost"
 # Phase 17 的診斷紀錄（plan.md §4.8）：DiT 的引導分支，分支的內積紀錄與交換集合的評分各一個子目錄。
 PHASE17_DIR = RESULTS_DIR / "phase17"
 DIT_GUIDANCE_DIR = PHASE17_DIR / "dit_guidance"
+# t(0.975, dof)：MRD 與對比門檻只用得到少數幾個自由度（2 到 6 個種子），列成表比為了一個分位數引入 scipy 乾淨（§2.1）。
+# 放在這裡是因為有兩處要用同一張表：`scripts/aggregate.py` 的門檻，與 Phase 18 的診斷腳本開跑前要過的前提。
+T_975 = {2: 4.303, 4: 2.776, 6: 2.447, 8: 2.306, 10: 2.228, 12: 2.179, 14: 2.145, 16: 2.120, 18: 2.101, 20: 2.086}
+# Phase 18 的引導向量診斷（plan.md §4.8）：既有集合的補記、移植與時間窗的集合、類別掃描，都在矩陣之外。
+PHASE18_DIR = RESULTS_DIR / "phase18"
+GUIDANCE_VECTOR_DIR = PHASE18_DIR / "guidance_vector"
 TRAIN_COST_FLOPS_DIR = TRAIN_COST_DIR / "flops"
 TRAIN_COST_TIMING_DIR = TRAIN_COST_DIR / "timing"
 TRAIN_COST_BATCHES_DIR = TRAIN_COST_DIR / "batches"
@@ -419,6 +425,7 @@ __all__ = [
     "PHASE8_DIR",
     "REFERENCE_DIR",
     "SUPERSEDED_LAMBDA_DIR",
+    "T_975",
     "RESULTS_DIR",
     "ROBUSTNESS_DIR",
     "ROBUSTNESS_REFERENCE_DIR",
@@ -426,7 +433,9 @@ __all__ = [
     "TABLES_DIR",
     "TRAIN_COST_BATCHES_DIR",
     "DIT_GUIDANCE_DIR",
+    "GUIDANCE_VECTOR_DIR",
     "PHASE17_DIR",
+    "PHASE18_DIR",
     "TRAIN_COST_DIR",
     "TRAIN_COST_FLOPS_DIR",
     "TRAIN_COST_TIMING_DIR",

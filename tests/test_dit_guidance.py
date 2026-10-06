@@ -210,7 +210,7 @@ def test_unit_status_follows_the_validity_rule(tmp_path, monkeypatch) -> None:
     """有紀錄的是 done；跨骨幹的集合在對照沒齊時等、對照沒通過時不跑；`--missing` 不把依規則不跑的算成缺。"""
     monkeypatch.chdir(tmp_path)
     dit_guidance = load_script("dit_guidance")
-    units = dit_guidance.all_units()
+    units = dit_guidance.branch_units()
     assert [u.kind for u in units].count("trajectory") == 12 and len(units) == 1 + 12 + 24
     assert units[0].record.as_posix() == "results/phase17/dit_guidance/branches/real.json"
     assert units[1].name == "branches-trajectory_ddpm_unet_pixel_s0_w2.0"
@@ -378,7 +378,7 @@ def test_cross_sets_are_not_read_where_the_controls_fail(primary_dir) -> None:
     dit_guidance = load_script("dit_guidance")
     validity = dit_guidance.current_validity()
     assert validity == {2.0: False, 5.0: False}
-    assert {dit_guidance.status(u, validity) for u in dit_guidance.all_units() if u.kind == "cross"} == {"withheld"}
+    assert {dit_guidance.status(u, validity) for u in dit_guidance.branch_units() if u.kind == "cross"} == {"withheld"}
 
 
 def test_the_guidance_outputs_exist_only_in_the_primary_directory(tmp_path, monkeypatch) -> None:

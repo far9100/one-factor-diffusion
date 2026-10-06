@@ -86,6 +86,60 @@ class BranchSwap:
         return out
 
 
+class GuidanceTransplant:
+    """條件預測來自 `base`、引導向量整個來自 `guide` 的「模型」（plan.md §4.2、§4.7 第 10 項，Phase 18 的診斷）。
+
+        base(x, t, y) + (w − 1)·(guide(x, t, y) − guide(x, t, ∅))
+
+    引導向量是**同一個網路**的條件預測減無條件預測，所以那個網路兩個分支共同的東西（例如兩個骨幹之間輸出增益的差）
+    在向量裡相減就消掉了。`BranchSwap` 沒有這個性質：它的引導向量是一個網路的條件預測減另一個網路的無條件預測，
+    兩個網路之間共同的偏移會留在裡面、再被放大 (w − 1) 倍。在 `guide` 的兩個分支加上同一個張量，這裡的輸出不變。
+
+    它回傳的**已經是引導後的預測**，所以取樣器要以 w = 1 呼叫它（`guided_prediction` 在 w = 1 時只做一次條件前向）。
+    拿到 null 標籤的列就表示呼叫端又套了一次引導——那會安靜地得到 base + 2·g_base + … 之類的東西，所以直接報錯。
+
+    `active(t)` 是引導的時間窗：回傳 False 的時間步只給條件預測（等於那一步 w = 1）。它只看時間步，不數呼叫次數，
+    所以二階取樣器或重跑都不會讓窗口錯位。`None` 是每一步都引導。`base` 與 `guide` 是同一個網路、每一步都引導時，
+    算式與 `guided_prediction` 逐項相同，結果就是那個網路自己的引導預測。
+    """
+
+    def __init__(self, base: ConditionalModel, guide: ConditionalModel, w: float, active=None) -> None:  # noqa: ANN001
+        if base.null_label_index != guide.null_label_index:
+            raise ValueError("兩個網路的 null token 索引不同，不能移植引導向量")
+        self.base = base
+        self.guide = guide
+        self.w = float(w)
+        self.active = active
+        self.null_label_index = base.null_label_index
+
+    def _guided_here(self, t: Tensor) -> bool:
+        if self.w == 1.0:
+            return False
+        if self.active is None:
+            return True
+        step = t.reshape(-1)[0]
+        if not bool((t == step).all()):
+            raise ValueError("時間窗要整批在同一個時間步上才能判斷")
+        return bool(self.active(step.item()))
+
+    def __call__(self, x: Tensor, t: Tensor, y: Tensor) -> Tensor:
+        if bool((y == self.null_label_index).any()):
+            raise ValueError(
+                "GuidanceTransplant 收到 null 標籤的列：它回傳的已經是引導後的預測，取樣器要以 w = 1 呼叫它，"
+                "再套一次 guided_prediction 就引導了兩次"
+            )
+        if not self._guided_here(t):
+            return self.base(x, t, y)
+        n = x.shape[0]
+        null = torch.full_like(y, self.null_label_index)
+        both = self.guide(torch.cat([x, x], dim=0), torch.cat([t, t], dim=0), torch.cat([y, null], dim=0))
+        cond, uncond = both[:n], both[n:]
+        if self.base is self.guide:
+            # 同一個網路：條件預測不必再算一次，而且寫成與 `guided_prediction` 相同的式子，結果逐位元相同
+            return uncond + self.w * (cond - uncond)
+        return self.base(x, t, y) + (self.w - 1.0) * (cond - uncond)
+
+
 def drop_labels(
     labels: Tensor, p_uncond: float, null_index: int, generator: torch.Generator | None = None
 ) -> Tensor:
@@ -101,4 +155,4 @@ def drop_labels(
     return torch.where(mask, torch.full_like(labels, null_index), labels)
 
 
-__all__ = ["BranchSwap", "ConditionalModel", "drop_labels", "guided_prediction"]
+__all__ = ["BranchSwap", "ConditionalModel", "GuidanceTransplant", "drop_labels", "guided_prediction"]

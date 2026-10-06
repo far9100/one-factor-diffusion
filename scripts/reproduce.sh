@@ -337,6 +337,19 @@ elif stage == "diagnostics":
         f"  估時：{len(records)}/{len(gb.swap_sets())} 組交換有紀錄，生成合計 {fmt(generation)}；分支紀錄 {branches}/13 份（每份不到一分鐘）。"
         "跨骨幹的集合只在對照通過有效性規則的 w 上跑；缺的用 dit_guidance.py --dry-run 實測"
     )
+    # Phase 18：移植與時間窗的集合、既有集合的補記與類別掃描
+    from genlab.config import cifar10_primary_profile
+    from genlab.eval import guidance_vector as gv
+
+    w_main = cifar10_primary_profile().evaluation.w_main
+    planned = len(gv.transplant_sets(w_main)) + len(gv.window_sets(w_main))
+    sets = [load(p) for p in glob.glob("results/phase18/guidance_vector/sets/*.json")]
+    generation = sum(r["generation"]["generation_seconds"] for r in sets if r)
+    others = len(glob.glob("results/phase18/guidance_vector/distances/*.json")) + len(glob.glob("results/phase18/guidance_vector/sweeps/*.json"))
+    print(
+        f"  Phase 18：{len(sets)}/{planned} 組移植與時間窗有紀錄，生成合計 {fmt(generation)}；補記與類別掃描 {others}/9 份。"
+        "跨骨幹的移植只在對照通過有效性規則時跑"
+    )
 elif stage == "figures":
     log = load("figures/figures_log.json") or {}
     seconds = sum(r.get("seconds", 0) for records in log.get("figures", {}).values() for r in records)
@@ -476,6 +489,9 @@ stage_matrix() {
 
 stage_diagnostics() {
   # Phase 17：分支的內積紀錄、對照集合，再來是對照通過的 w 上的跨骨幹集合；有紀錄的單位一律跳過。
+  # Phase 18 的單位接在後面：既有集合的補記、類別掃描、移植（對照通過才跑跨骨幹的）、時間窗。
+  # 先做檢核：引導向量的包裝退化成純模型時，一批影像要重現矩陣階段存下的格位；不過就不該往下跑。
+  run uv run python "$SCRIPTS/dit_guidance.py" --check
   run uv run python "$SCRIPTS/dit_guidance.py" --run
 }
 

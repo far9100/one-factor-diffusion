@@ -43,7 +43,7 @@ from genlab.matrix import AXIS_BY_MODEL_SAMPLER, DIFFUSION_MODELS, cell_knob, ma
 from genlab.nn.autoencoder import Autoencoder
 from genlab.nn.unet import UNet
 from genlab.training import CHECKPOINT_DIR, SAMPLES_DIR
-from genlab.eval import guidance_branches
+from genlab.eval import guidance_branches, guidance_vector
 from genlab.generate import generated_paths, generated_root, load_generated
 from genlab.utils import (
     CELLS_DIR,
@@ -1195,6 +1195,65 @@ def make_v13(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     }]
 
 
+def make_v14(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
+    """V14：移植與時間窗的樣本（Phase 18，plan.md §4.10）。每個骨幹取種子 0 當條件網路，把它在 w = 1 與主值的純格位、
+    移植的對照、跨骨幹的移植、兩個時間窗並排。
+
+    一個骨幹的六欄用的是同一批初始雜訊（每一組都以條件網路的 `gen_seed` 生成），所以同一列的影像只差在引導向量來自哪個網路、
+    開在取樣的哪一段。全部取自已存的集合，不取樣；缺的集合（對照沒通過有效性規則時不跑跨骨幹的移植）那一欄就不畫，
+    一個骨幹連一組 Phase 18 的集合都沒有時整組不畫。
+    """
+    root = generated_root(smoke) / "phase18"
+    w = float(profile.evaluation.w_main)
+    weight = f"w={w:g}"
+    short = {"unet": "U", "dit": "D"}
+    columns: list[tuple[str, torch.Tensor]] = []
+    inputs: list[str] = []
+    for backbone in guidance_branches.BACKBONES:
+        transplants = [s for s in guidance_vector.transplant_sets(w) if (s.base, s.base_seed) == (backbone, 0)]
+        windows = [s for s in guidance_vector.window_sets(w) if (s.base, s.base_seed) == (backbone, 0)]
+        # 欄名分兩行（上面是來源、下面是 w）：十二欄並排時寫成一行會連在一起
+        pure = [("\n".join((short[backbone], "w=1")), transplants[0].origin_cell, None),
+                ("\n".join((short[backbone], weight)), transplants[0].reference_cell, None)]
+        added = [("\n".join((f"{short[s.base]}+g{short[s.guide]}'", weight)), s.set_id, root) for s in transplants]
+        added += [("\n".join((f"{short[s.base]} {s.window}", weight)), s.set_id, root) for s in windows]
+
+        def path_of(name: str, where) -> Path:  # noqa: ANN001
+            return generated_paths(name)[0] if where is None else generated_paths(name, root=where)[0]
+
+        if not all(path_of(name, where).exists() for _, name, where in pure):
+            continue  # 沒有純格位就沒有可比的東西
+        if not any(path_of(name, where).exists() for _, name, where in added):
+            continue
+        for label, name, where in pure + added:
+            path = path_of(name, where)
+            if path.exists():
+                split = load_generated(name) if where is None else load_generated(name, root=where)
+                columns.append((label, take_per_class(split, 1)))
+                inputs.append(str(path))
+    if not columns:
+        return []
+    # (類別, 欄) 的順序：一列一個類別
+    grid = torch.stack([images for _, images in columns], dim=1).reshape(-1, *columns[0][1].shape[1:])
+    path = labelled_grid(
+        grid, FIGURES_DIR / "guidance_transplant.png", rows=10, cols=len(columns),
+        col_labels=[label for label, _ in columns], row_labels=[str(c) for c in range(10)],
+        col_title="conditional prediction + guidance vector (U = U-Net, D = DiT; ' = the next seed); first / last = guidance on that half only",
+        row_title="class",
+    )
+    return [{
+        "figure_id": "V14", "axis": "shared", "file": path.relative_to(FIGURES_DIR).as_posix(), "inputs": inputs,
+        "sampler": f"{guidance_vector.SAMPLER}{guidance_vector.STEPS}",
+        "caption": (
+            "V14 移植與時間窗的樣本。每列一個類別，每個骨幹六欄，條件網路是種子 0。欄名的第一行：「U」「D」是那個網路自己的格位"
+            "（左邊 w = 1，沒有引導；右邊是主值）；「U+gU'」是條件預測用 U-Net、引導向量用 U-Net 的下一個種子（對照），"
+            "「U+gD'」是引導向量換成 DiT 的下一個種子（跨骨幹的移植），DiT 那一組同理；「first」「last」是那個網路自己取樣、"
+            "只在 50 步的前 25 步或後 25 步開引導。第二行是引導權重 w。同一個骨幹的六欄從同一批初始雜訊出發，"
+            "影像的差別只來自引導向量是誰的、開在哪一段。沒有畫出來的欄是那一組沒有跑（對照沒有通過有效性規則時不跑跨骨幹的移植）。"
+        ),
+    }]
+
+
 REGISTRY = {
     "V4": (make_v4, "checkpoints/ddpm_unet_pixel_s0.pt"),
     "V6": (make_v6, "checkpoints/ddpm_unet_pixel_s0.pt"),
@@ -1209,10 +1268,11 @@ REGISTRY = {
     "V9": (make_v9, "samples/{model}_s{seed}/ 的訓練快照"),
     "V12": (make_v12, "results/cells/ 的 memorization.nearest"),
     "V13": (make_v13, "generated/phase17/ 的交換集合"),
+    "V14": (make_v14, "generated/phase18/ 的移植與時間窗集合"),
 }
 
-# Phase 17：只屬於主資料集目錄的圖。其他目錄的 log 裡不該多出一個空的 V13。
-PRIMARY_ONLY_FIGURES = ["V13"]
+# Phase 17 與 18：只屬於主資料集目錄的圖。其他目錄的 log 裡不該多出空的 V13、V14。
+PRIMARY_ONLY_FIGURES = ["V13", "V14"]
 
 
 # Phase 11：CIFAR-10 先導的目錄裡只畫 V2（plan.md §4.10）。其他 V 圖的輸入（MNIST 的四個 checkpoint、V9 的快照、

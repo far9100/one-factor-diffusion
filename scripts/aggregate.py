@@ -38,6 +38,7 @@ import torch
 from genlab import registry
 from genlab.config import dataset_name, get_profile, run_marker
 from genlab.eval import guidance_branches as guidance
+from genlab.eval import guidance_vector as gvec
 from genlab.eval.feature_spaces import (
     AGREEMENT_ABSOLUTE,
     AGREEMENT_FD_RELATIVE,
@@ -76,11 +77,13 @@ from genlab.utils import (
     ARCHIVE_LIKELIHOOD_DIR,
     CELLS_DIR,
     FIGURES_DIR,
+    GUIDANCE_VECTOR_DIR,
     REFERENCE_DIR,
     RESULTS_DIR,
     ROBUSTNESS_DIR,
     ROBUSTNESS_REFERENCE_DIR,
     SUPERSEDED_LAMBDA_DIR,
+    T_975,
     TABLES_DIR,
     TRAIN_COST_BATCHES_DIR,
     TRAIN_COST_FLOPS_DIR,
@@ -152,7 +155,7 @@ def axis_groups() -> list[tuple[str, str]]:
 
 # F 系列不分軸向：每一張都是跨設定的比較。F9／F10 是 Phase 8 的跨家族平面（§4.10）。
 # F12 到 F14 是 Phase 17 的三張（積分器、變因組合、DiT 的引導分支），F15 起是 Phase 18 的；都只在主資料集目錄有。
-F_SERIES_IDS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15", "F16"]
+F_SERIES_IDS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15", "F16", "F17"]
 
 # 擴散設定的主 guidance 權重（§4.9 的 protocol constant）。F1–F8 只畫五個擴散設定，
 # 都在這個值上；Phase 8 的 E／F 各有自己的旋鈕主值，由 `main_knob_value` 給。
@@ -4045,8 +4048,7 @@ CIFAR10_STUDY_ROWS = CIFAR10_STUDY_CONFIGURATIONS + [
     ("F: GAN", "cgan_sn_pixel", "direct", 1),
 ]
 
-# t(0.975, dof)：MRD 只用得到少數幾個自由度（2 到 6 個種子），列成表比為了一個分位數引入 scipy 乾淨（§2.1）。
-T_975 = {2: 4.303, 4: 2.776, 6: 2.447, 8: 2.306, 10: 2.228, 12: 2.179, 14: 2.145, 16: 2.120, 18: 2.101, 20: 2.086}
+# t(0.975, dof) 的表 `T_975` 在 `genlab.utils`：Phase 18 的診斷腳本開跑前的前提也要用它。
 
 
 def pooled_seed_std(rows: list[dict], title: str) -> tuple[float | None, int]:
@@ -4363,6 +4365,7 @@ def build_study_index(cells: list[dict], profile) -> str:
     parts += phase17_table_section("dit_guidance", "Phase 17：DiT 的引導分支")
     parts += phase17_table_section("integrator_factors", "Phase 18：相同 NFE 下的網路、階數與離散化")
     parts += phase17_table_section("latent_dit_controls", "Phase 18：潛空間 DiT 的預算探針與 patch 2")
+    parts += phase17_table_section("guidance_vector", "Phase 18：引導向量的診斷")
     parts += f_series_section(load_figure_log())
     parts += figure_section(load_figure_log())
     # 研究與主資料集的目錄畫整個 V 系列，格位瀏覽器照 MNIST 的寫法連到 V11、V12（只連存在的檔案）。
@@ -5149,6 +5152,9 @@ def write_dit_guidance_tables(cells: list[dict]) -> tuple[Path, Path] | tuple[()
             for row in summary["equivalents"]:
                 lines.append(f"| {row['metric']} | {row['w']:g} | {num(row['equivalent_w'], '.2f')} | {num(row['multiplier'], '.2f')} |")
                 csv_rows.append(["equivalent_w", row["w"], "", "", row["metric"], "equivalent_w", row["equivalent_w"]])
+    # Phase 18 多出來的一節（§4.10）：交換集合在引導軸上的位置。沒有補記的紀錄時是空的，這張表與原來逐位元相同；
+    # 數字只進 `guidance_vector.csv`，這張表的 csv 不動。
+    lines += swap_ruler_section()
     for name, record in branches.items():
         stats = branch_statistics(record)
         where = ("真實測試影像加噪後的點" if record["kind"] == "real"
@@ -5864,8 +5870,628 @@ def make_f16(cells: list[dict]) -> dict | None:
     }
 
 
+# ---- C：引導向量（plan.md §4.7 第 10 項 (c)） ----
+
+# 判讀的規則與界線在 `eval/guidance_vector.py`；這裡只把結局翻成一句話。
+TRANSPLANT_ATTRIBUTION_TEXT = {
+    "guidance_vector": "被推動的距離隨引導向量走",
+    "conditional": "被推動的距離隨條件預測走",
+    "between": "介於兩者或離軸，照數字報告",
+    "undetermined": "未定：跨骨幹的集合還沒有齊",
+    "invalid": "不判讀：有跨骨幹的集合含非有限值（valid = false）",
+}
+WINDOW_OUTCOME_TEXT = {
+    "high_noise": "高雜訊那一段就夠",
+    "low_noise": "低雜訊那一段就夠",
+    "either": "任一段都夠",
+    "both": "兩段都要",
+    "inseparable": "分不開",
+    "undetermined": "未定：時間窗的集合還沒有齊",
+    "invalid": "不判讀：有時間窗的集合含非有限值（valid = false）",
+}
+WINDOW_TEXT = {"first": "前半（高雜訊）", "last": "後半（低雜訊）"}
+BACKBONE_SHORT = {"unet": "U", "dit": "D"}
+VECTOR_KIND_TEXT = {"control": "對照", "cross": "跨骨幹"}
+SWEEP_BAND_TEXT = {"mean": "整張平均", "coarse": "粗", "medium": "中", "fine": "細"}
+# 像素統計的三欄（`guidance_vector.pixel_statistics`）
+PIXEL_COLUMNS = (("brightness_dispersion", "亮度的離散"), ("contrast", "對比"), ("neighbour_rms", "相鄰像素差"))
+# 一組移植或時間窗並列的格位指標：(欄名, 取值, 顯示格式)。紀錄的欄位與格位 JSON 相同。
+VECTOR_SET_METRICS = (
+    ("FD（對真實資料）", lambda r: r["features"]["fd"], ".2f"),
+    ("coverage", lambda r: r["features"]["prdc"]["coverage"], ".3f"),
+    ("TSTR (pp)", lambda r: 100.0 * r["tstr"]["accuracy"], ".2f"),
+    ("TRTS (pp)", lambda r: 100.0 * r["trts"]["accuracy"], ".2f"),
+)
+
+
+def vector_records(kind: str) -> dict[str, dict]:
+    """`results/phase18/guidance_vector/{distances,sets,sweeps}/` 的紀錄，鍵是檔名（不含副檔名）。"""
+    directory = GUIDANCE_VECTOR_DIR / kind
+    return {path.stem: read_json(path) for path in sorted(directory.glob("*.json"))} if directory.exists() else {}
+
+
+def unsigned_zero(value: float | None, spec: str) -> str:
+    """`num`，但不寫出「-0.000」：正好落在軸上的集合，離軸量是捨入誤差大小的正數或負數。"""
+    text = num(value, spec)
+    return text[1:] if text.startswith("-") and float(text) == 0.0 else text
+
+
+def _average(values: list) -> float | None:
+    """有值的那幾個的平均；一個都沒有是 None。"""
+    values = [v for v in values if v is not None]
+    return sum(values) / len(values) if values else None
+
+
+def vector_summary() -> dict | None:
+    """C 的全部判讀：量尺的基準與前提、兩個純模型的引導軸、交換集合在軸上的位置、移植的 φ 與歸因、時間窗的 ψ 與結局。
+
+    一切由 `distances/stored.json` 出發：兩個純模型被推動的距離是 φ 與 ψ 的單位，沒有它就沒有判讀。
+    """
+    distances = vector_records("distances")
+    stored = distances.get("stored")
+    if stored is None:
+        return None
+    evaluation = get_profile(False).evaluation
+    w_main = float(evaluation.w_main)
+    names = set(stored["sets"])
+
+    def fd(first: str, second: str) -> float:
+        return gvec.fd_between(stored, first, second)
+
+    def root(first: str, second: str) -> float | None:
+        return gvec.distance(fd(first, second)) if {first, second} <= names else None
+
+    reference = gvec.displacement_reference(gvec.pure_displacements(stored, w_main))
+
+    # 兩個純模型的引導軸：每個網路以自己 w = 1 的格位為 0、w_main 的格位為 1，其餘的 w 落在哪裡
+    axes: list[dict] = []
+    for backbone in guidance.BACKBONES:
+        for seed in TRAIN_SEEDS:
+            origin, end = guidance.pure_cell_id(backbone, seed, 1.0), guidance.pure_cell_id(backbone, seed, w_main)
+            for w in evaluation.w_grid:
+                cell = guidance.pure_cell_id(backbone, seed, w)
+                if {origin, end, cell} <= names:
+                    axes.append({"backbone": backbone, "seed": seed, "w": w, "set_id": cell,
+                                 **gvec.rulers(fd(origin, cell), fd(end, cell), fd(origin, end))})
+    # 量尺的地板：同一個 w 上，同骨幹兩個種子之間、與兩個骨幹之間（同一個種子序號）的距離
+    floors: list[dict] = []
+    for w in evaluation.w_grid:
+        cells = {backbone: [guidance.pure_cell_id(backbone, seed, w) for seed in TRAIN_SEEDS] for backbone in guidance.BACKBONES}
+        row: dict = {"w": w}
+        for backbone, ids in cells.items():
+            row[backbone] = _average([root(a, b) for i, a in enumerate(ids) for b in ids[i + 1:]])
+        row["between"] = _average([root(a, b) for a, b in zip(cells["unet"], cells["dit"])])
+        floors.append(row)
+
+    # Phase 17 的交換集合：軸是條件網路自己的（終點是它在同一個 w 的格位）
+    swaps: list[dict] = []
+    for item in guidance.swap_sets():
+        origin = guidance.pure_cell_id(item.cond, item.cond_seed, 1.0)
+        if not {item.set_id, origin, item.reference_cell} <= names:
+            continue
+        block = gvec.rulers(fd(origin, item.set_id), fd(item.reference_cell, item.set_id), fd(origin, item.reference_cell))
+        swaps.append({"item": item, **block, "own": gvec.distance(block["fd_axis"]),
+                      "to_uncond_cell": root(guidance.pure_cell_id(item.uncond, item.uncond_seed, item.w), item.set_id)})
+
+    records = vector_records("sets")
+    d_unet, d_dit = reference["d_unet"], reference["d_dit"]
+
+    # 移植
+    planned = gvec.transplant_sets(w_main)
+    transplants: list[dict] = []
+    for item in planned:
+        record = records.get(item.set_id)
+        if record is None:
+            continue
+        block = record["rulers"]
+        score = gvec.transplant_score(block["displacement"], d_unet, d_dit, item.base) if record["valid"] else None
+        transplants.append({"item": item, "record": record, **block, "score": score})
+    controls = {row["item"].base: (row["score"], row["off_axis"]) for row in transplants if row["item"].kind == "control"}
+    validity = gvec.transplant_validity(controls)
+    cross = [(row["score"], row["off_axis"]) for row in transplants if row["item"].kind == "cross"]
+    # 含非有限值的集合量不出位移：對照是這樣就不通過（`transplant_validity`），跨骨幹的是這樣就不判讀——
+    # 不能寫成「還沒有齊」，那個說法等不到補齊的一天
+    transplant_invalid = [row["item"].set_id for row in transplants if not row["record"]["valid"]]
+    attribution = None
+    if validity:
+        complete = len(cross) == sum(1 for item in planned if item.kind == "cross")
+        if any(row["item"].kind == "cross" and not row["record"]["valid"] for row in transplants):
+            attribution = "invalid"
+        else:
+            attribution = gvec.transplant_attribution(cross) if complete else "undetermined"
+
+    # 時間窗
+    windows: list[dict] = []
+    for item in gvec.window_sets(w_main):
+        record = records.get(item.set_id)
+        if record is not None:
+            windows.append({"item": item, "record": record, **record["rulers"]})
+    window_invalid = [row["item"].set_id for row in windows if not row["record"]["valid"]]
+    by_window: dict[str, dict] = {}
+    for window in gvec.WINDOWS:
+        means = {}
+        for backbone in guidance.BACKBONES:
+            values = [row["displacement"] for row in windows
+                      if (row["item"].window, row["item"].base) == (window, backbone) and row["record"]["valid"]]
+            means[backbone] = sum(values) / len(values) if len(values) == len(TRAIN_SEEDS) else None
+        excess = means["dit"] - means["unet"] if None not in means.values() else None
+        between = None
+        if "windows" in distances:
+            pairs = [(a.set_id, b.set_id) for a in gvec.window_sets(w_main) for b in gvec.window_sets(w_main)
+                     if (a.base, b.base, a.window, b.window) == ("unet", "dit", window, window) and a.base_seed == b.base_seed]
+            listed = set(distances["windows"]["sets"])
+            between = _average([gvec.distance(gvec.fd_between(distances["windows"], a, b)) for a, b in pairs if {a, b} <= listed])
+        by_window[window] = {"unet": means["unet"], "dit": means["dit"], "excess": excess, "between": between,
+                             "score": None if excess is None else gvec.window_score(excess, reference["gap"])}
+    return {
+        "w": w_main, "stored": stored, "reference": reference, "axes": axes, "floors": floors, "swaps": swaps,
+        "transplants": transplants, "validity": validity, "attribution": attribution,
+        "transplant_labels": not gvec.mostly_off_axis([row["off_axis"] for row in transplants]),
+        "transplant_invalid": transplant_invalid,
+        "windows": windows, "by_window": by_window,
+        "window_invalid": window_invalid,
+        "window_outcome": "invalid" if window_invalid else gvec.window_outcome(by_window["first"]["score"], by_window["last"]["score"]),
+        "window_labels": not gvec.mostly_off_axis([row["off_axis"] for row in windows]),
+    }
+
+
+def swap_ruler_rows(summary: dict, w: float) -> list[dict]:
+    return [row for row in summary["swaps"] if row["item"].w == w]
+
+
+def swap_ruler_lines(summary: dict) -> list[str]:
+    """Phase 17 的交換集合在引導軸上的位置：每個 w 一張表，每一組一列。`dit_guidance.md` 與 `guidance_vector.md` 共用。"""
+    lines: list[str] = []
+    for w in sorted({row["item"].w for row in summary["swaps"]}):
+        lines += ["", f"**{knob_text('w', w)}**", "",
+                  "| 集合 | 種類 | 條件分支 | 無條件分支 | 被推動的距離 | ÷ 條件網路自己的 | 軸上的位置 | 離軸量 |", "|---|---|---|---|---|---|---|---|"]
+        for row in swap_ruler_rows(summary, w):
+            item = row["item"]
+            lines.append(f"| `{item.set_id}` | {VECTOR_KIND_TEXT[item.kind]} | {BACKBONE_TEXT[item.cond]} s{item.cond_seed} | "
+                         f"{BACKBONE_TEXT[item.uncond]} s{item.uncond_seed} | {num(row['displacement'], '.2f')} | "
+                         f"{num(row['displacement'] / row['own'] if row['own'] else None, '.2f')} | {num(row['position'], '.2f')} | "
+                         f"{unsigned_zero(row['off_axis'], '.3f')} |")
+    return lines
+
+
+def swap_ruler_section() -> list[str]:
+    """`dit_guidance.md` 多出來的那一節（§4.10 的 Phase 18 段）。沒有補記的紀錄就沒有這一節，那張表與原來逐位元相同。"""
+    summary = vector_summary()
+    if summary is None or not summary["swaps"]:
+        return []
+    return [
+        "", "## 交換集合在引導軸上的位置（Phase 18 的補記，plan.md §4.7 第 10 項 (c)(i)）", "",
+        "上面的 λ 把每一組放在兩個純模型之間。這一節換一把尺：兩個生成集合在 judge 特徵空間裡的 FD 是平方距離，"
+        "所以距離取它的平方根。「被推動的距離」是一組到條件網路自己 w = 1 那一格的距離（兩者同一批初始雜訊）；"
+        "「引導軸」由那一格（位置 0）到條件網路在同一個 w 的格位（位置 1），位置與離軸量由三個 FD 用餘弦定理算，"
+        f"離軸量以軸長的平方為單位，不超過 {gvec.ON_AXIS_BOUND:g} 算在軸上。"
+        "這些集合在量尺訂出來之前就存在，所以這一節是事後量的描述，上面的歸因不因它而改。"
+        "移植、時間窗與類別掃描見 `guidance_vector.md`。",
+        *swap_ruler_lines(summary),
+    ]
+
+
+def _backbone_indices(networks: list[str]) -> dict[str, list[int]]:
+    return {backbone: [i for i, name in enumerate(networks) if name.startswith(backbone)] for backbone in guidance.BACKBONES}
+
+
+def sweep_statistics(records: list[dict]) -> dict[int, dict]:
+    """幾份類別掃描紀錄（同一組時間步）的導出量：每個骨幹對它的網路取平均，幾份紀錄再取平均。每維平均。
+
+    每個骨幹：`guidance`、`inside`、`outside`（引導向量與它的兩份，能量相加）、`between_class`、`plane`；
+    `shared[part]` 是那一份在同骨幹兩個種子之間的內積（兩個獨立訓練的網路都有的部分，能量減它是種子自己的）；
+    `bands[part]` 是四個頻段的能量；`weight` 是影像自己那一類的仿射權重，只有全部影像的權重都定得出來時才有。
+    `cosine` 是兩個骨幹的引導向量之間的餘弦。
+    """
+    out: dict[int, dict] = {}
+    for t in records[0]["timesteps"]:
+        rows = []
+        for record in records:
+            stat = record["statistics"][str(t)]
+            indices = _backbone_indices(record["networks"])
+            row: dict = {}
+            for backbone, index in indices.items():
+                entry = {name: _average([stat[name][i] for i in index]) for name in gvec.SWEEP_ENERGIES}
+                entry["shared"] = {part: _average([stat["gram"][part][i][j] for i in index for j in index if i != j])
+                                   for part in gvec.SWEEP_PARTS}
+                entry["bands"] = {part: [_average([stat["bands"][part][i][band] for i in index]) for band in range(len(gvec.BAND_NAMES))]
+                                  for part in gvec.SWEEP_PARTS}
+                determined = all(stat["full_rank"][i] == 1.0 for i in index)
+                entry["weight"] = _average([stat["weight_true"][i] for i in index]) if determined else None
+                row[backbone] = entry
+            inner = _average([stat["gram"]["guidance"][i][j] for i in indices["unet"] for j in indices["dit"]])
+            scale = (row["unet"]["guidance"] or 0.0) * (row["dit"]["guidance"] or 0.0)
+            row["cosine"] = inner / scale**0.5 if inner is not None and scale > 0 else None
+            rows.append(row)
+        merged: dict = {"cosine": _average([row["cosine"] for row in rows])}
+        for backbone in guidance.BACKBONES:
+            entries = [row[backbone] for row in rows]
+            merged[backbone] = {
+                **{name: _average([e[name] for e in entries]) for name in gvec.SWEEP_ENERGIES},
+                "shared": {part: _average([e["shared"][part] for e in entries]) for part in gvec.SWEEP_PARTS},
+                "bands": {part: [_average([e["bands"][part][band] for e in entries]) for band in range(len(gvec.BAND_NAMES))]
+                          for part in gvec.SWEEP_PARTS},
+                "weight": _average([e["weight"] for e in entries]) if all(e["weight"] is not None for e in entries) else None,
+            }
+        out[int(t)] = merged
+    return out
+
+
+def sweep_groups(sweeps: dict[str, dict]) -> list[tuple[str, str, dict[int, dict]]]:
+    """類別掃描的三組狀態：(鍵, 說明, 導出量)。軌跡的紀錄依軌跡所屬的骨幹合起來——同一批狀態上六個網路都算過。"""
+    groups: list[tuple[str, str, dict[int, dict]]] = []
+    if "real" in sweeps:
+        groups.append(("real", f"真實測試影像加噪後的點（{sweeps['real']['n_images']} 張）", sweep_statistics([sweeps["real"]])))
+    for backbone, model in guidance.BACKBONES.items():
+        records = [r for r in sweeps.values() if r["kind"] == "trajectory" and r.get("model") == model]
+        if records:
+            groups.append((f"trajectory_{backbone}",
+                           f"{BACKBONE_TEXT[backbone]} 自己的取樣軌跡上的點（{len(records)} 個網路的軌跡，各 {records[0]['n_images']} 張）",
+                           sweep_statistics(records)))
+    return groups
+
+
+def _ratio(numerator: float | None, denominator: float | None) -> float | None:
+    return numerator / denominator if numerator is not None and denominator else None
+
+
+def _difference(first: float | None, second: float | None) -> float | None:
+    return first - second if first is not None and second is not None else None
+
+
+def write_guidance_vector_tables() -> tuple[Path, Path] | tuple[()]:
+    """`results/tables/guidance_vector.{md,csv}`（§4.10 的 Phase 18 段）：量尺、交換集合的補記、移植、時間窗、類別掃描。"""
+    if not is_primary_directory():
+        return ()
+    summary = vector_summary()
+    groups = sweep_groups(vector_records("sweeps"))
+    if summary is None and not groups:
+        return ()
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    csv_rows: list[list] = []
+    lines = [
+        "# 引導向量：同樣的 w，DiT 的樣本為什麼被推得比較遠（plan.md §4.7 第 10 項 (c)，Phase 18）",
+        "",
+        "用基準（U-Net）與 DiT 各三個種子的既有權重，DDIM-50，不訓練任何網路；這些集合與紀錄不在矩陣裡，不進主表。"
+        "引導後的預測是「條件預測 + (w − 1) × 引導向量」，引導向量是同一個網路的條件預測減無條件預測。"
+        "這一期只定位差別在哪裡，不對任何網路的條件化做介入。",
+        "**量尺**：兩個生成集合在 judge 特徵空間裡的 FD 是平方距離，所以距離取它的平方根，FD 不拿來線性地比。"
+        "「被推動的距離」D 是一組到「同一個條件網路、同一批初始雜訊、w = 1」那一格的距離。"
+        "「引導軸」由那一格（位置 0）到那個網路在同一個 w 的格位（位置 1）；一組在軸上的位置與離軸量由三個 FD 用餘弦定理算，"
+        f"離軸量以軸長的平方為單位，不超過 {gvec.ON_AXIS_BOUND:g}（離軸的距離不到軸長的一半）算在軸上。",
+    ]
+    if summary is not None:
+        w = summary["w"]
+        reference = summary["reference"]
+        holds = {True: "成立", False: "**不成立：移植與時間窗的分數沒有單位**", None: "未定"}[reference["holds"]]
+        lines += [
+            "", f"## 兩個純模型的引導軸（以 {knob_text('w', w)} 的格位為位置 1）", "",
+            f"D_U = {num(reference['d_unet'], '.3f')}，D_D = {num(reference['d_dit'], '.3f')}（三個種子的平均），"
+            f"差 {num(reference['gap'], '+.3f')}，六個位移合併的標準差 {num(reference['pooled_std'], '.3f')}，"
+            f"門檻 t(0.975, {reference['dof']}) × s × √(2/3) = {num(reference['threshold'], '.3f')}：前提（差超過門檻）{holds}。",
+            "", "每個網路以自己 w = 1 的格位為 0、主值的格位為 1；下表是三個種子的平均。",
+            "", "| w | U-Net：被推動的距離 | 位置 | 離軸量 | DiT：被推動的距離 | 位置 | 離軸量 | DiT ÷ U-Net |", "|---|---|---|---|---|---|---|---|",
+        ]
+        for grid_w in sorted({row["w"] for row in summary["axes"]}):
+            cells_of = {backbone: [row for row in summary["axes"] if (row["backbone"], row["w"]) == (backbone, grid_w)]
+                        for backbone in guidance.BACKBONES}
+            means = {backbone: {key: _average([row[key] for row in rows]) for key in ("displacement", "position", "off_axis")}
+                     for backbone, rows in cells_of.items()}
+            lines.append(
+                f"| {grid_w:g} | " + " | ".join(
+                    f"{num(means[b]['displacement'], '.2f')} | {num(means[b]['position'], '.2f')} | {unsigned_zero(means[b]['off_axis'], '.3f')}"
+                    for b in guidance.BACKBONES)
+                + f" | {num(_ratio(means['dit']['displacement'], means['unet']['displacement']), '.2f')} |")
+            for backbone, rows in cells_of.items():
+                for row in rows:
+                    for key in ("displacement", "position", "off_axis"):
+                        csv_rows.append(["axis", grid_w, row["set_id"], backbone, f"s{row['seed']}", key, row[key]])
+        lines += ["", "量尺的地板：同一個 w 上兩個集合之間的距離（初始雜訊不同）。「種子之間」是同骨幹的三對種子的平均，"
+                      "「骨幹之間」是同一個種子序號的三對的平均。",
+                  "", "| w | U-Net 種子之間 | DiT 種子之間 | 骨幹之間 |", "|---|---|---|---|"]
+        for row in summary["floors"]:
+            lines.append(f"| {row['w']:g} | {num(row['unet'], '.2f')} | {num(row['dit'], '.2f')} | {num(row['between'], '.2f')} |")
+            for key in ("unet", "dit", "between"):
+                csv_rows.append(["floor", row["w"], "", key, "", "distance", row[key]])
+        for key, value in reference.items():
+            csv_rows.append(["reference", w, "", "", "", key, value])
+
+        if summary["swaps"]:
+            lines += ["", "## Phase 17 的交換集合在這把尺上（事後量的描述）", "",
+                      "交換的引導向量是一個網路的條件預測減另一個網路的無條件預測。這些集合在量尺訂出來之前就存在，所以這一節不下判定。"]
+            lines += swap_ruler_lines(summary)
+            for row in summary["swaps"]:
+                item = row["item"]
+                for key in ("displacement", "position", "off_axis", "own", "to_uncond_cell"):
+                    csv_rows.append(["swap", item.w, item.set_id, item.kind, f"{item.cond}|{item.uncond}", key, row[key]])
+
+        # 2 × 2：條件預測的來源 × 無條件分支（交換）或引導向量（移植）的來源，格子裡是被推動的距離的平均
+        def grid(rows: list[dict], first: str, second: str) -> dict[tuple[str, str], float | None]:
+            return {(a, b): _average([row["displacement"] for row in rows
+                                      if (getattr(row["item"], first), getattr(row["item"], second)) == (a, b)])
+                    for a in guidance.BACKBONES for b in guidance.BACKBONES}
+
+        if summary["transplants"]:
+            state = {True: "通過", False: "**不通過：跨骨幹的移植不跑**", None: "未定（對照還沒有齊）"}[summary["validity"]]
+            lines += [
+                "", f"## 移植：條件預測來自一個網路，引導向量整個來自另一個（{knob_text('w', w)}）", "",
+                "引導向量是另一個網路自己的兩個分支之差，所以兩個網路條件預測之間的差不在裡面——交換的引導向量帶著它，移植沒有。"
+                "φ 把一組被推動的距離放在兩個純模型之間：0 是與條件網路自己的一樣，1 是與引導向量來源那個骨幹的一樣。"
+                "超過一半的集合（含對照）離軸時，φ 與由它讀出來的標籤都不寫，只列位移、位置與離軸量。"
+                f"有效性：兩組對照都在軸上而且 |φ| ≤ 1/3。歸因：跨骨幹的集合都在軸上而且 φ ≥ 2/3 是「隨引導向量走」，"
+                "都在軸上而且 φ ≤ 1/3 是「隨條件預測走」，其他情形照數字報告。對照每個骨幹只有一組配對；跨骨幹的三組配對共用網路，不是獨立的重複。",
+                "", f"有效性：{state}。" + ("有集合含非有限值（valid = false），量不出位移：" + "、".join(
+                    f"`{name}`" for name in summary["transplant_invalid"]) + "。" if summary["transplant_invalid"] else ""),
+            ]
+            if not summary["transplant_labels"]:
+                lines.append("**超過一半的集合離軸：量尺的前提不成立，下面只列數字，不套用 φ 的標籤。**")
+            elif summary["attribution"] is not None:
+                lines.append(f"歸因：**{TRANSPLANT_ATTRIBUTION_TEXT[summary['attribution']]}**。")
+            lines += ["", "| 集合 | 種類 | 條件預測 | 引導向量 | 被推動的距離 | 軸上的位置 | 離軸量 | φ | 到引導網路自己那一格的距離 | "
+                      + " | ".join(title for title, *_ in VECTOR_SET_METRICS) + " |",
+                      "|---|---|---|---|---|---|---|---|---|" + "---|" * len(VECTOR_SET_METRICS)]
+            for row in summary["transplants"]:
+                item, record = row["item"], row["record"]
+                score = row["score"] if summary["transplant_labels"] else None
+                lines.append(
+                    f"| `{item.set_id}` | {VECTOR_KIND_TEXT[item.kind]} | {BACKBONE_TEXT[item.base]} s{item.base_seed} | "
+                    f"{BACKBONE_TEXT[item.guide]} s{item.guide_seed} | {num(row['displacement'], '.2f')} | {num(row['position'], '.2f')} | "
+                    f"{unsigned_zero(row['off_axis'], '.3f')} | {num(score, '.2f')} | {num(gvec.distance(row['fd_guide']) if 'fd_guide' in row else None, '.2f')} | "
+                    + " | ".join(num(value(record), spec) for _, value, spec in VECTOR_SET_METRICS) + " |")
+                # 標籤不套用時 φ 也不寫：md 與 csv 是同一個規則的兩份輸出
+                for key, value in (("displacement", row["displacement"]), ("position", row["position"]), ("off_axis", row["off_axis"]),
+                                   ("score", score)):
+                    csv_rows.append(["transplant", w, item.set_id, item.kind, f"{item.base}+{item.guide}", key, value])
+                for title, value, _ in VECTOR_SET_METRICS:
+                    csv_rows.append(["transplant", w, item.set_id, item.kind, f"{item.base}+{item.guide}", title, value(record)])
+            csv_rows.append(["transplant", w, "", "", "", "valid", summary["validity"]])
+            csv_rows.append(["transplant", w, "", "", "", "attribution", summary["attribution"] if summary["transplant_labels"] else None])
+            swap_grid = grid(swap_ruler_rows(summary, w), "cond", "uncond")
+            transplant_grid = grid(summary["transplants"], "base", "guide")
+            lines += [
+                "", "被推動的距離，各組的平均。列是條件預測的來源；欄是另一半的來源——交換是無條件分支，移植是引導向量。"
+                "對角線是對照（兩個網路同骨幹、不同種子）。兩張表只差「兩個骨幹條件預測的差」有沒有混在引導向量裡。",
+                "", "| 條件預測 | 交換：無條件分支 U-Net | 交換：DiT | 移植：引導向量 U-Net | 移植：DiT | 純模型自己 |", "|---|---|---|---|---|---|",
+            ]
+            for a in guidance.BACKBONES:
+                own = reference["d_unet"] if a == "unet" else reference["d_dit"]
+                lines.append(f"| {BACKBONE_TEXT[a]} | " + " | ".join(num(g[(a, b)], ".2f") for g in (swap_grid, transplant_grid)
+                                                                     for b in guidance.BACKBONES) + f" | {num(own, '.2f')} |")
+                for label, g in (("swap", swap_grid), ("transplant", transplant_grid)):
+                    for b in guidance.BACKBONES:
+                        csv_rows.append(["grid", w, "", label, f"{a}|{b}", "displacement", g[(a, b)]])
+
+        if summary["windows"]:
+            half = gvec.STEPS // 2
+            lines += [
+                "", f"## 時間窗：只在取樣的一段開引導（{knob_text('w', w)}，其餘步驟 w = 1）", "",
+                f"每個網路自己取樣，引導只開在 {gvec.STEPS} 步的前 {half} 步（高雜訊）或後 {half} 步（低雜訊）；沒有任何跨網路的東西。"
+                "「多出來的量」是 DiT 被推動的距離減 U-Net 的（各三個種子的平均），ψ 是它除以全程引導時多出來的量 D_D − D_U。",
+                "**讀這一節之前**：(1) 前後各半不是等量的切法：高雜訊那一段每一步走的距離大得多。"
+                "(2) 只開後半時，引導作用在沒有被引導過的狀態上，與全程引導時後半看到的狀態不同。"
+                "(3) 引導不是可加的，兩段各自多出來的量相加不必等於全程。",
+                "",
+            ]
+            if not summary["window_labels"]:
+                lines.append("**超過一半的集合離軸：量尺的前提不成立，下面只列數字，不套用 ψ 的標籤。**")
+            else:
+                lines.append(f"結局：**{WINDOW_OUTCOME_TEXT[summary['window_outcome']]}**"
+                             "（ψ_前 ≥ 2/3 而且 ψ_後 ≤ 1/3 是高雜訊那一段就夠，反過來是低雜訊那一段就夠；兩個都 ≥ 2/3 是任一段都夠，"
+                             "兩個都 ≤ 1/3 是兩段都要）。")
+            lines += ["", "| 引導開在 | U-Net 被推動的距離 | DiT | 多出來的量 | ψ | 兩個骨幹之間的距離 |", "|---|---|---|---|---|---|"]
+            floor = {row["w"]: row["between"] for row in summary["floors"]}
+            lines.append(f"| 不開（w = 1） | 0 | 0 | 0 | — | {num(floor.get(1.0), '.2f')} |")
+            for window in gvec.WINDOWS:
+                row = summary["by_window"][window]
+                score = row["score"] if summary["window_labels"] else None
+                lines.append(f"| {WINDOW_TEXT[window]} | {num(row['unet'], '.2f')} | {num(row['dit'], '.2f')} | {num(row['excess'], '+.2f')} | "
+                             f"{num(score, '.2f')} | {num(row['between'], '.2f')} |")
+                for key, value in (("unet", row["unet"]), ("dit", row["dit"]), ("excess", row["excess"]), ("score", score),
+                                   ("between", row["between"])):
+                    csv_rows.append(["window", w, "", window, "", key, value])
+            lines.append(f"| 全程 | {num(reference['d_unet'], '.2f')} | {num(reference['d_dit'], '.2f')} | {num(reference['gap'], '+.2f')} | 1 | "
+                         f"{num(floor.get(w), '.2f')} |")
+            csv_rows.append(["window", w, "", "", "", "outcome", summary["window_outcome"] if summary["window_labels"] else None])
+            lines += ["", "| 集合 | 骨幹 | 引導開在 | 被推動的距離 | 軸上的位置 | 離軸量 | " + " | ".join(title for title, *_ in VECTOR_SET_METRICS) + " |",
+                      "|---|---|---|---|---|---|" + "---|" * len(VECTOR_SET_METRICS)]
+            for row in summary["windows"]:
+                item, record = row["item"], row["record"]
+                lines.append(f"| `{item.set_id}` | {BACKBONE_TEXT[item.base]} s{item.base_seed} | {WINDOW_TEXT[item.window]} | "
+                             f"{num(row['displacement'], '.2f')} | {num(row['position'], '.2f')} | {unsigned_zero(row['off_axis'], '.3f')} | "
+                             + " | ".join(num(value(record), spec) for _, value, spec in VECTOR_SET_METRICS) + " |")
+                for key in ("displacement", "position", "off_axis"):
+                    csv_rows.append(["window", w, item.set_id, item.window, item.base, key, row[key]])
+                for title, value, _ in VECTOR_SET_METRICS:
+                    csv_rows.append(["window", w, item.set_id, item.window, item.base, title, value(record)])
+
+        # 像素統計：已存的集合來自補記，移植與時間窗的來自它們自己的紀錄；同一類的幾組取平均
+        pixel_groups: list[tuple[str, list[dict]]] = []
+        stored_pixel = summary["stored"].get("pixel", {})
+        for backbone in guidance.BACKBONES:
+            for grid_w in sorted({row["w"] for row in summary["axes"]}):
+                ids = [row["set_id"] for row in summary["axes"] if (row["backbone"], row["w"]) == (backbone, grid_w)]
+                pixel_groups.append((f"{BACKBONE_TEXT[backbone]}，{knob_text('w', grid_w)}", [stored_pixel[i] for i in ids if i in stored_pixel]))
+        for swap_w in sorted({row["item"].w for row in summary["swaps"]}):
+            for cond in guidance.BACKBONES:
+                for uncond in guidance.BACKBONES:
+                    ids = [row["item"].set_id for row in swap_ruler_rows(summary, swap_w) if (row["item"].cond, row["item"].uncond) == (cond, uncond)]
+                    pixel_groups.append((f"交換：條件 {BACKBONE_TEXT[cond]}、無條件 {BACKBONE_TEXT[uncond]}，{knob_text('w', swap_w)}",
+                                         [stored_pixel[i] for i in ids if i in stored_pixel]))
+        for base in guidance.BACKBONES:
+            for guide in guidance.BACKBONES:
+                pixel_groups.append((f"移植：條件預測 {BACKBONE_TEXT[base]}、引導向量 {BACKBONE_TEXT[guide]}",
+                                     [row["record"]["pixel"] for row in summary["transplants"] if (row["item"].base, row["item"].guide) == (base, guide)]))
+        for base in guidance.BACKBONES:
+            for window in gvec.WINDOWS:
+                pixel_groups.append((f"時間窗：{BACKBONE_TEXT[base]}，{WINDOW_TEXT[window]}",
+                                     [row["record"]["pixel"] for row in summary["windows"] if (row["item"].base, row["item"].window) == (base, window)]))
+        pixel_groups = [(label, blocks) for label, blocks in pixel_groups if blocks]
+        if pixel_groups:
+            lines += ["", "## 像素統計", "",
+                      "每一類集合的平均，[0, 1] 的尺度：每張影像平均亮度在影像之間的標準差、每張影像內像素標準差的平均、相鄰像素差的均方根。"
+                      "它們說一組「怎麼不一樣」，不進任何判讀。",
+                      "", "| 集合 | 組數 | " + " | ".join(text for _, text in PIXEL_COLUMNS) + " |", "|---|---|" + "---|" * len(PIXEL_COLUMNS)]
+            for label, blocks in pixel_groups:
+                values = [_average([block[key] for block in blocks]) for key, _ in PIXEL_COLUMNS]
+                lines.append(f"| {label} | {len(blocks)} | " + " | ".join(num(v, ".4f") for v in values) + " |")
+                for (key, _), value in zip(PIXEL_COLUMNS, values):
+                    csv_rows.append(["pixel", None, label, "", "", key, value])
+
+    if groups:
+        lines += [
+            "", "## 類別掃描：引導向量在相同的狀態上差在哪裡", "",
+            "不取樣。在同一批狀態上，六個網路各算十個類別的條件預測與一個無條件預測；下面每個骨幹是它三個網路的平均，能量是每個輸入維度的平均。"
+            "無條件預測投影到十個類別預測的仿射包（權重和為 1）：引導向量因此拆成**包內**（類別預測之間的差張得出來的部分）"
+            "與**包外**（與任何兩個類別預測之差都正交）兩份，能量相加等於引導向量的能量；只有這一組當成分解來讀。"
+            "「跨種子重現」是同骨幹兩個種子在同一個狀態上的內積：兩個獨立訓練的網路都有的那一份；能量減它是種子自己的（種子的雜訊與數值誤差）。"
+            "「平面內」是引導向量落在「狀態本身與條件預測」那個平面上的比例（增益型的成分）。"
+            "「自己那一類的權重」是仿射權重裡落在影像自己那一類的那一個，十個類別預測太接近、權重定不出來的時間步記「—」。"
+            "這一節只說 DiT 的引導向量在哪裡比 U-Net 大，不下判定。",
+        ]
+        for key, label, stats in groups:
+            lines += ["", f"### {label}", "",
+                      "| t | 引導向量 U-Net | DiT | DiT ÷ U-Net | 兩個骨幹的餘弦 | 平面內 U-Net | DiT | 自己那一類的權重 U-Net | DiT | 類別之間的離散 U-Net | DiT |",
+                      "|---|---|---|---|---|---|---|---|---|---|---|"]
+            for t, row in stats.items():
+                unet, dit = row["unet"], row["dit"]
+                lines.append(
+                    f"| {t} | {num(unet['guidance'], '.3e')} | {num(dit['guidance'], '.3e')} | {num(_ratio(dit['guidance'], unet['guidance']), '.2f')} | "
+                    f"{num(row['cosine'], '.2f')} | {num(_ratio(unet['plane'], unet['guidance']), '.3f')} | {num(_ratio(dit['plane'], dit['guidance']), '.3f')} | "
+                    f"{num(unet['weight'], '.3f')} | {num(dit['weight'], '.3f')} | {num(unet['between_class'], '.3e')} | {num(dit['between_class'], '.3e')} |")
+            lines += ["", "DiT 多出來的引導能量（DiT − U-Net）落在哪一份；四份相加等於第一欄。右邊四欄是每個骨幹自己的拆法。",
+                      "", "| t | DiT − U-Net | 包內：跨種子重現 | 包內：種子自己的 | 包外：跨種子重現 | 包外：種子自己的 | 包內佔引導向量 U-Net | DiT | 包外裡跨種子重現的比例 U-Net | DiT |",
+                      "|---|---|---|---|---|---|---|---|---|---|"]
+            for t, row in stats.items():
+                unet, dit = row["unet"], row["dit"]
+                parts = []
+                for part in ("inside", "outside"):
+                    shared = _difference(dit["shared"][part], unet["shared"][part])
+                    own = _difference(_difference(dit[part], dit["shared"][part]), _difference(unet[part], unet["shared"][part]))
+                    parts += [shared, own]
+                lines.append(
+                    f"| {t} | {num(_difference(dit['guidance'], unet['guidance']), '+.3e')} | " + " | ".join(num(v, "+.3e") for v in parts)
+                    + f" | {num(_ratio(unet['inside'], unet['guidance']), '.3f')} | {num(_ratio(dit['inside'], dit['guidance']), '.3f')} | "
+                    f"{num(_ratio(unet['shared']['outside'], unet['outside']), '.3f')} | {num(_ratio(dit['shared']['outside'], dit['outside']), '.3f')} |")
+            lines += ["", "四個空間頻段（每個通道的整張平均、切成 4 × 4 格的區塊平均、切成 16 × 16 格的區塊平均、剩下的；四段相加等於引導向量的能量）："
+                          "左邊是每一段 DiT ÷ U-Net 的比，右邊是多出來的能量落在每一段的份量。",
+                      "", "| t | " + " | ".join(f"DiT ÷ U-Net：{SWEEP_BAND_TEXT[b]}" for b in gvec.BAND_NAMES) + " | "
+                      + " | ".join(f"DiT − U-Net：{SWEEP_BAND_TEXT[b]}" for b in gvec.BAND_NAMES) + " |",
+                      "|---|" + "---|" * (2 * len(gvec.BAND_NAMES))]
+            for t, row in stats.items():
+                unet, dit = row["unet"]["bands"]["guidance"], row["dit"]["bands"]["guidance"]
+                lines.append(f"| {t} | " + " | ".join(num(_ratio(d, u), ".2f") for d, u in zip(dit, unet)) + " | "
+                             + " | ".join(num(_difference(d, u), "+.3e") for d, u in zip(dit, unet)) + " |")
+            for t, row in stats.items():
+                csv_rows.append(["sweep", None, key, "", f"t={t}", "cosine", row["cosine"]])
+                for backbone in guidance.BACKBONES:
+                    entry = row[backbone]
+                    for name in gvec.SWEEP_ENERGIES:
+                        csv_rows.append(["sweep", None, key, backbone, f"t={t}", name, entry[name]])
+                    csv_rows.append(["sweep", None, key, backbone, f"t={t}", "weight_true", entry["weight"]])
+                    for part in gvec.SWEEP_PARTS:
+                        csv_rows.append(["sweep", None, key, backbone, f"t={t}", f"shared_{part}", entry["shared"][part]])
+                        for band, value in zip(gvec.BAND_NAMES, entry["bands"][part]):
+                            csv_rows.append(["sweep", None, key, backbone, f"t={t}", f"band_{part}_{band}", value])
+    md_path = TABLES_DIR / "guidance_vector.md"
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    csv_path = write_csv_table(TABLES_DIR / "guidance_vector.csv", ["section", "w", "name", "kind", "group", "quantity", "value"], csv_rows)
+    return md_path, csv_path
+
+
+def make_f17(cells: list[dict]) -> dict | None:
+    """F17：每一組被推動的距離與它在引導軸上的位置，加上類別掃描的引導能量對 t。"""
+    if not is_primary_directory():
+        return None
+    summary = vector_summary()
+    groups = sweep_groups(vector_records("sweeps"))
+    if summary is None and not groups:
+        return None
+    figure, axes = plt.subplots(1, 4, figsize=(18, 4.4))
+    colours = {"unet": "#1f77b4", "dit": "#ff7f0e"}
+    if summary is not None:
+        w = summary["w"]
+        # 每一類集合一欄：(欄名, 條件預測的骨幹, 種類, 那幾組)。顏色是骨幹，記號是種類
+        markers = {"pure": "o", "swap": "s", "transplant": "^", "window": "D"}
+        english = {"pure": "own cell at w", "swap": "branch swap (Phase 17)", "transplant": "transplant", "window": "window"}
+        columns: list[tuple[str, str, str, list[dict]]] = []
+        for backbone in guidance.BACKBONES:
+            pure = [row for row in summary["axes"] if (row["backbone"], row["w"]) == (backbone, w)]
+            columns.append((f"{BACKBONE_SHORT[backbone]}", backbone, "pure", pure))
+        for kind, first, second, mark in (("swap", "cond", "uncond", "|"), ("transplant", "base", "guide", "+g")):
+            rows = swap_ruler_rows(summary, w) if kind == "swap" else summary["transplants"]
+            for a in guidance.BACKBONES:
+                for b in guidance.BACKBONES:
+                    chosen = [row for row in rows if (getattr(row["item"], first), getattr(row["item"], second)) == (a, b)]
+                    columns.append((f"{BACKBONE_SHORT[a]}{mark}{BACKBONE_SHORT[b]}", a, kind, chosen))
+        for backbone in guidance.BACKBONES:
+            for window in gvec.WINDOWS:
+                chosen = [row for row in summary["windows"] if (row["item"].base, row["item"].window) == (backbone, window)]
+                columns.append((f"{BACKBONE_SHORT[backbone]} {window}", backbone, "window", chosen))
+        columns = [column for column in columns if column[3]]
+        for index, (_, backbone, kind, rows) in enumerate(columns):
+            axes[0].scatter([index] * len(rows), [row["displacement"] for row in rows], s=30, color=colours[backbone], marker=markers[kind])
+            axes[1].scatter([row["position"] for row in rows], [row["off_axis"] for row in rows], s=30, color=colours[backbone],
+                            marker=markers[kind])
+        for kind in dict.fromkeys(kind for _, _, kind, _ in columns):
+            axes[1].scatter([], [], s=30, color="#777", marker=markers[kind], label=english[kind])
+        axes[1].legend(fontsize=7)
+        reference = summary["reference"]
+        for backbone, value in (("unet", reference["d_unet"]), ("dit", reference["d_dit"])):
+            axes[0].axhline(value, color=colours[backbone], linewidth=0.9, linestyle="--")
+        axes[0].set_xticks(range(len(columns)))
+        axes[0].set_xticklabels([label for label, *_ in columns], fontsize=7, rotation=60, ha="right")
+        axes[1].axhline(gvec.ON_AXIS_BOUND, color="#999", linewidth=0.8, linestyle=":")
+        for level in (0.0, 1.0):
+            axes[1].axvline(level, color="#555", linewidth=0.8)
+    axes[0].set_title("displacement of each set (sqrt FD to its own w = 1 set)", fontsize=10)
+    axes[0].set_ylabel("displacement", fontsize=8)
+    axes[1].set_title("position on the guidance axis vs off-axis part", fontsize=10)
+    axes[1].set_xlabel("position (0 = own w = 1 set, 1 = own cell at w)", fontsize=8)
+    axes[1].set_ylabel("off-axis part (squared, in axis lengths)", fontsize=8)
+    styles = {"real": "-", "trajectory_unet": "--", "trajectory_dit": ":"}
+    states = {"real": "noised real images", "trajectory_unet": "U-Net trajectories", "trajectory_dit": "DiT trajectories"}
+    for key, _, stats in groups:
+        ts = list(stats)
+        if key == "real":
+            for backbone in guidance.BACKBONES:
+                for part, style in (("guidance", "-"), ("inside", "--"), ("outside", ":")):
+                    axes[2].plot(ts, [stats[t][backbone][part] for t in ts], marker="o", markersize=3, linestyle=style,
+                                 color=colours[backbone], label=f"{BACKBONE_TEXT[backbone]}: {part}")
+        axes[3].plot(ts, [_ratio(stats[t]["dit"]["guidance"], stats[t]["unet"]["guidance"]) for t in ts], marker="o", markersize=3,
+                     linestyle=styles[key], color="#333", label=f"total, {states[key]}")
+        axes[3].plot(ts, [_ratio(stats[t]["dit"]["inside"], stats[t]["unet"]["inside"]) for t in ts], marker="s", markersize=3,
+                     linestyle=styles[key], color="#2ca02c", label=f"in-hull part, {states[key]}")
+    axes[2].set_yscale("log")
+    axes[2].set_title("guidance vector energy (noised real images)", fontsize=10)
+    axes[3].axhline(1.0, color="#999", linewidth=0.8)
+    axes[3].set_title("guidance vector energy, DiT / U-Net", fontsize=10)
+    for axis in axes[2:]:
+        axis.set_xlabel("timestep t", fontsize=8)
+        if groups:
+            axis.legend(fontsize=6)
+    for axis in axes:
+        axis.grid(alpha=0.3)
+        axis.tick_params(labelsize=8)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "guidance_vector.png")
+    return {
+        "figure_id": "F17",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "caption": (
+            "F17 引導向量的診斷。左一：每一組被推動的距離（到條件網路自己 w = 1 那一格的 FD 開根號），一欄一類集合，一點一組；"
+            "顏色是條件預測來自哪個骨幹（藍 U-Net、橘 DiT），虛線是兩個純模型的平均。欄名的「U」「D」是純模型自己的格位，"
+            "「U|D」是 Phase 17 的交換（條件分支 U-Net、無條件分支 DiT），「U+gD」是移植（條件預測 U-Net、引導向量 DiT），"
+            "「U first」「U last」是只在前半或後半開引導。"
+            f"左二：同樣那些集合在引導軸上的位置與離軸量，記號是集合的種類，點線是「在軸上」的界線 {gvec.ON_AXIS_BOUND:g}。"
+            "右二：類別掃描在真實影像加噪後的點上，引導向量的能量（實線）與它的包內（虛線）、包外（點線）兩份。"
+            "右一：DiT 對 U-Net 的能量比，黑色是整個引導向量、綠色是包內的那一份；實線是真實影像加噪後的點，虛線與點線是兩個骨幹各自的取樣軌跡。"
+            "判讀的界線與結論見 `results/tables/guidance_vector.md`。" + CAPTION_CAVEAT
+        ),
+    }
+
+
 # 這兩節的產生函式定義在 `F_SERIES` 建立之後，所以在這裡才接上去；順序就是圖號的順序。
-F_SERIES += [make_f12, make_f13, make_f14, make_f15, make_f16]
+F_SERIES += [make_f12, make_f13, make_f14, make_f15, make_f16, make_f17]
 
 
 def study_main(smoke: bool) -> int:
@@ -5889,7 +6515,7 @@ def study_main(smoke: bool) -> int:
     for path in (*write_integrator_tables(cells), *write_combination_tables(cells), *write_dit_guidance_tables(cells)):
         print(f"已寫入 {path}")
     # Phase 18 的表（§4.10），條件相同。
-    for path in (*write_integrator_factor_tables(cells), *write_latent_dit_control_tables(cells)):
+    for path in (*write_integrator_factor_tables(cells), *write_latent_dit_control_tables(cells), *write_guidance_vector_tables()):
         print(f"已寫入 {path}")
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     INDEX_PATH.write_text(build_study_index(cells, profile), encoding="utf-8")
