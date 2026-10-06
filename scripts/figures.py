@@ -1162,8 +1162,11 @@ def make_v13(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         for backbone in guidance_branches.BACKBONES:
             sets = [s for s in guidance_branches.swap_sets() if (s.cond, s.cond_seed, s.w) == (backbone, 0, w)]
             reference = generated_paths(sets[0].reference_cell)[0]
-            sources = [(f"w{w:g} {short[backbone]}", sets[0].reference_cell, None, reference)]
-            sources += [(f"w{w:g} {short[s.cond]}|{short[s.uncond]}'", s.set_id, root, generated_paths(s.set_id, root=root)[0]) for s in sets]
+            # 欄名分兩行（上面是分支的來源、下面是 w）：十二欄並排時寫成一行會連在一起
+            weight = f"w={w:g}"
+            sources = [("\n".join((short[backbone], weight)), sets[0].reference_cell, None, reference)]
+            sources += [("\n".join((f"{short[s.cond]}|{short[s.uncond]}'", weight)), s.set_id, root,
+                         generated_paths(s.set_id, root=root)[0]) for s in sets]
             if not all(path.exists() for *_, path in sources[:2]):
                 continue  # 沒有純格位或沒有對照，這一組就沒有可比的東西
             for label, name, where, path in sources:
@@ -1184,9 +1187,9 @@ def make_v13(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         "figure_id": "V13", "axis": "shared", "file": path.relative_to(FIGURES_DIR).as_posix(), "inputs": inputs,
         "sampler": f"{guidance_branches.SWAP_SAMPLER}{guidance_branches.SWAP_STEPS}",
         "caption": (
-            "V13 分支交換的樣本。每列一個類別。欄名「U」「D」是純 U-Net、純 DiT 的格位（種子 0），「U|U'」是條件分支用 U-Net 種子 0、"
+            "V13 分支交換的樣本。每列一個類別。欄名的第一行是分支的來源：「U」「D」是純 U-Net、純 DiT 的格位（種子 0），「U|U'」是條件分支用 U-Net 種子 0、"
             "無條件分支用 U-Net 的下一個種子（對照），「U|D'」是無條件分支換成 DiT 的下一個種子（跨骨幹），DiT 那三欄同理；"
-            "前面的 w 是引導權重。同一個骨幹的三欄從同一批初始雜訊出發，影像的差別只來自無條件分支換成了哪個網路。"
+            "第二行是引導權重 w。同一個 w、同一個條件骨幹的三欄從同一批初始雜訊出發，影像的差別只來自無條件分支換成了哪個網路。"
             "沒有畫出來的欄是那個 w 的對照沒有通過有效性規則、跨骨幹的集合因此沒有跑。"
         ),
     }]

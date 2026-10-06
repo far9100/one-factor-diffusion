@@ -2,7 +2,7 @@
 
 本文件走讀倉庫裡的每一個模組與腳本，說明四個擴散網路是怎麼被程式訓練出來、
 怎麼取樣、怎麼被評估成 108 格的結果（v1.0）；Phase 8 的 VAE 與 GAN、Phase 9 的穩健性與收尾整理、Phase 10 的訓練成本見第 16 節，
-Phase 11 的 CIFAR-10 先導、Phase 12 的三種子研究、Phase 13 起的主資料集、Phase 14 的軸向 B、D、Phase 15 的軸向 C、E、F 與 Phase 16 的網格見第 17 到 22 節。它與其他三份文件的分工：
+Phase 11 的 CIFAR-10 先導、Phase 12 的三種子研究、Phase 13 起的主資料集、Phase 14 的軸向 B、D、Phase 15 的軸向 C、E、F 與 Phase 16 的網格見第 17 到 22 節，Phase 17 的積分器、變因組合與引導分支的診斷見第 23 節。它與其他三份文件的分工：
 
 | 文件 | 角色 |
 |---|---|
@@ -2193,3 +2193,106 @@ E 的 V1／V9／V11 仍然沒有，原因與第 21.5 節相同（`registry.proto
 
 `reproduce.sh --dataset cifar10_primary` 的階段不變：`PRIMARY_RUNS` 仍是六個配方 × 三個種子，`matrix` 是 156 格、已有 JSON 的
 跳過。`--dry-run` 的 `train` 階段估時加總每個模型三個種子的訓練摘要；摘要路徑是 None 的模型（C-link，以種子 0 的路徑判斷）略過。
+
+## 23. Phase 17 的增補：軸向 B 的積分器、變因的組合、DiT 的引導分支
+
+Phase 17 在 Phase 13 的執行目錄裡做三個後續實驗（plan.md §1.2、§4.7 第 9 項、§4.9 Phase 17、§5 Phase 17）：A 在 Flow Matching 的
+權重上加兩個二階積分器，不訓練；B 訓練三個同時換兩個或三個變因的潛空間配方，各三個種子；C 用基準與 DiT 的既有權重診斷兩個引導分支，
+不訓練、不進矩陣。主資料集的矩陣由 156 格長到 246 格，主表仍是十列。MNIST、先導與 Phase 12 的目錄都不動。本節只描述程式行為，
+量測值在 `runs/cifar10_primary/results/`，解讀在 CHANGELOG `2026-10-06-02` 到 `-10`。
+
+### 23.1 兩個二階取樣器：`flow.heun_sample` 與 `flow.midpoint_sample`
+
+兩者的介面與 `euler_sample` 完全相同（`x_init`、`on_step`，generator 只用來抽 x_0），每一步都呼叫網路兩次，所以 N 步是 2N 次、
+與 Euler 的 2N 步等量。`matrix.MODEL_CALLS_PER_STEP = {"heun": 2, "midpoint": 2}`，`Cell.nfe` 是步數 × 每步呼叫次數 × 引導倍數；
+它是 NFE 的唯一來源，`run_matrix.py --dry-run` 的估時與格位的 `efficiency.nfe` 都由它來。`registry.diffusion_sampler` 各多一個分支，
+`fm_unet_pixel` 的 spec 列出三個取樣器；`sample.py` 拒絕模型的 spec 沒列的取樣器（原本 ε 模型配 `euler` 會把 ε 當速度去積分）。
+
+兩者的差別只有第二次取速度的位置：Heun 在每一步的**末端**（t_k + h），中點法在**中間**（t_k + h/2）。這個差別在路徑的終點
+決定一切。沿著路徑，速度場是 `(D(x, t) − x)/(1 − t)`（D 是去噪後的影像），對 x 的依賴隨 1/(1 − t) 變硬。Heun 最後一步的預測點已經是
+去噪後的影像，網路在 (x̃, t = 1) 回傳的接近 x̃，而不是軌跡的斜率；與起點的斜率取平均之後，最後的影像裡留下一部分初始雜訊，
+大小與步長成正比。中點法最大的 t 是 1 − h/2，不碰 t = 1；對「殘留雜訊隨 1 − t 線性衰減」這個模型，它與 Euler 一樣恰好落在去噪後的影像上。
+`tests/test_flow.py::test_the_end_of_the_path_is_stiff_and_only_heun_evaluates_there` 把這件事寫成已知答案：理想速度場下 Euler 與中點法
+得到 D，Heun 得到 D + (h/2)·x_0。計畫原本只訂了 Heun，並誤以為 t = 1 沒有問題；中點法是 plan.md 寫明的備案，Heun 的格位照原樣保留。
+
+### 23.2 矩陣的 246 格：`matrix.build_cifar10_primary_matrix`
+
+156 格之後依序接三段，每一段一個函式，前面的 id 與位置都不動：
+
+1. `_phase17_integrator_cells`：`fm_unet_pixel-heun{5,10,25,50}-w2.0`（步數是 `step_grid` 各值的一半，所以 NFE 與既有的 Euler、DDIM
+   步數格位相同），再接 w = 1 的對照 `ddpm_unet_pixel-ddim10`、`fm_unet_pixel-euler10`、`fm_unet_pixel-heun5`；各三個種子，21 格。
+2. `_phase17_combination_cells`：三個組合配方各在 50 步的確定性取樣器上掃 `w_grid` 六個值、三個種子，54 格。1000 步的取樣器不跑
+   （§4.9 Phase 17 第 2 點）。
+3. `_phase17_midpoint_cells`：`fm_unet_pixel-midpoint{5,10,25,50}-w2.0` 與 `midpoint5-w1.0`，15 格。排在最後是因為它核准時
+   前面的格位已經有了位置。
+
+### 23.3 組合配方怎麼登記：自己的表、`ModelSpec.backbone`
+
+`matrix.COMBINATION_MODELS = ("fm_unet_latent", "ddpm_dit_latent", "fm_dit_latent")` 與 `COMBINATION_AXIS_BY_MODEL_SAMPLER`
+（軸向 BC、CD、BCD）自成兩張表。`known_models()`、`base_model()`、`axis_of()` 讀每一張表；`MODELS`、`DIFFUSION_MODELS` 與原本的
+軸向表不動，所以 MNIST 的 153 格與消融 72 格、`registry.trained_recipes()` 的 30 個配方、`protocol_cells()`、`flow_models()`、
+F6 的四個面板與 V1、V3、V4、V6、V7、V9、V11 都看不到這三個配方（`tests/test_figures.py` 把軸向表裡配 `euler` 的模型釘成等於
+`FLOW_MODELS`，這也是軸向不能併進原表的原因）。它們會自動出現的地方只有依格位 JSON 畫的那幾樣：V2、V12、格位瀏覽器，以及 F3
+（它照定義替每個 `w_main` 的設定畫一點）。
+
+`registry.ModelSpec` 多一個有預設值的欄位 `backbone`（`unet`／`dit`，非擴散家族是 None），三個新 spec 放在 `_COMBINATION_SPECS`。
+要建哪個網路、用哪個損失，一律問 spec，不比對名字——原本的寫法在新名字上會安靜地做錯兩件事：
+
+- `build_network` 以 `base_model(name) == "ddpm_dit_pixel"` 判斷骨幹，`ddpm_dit_latent` 會落到潛空間 U-Net 那一支。現在看
+  `spec.backbone`；潛空間 DiT 的設定由 `latent_dit_config(profile)` 推導（DiT 的設定原樣，只換成潛碼的形狀與
+  `config.LATENT_DIT_PATCH_SIZE = 1`），而且在 `build_network` 裡面推導，不依賴呼叫端先過 `config_for`。這一點要緊：patch 1 的
+  潛空間 DiT 與像素 DiT 每一個權重的形狀都相同（token 維度都是 12，位置嵌入不存檔），建成像素的網路再載入潛空間的權重，
+  `load_state_dict` 不會報錯。測試因此檢查建出來的網路的形狀設定與 token 數，而不只是權重形狀。
+- `training_loss_fn` 的 `space == "latent"` 原本排在速度目標之前，`fm_*_latent` 會用 ε 損失訓練、再被當成速度場去積分。現在潛空間的
+  分支裡再依目標分流：速度模型用一個丟掉 schedule 位置的轉接函式把 `flow_loss` 交給 `latent.latent_loss_fn`（後者沒有改），
+  編碼、丟標籤、抽樣的順序與潛空間的 ε 模型相同。
+
+`config_for` 對潛空間 DiT 回傳 `dit` 區塊已換掉的 profile，格位與訓練摘要的 `metadata.config.dit` 因此自己寫明 patch 與形狀。
+`train.py` 接受這三個名字，但在主資料集目錄以外直接以非零結束（冒煙除外），免得別的目錄多出追蹤中的訓練摘要。
+
+### 23.4 分支診斷：`cfg.BranchSwap`、`eval/guidance_branches.py`、`scripts/dit_guidance.py`
+
+`BranchSwap(cond_model, uncond_model)` 滿足取樣器對模型的介面：標籤是 null token 的列交給無條件網路，其餘交給條件網路。
+`guided_prediction` 與取樣器沒有改；每個網路只看到屬於它的那幾列。它是診斷用的構造，不是模型，不進登錄表與矩陣。
+
+`eval/guidance_branches.py` 放定義，不碰 GPU 也不讀檔，腳本與 `aggregate.py` 共用：
+
+- `swap_sets()` 的 24 組：先 12 組對照（同骨幹、無條件分支取下一個種子），再 12 組跨骨幹。集合的 id 是
+  `swap_{cond}{i}_{uncond}{j}-ddim50-w{w}`；初始雜訊用條件網路的 `gen_seed`，所以每一組與條件網路自己的純格位逐張配對。
+- `GramAccumulator`：一組向量兩兩的內積（每維平均、對影像平均），用 float64 累計。`difference_power` 與 `guidance_inner` 由矩陣算回
+  任兩個向量之差的大小與兩個引導向量的內積——引導向量就是一個條件預測減一個無條件預測，所以任何一種配對的引導向量都在這個矩陣裡。
+- 判讀：`placement`（λ，0 像純 U-Net、1 像純 DiT，以條件網路的純格位為起點）、`controls_valid`（對照的 λ 平均要留在自己那一端的
+  1/3 以內）、`attribution`、`leverage(w) = (w − 1)/(2w − 1)`。門檻只在這個模組出現一次。
+
+`scripts/dit_guidance.py` 比照 `rescore.py` 與 `train_cost.py`（`--list`、`--dry-run`、`--run`、`--missing`、`--filter`、`--smoke`）。
+37 個單位依序是：`branches-real`（真實測試影像加噪後的點）、12 份 `branches-trajectory_…`（每個網路自己的 DDIM-50 軌跡上的點，
+六個網路對同一個狀態各算兩個分支）、12 組對照、12 組跨骨幹。每個單位開跑前重看一次有效性：跨骨幹的集合在對照沒齊時等、
+對照沒通過時不跑，而且不算缺。集合存在 `generated/phase17/`，評分用 `tstr`、`trts`、`report.feature_metrics`（不含記憶化，
+那一塊需要矩陣格位），紀錄寫到 `results/phase17/dit_guidance/{branches,swaps}/`，永不覆寫。
+
+### 23.5 三張表與 F12 到 F14：`scripts/aggregate.py` 的 Phase 17 那一節
+
+全部只在主資料集目錄、輸入齊備時產生，其他目錄的輸出因此不變。產生函式定義在 `F_SERIES` 建立之後，所以在那一節的結尾才接上去。
+
+- `contrast_threshold(std, n, dof, weights)` 是 §4.7 第 9 項的通式 t(0.975, dof)·s·√(Σc²/n)；Σc² = 2 時等於既有的
+  `minimum_resolvable_difference`。`pooled_std` 合併幾組數值的標準差。
+- 積分器：`integrator_groups` 只留有二階取樣器格位的 NFE；`integrator_comparison` 對一個二階取樣器算配對差與門檻，標準差只合併
+  DDIM、Euler 與它自己的那幾組，所以每個二階取樣器各自判讀；`write_integrator_tables` 寫 `integrator.{md,csv}`，結局是「部分」時
+  另外印出方向；`make_f12` 畫四個取樣器對 NFE。
+- 組合：`combination_corners` 由 spec 的（目標, 骨幹, 空間）得到七個角；`combination_contrasts` 只列每個角都存在的對比（九個單一效果、
+  三個交互作用、一個五個角的殘差）；`write_combination_tables` 寫 `combinations.{md,csv}`，表頭是五條但書；`make_f13` 畫 w 曲線與
+  交互作用對門檻。
+- 引導分支：`branch_statistics` 把一份內積紀錄變成每個時間步的導出量；`guidance_summary` 算每個 w 的 λ、有效性、歸因與跨網路配對的
+  代價，以及 DiT 的每個格位相當於 U-Net 曲線上的哪個 w（由既有格位內插）；`write_dit_guidance_tables` 寫 `dit_guidance.{md,csv}`；
+  `make_f14` 畫四格。
+- 檢視頁：`axis_groups()` 在主資料集目錄多三個組合軸向（直接加進 `AXIS_GROUPS` 會讓 MNIST 的頁多出「尚未開始」的軸向）；
+  `phase17_table_section` 把三張表各放一節，檔案不存在就不出現。主表與 F1、F2、F4 到 F11 的選格邏輯沒有動。
+
+### 23.6 圖與重現
+
+`figures.py` 多一張 V13（`branch_swap.png`）：每個 w、每個骨幹取種子 0 當條件網路，把它的純格位、對照與跨骨幹的交換並排；
+三者同一批初始雜訊，全部取自已存的集合，不取樣。V13 只在主資料集目錄的圖號清單裡（`PRIMARY_ONLY_FIGURES`），其他目錄的 log 不會
+多出一個空的 V13。V2 跟著矩陣長到 246 張，V12 多出 Phase 17 在 `w_main`、種子 0 的格位。
+
+`reproduce.sh --dataset cifar10_primary`：`PRIMARY_RUNS` 依矩陣首次出現的順序多三行（27 個網路），階段清單改用
+`PRIMARY_STAGES`，在 `matrix` 之後多一個 `diagnostics`（`dit_guidance.py --run`）；另外兩個 CIFAR-10 目錄仍是七個階段。
