@@ -484,6 +484,10 @@ stage_baselines() {
 }
 
 stage_matrix() {
+  # Phase 18：三個新取樣器的格位開跑之前先做實作的檢核（plan.md §4.9）；紀錄已經在就不重做，不過就停在這裡。
+  if [ "$DATASET" = cifar10_primary ] && [ ! -f results/phase18/sampler_check.json ]; then
+    run uv run python "$SCRIPTS/sampler_check.py"
+  fi
   run uv run python "$SCRIPTS/run_matrix.py" --run
 }
 

@@ -32,6 +32,7 @@ SCRIPTS = [
     "dit_guidance",
     "run_matrix",
     "sample",
+    "sampler_check",
     "train",
     "train_ae",
     "train_cost",

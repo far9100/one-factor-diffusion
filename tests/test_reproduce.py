@@ -176,8 +176,17 @@ def test_cifar10_primary_dry_run_lists_the_recipes_of_its_matrix() -> None:
     assert f"/{len(PILOT_STAGES) + 1}：" in result.stdout and result.stdout.count("估時：") == len(PILOT_STAGES) + 1
     assert result.stdout.find("：matrix ===") < result.stdout.find("：diagnostics ===") < result.stdout.find("：figures ===")
     assert "dit_guidance.py --run" in result.stdout and "/24 組交換有紀錄" in result.stdout
+    # Phase 18：診斷之前先檢核包裝；矩陣之前先做三個新取樣器的實作檢核，紀錄已經在就不重做
+    assert result.stdout.find("dit_guidance.py --check") < result.stdout.find("dit_guidance.py --run")
+    assert "組移植與時間窗有紀錄" in result.stdout
+    matrix = result.stdout[result.stdout.find("：matrix ==="):result.stdout.find("：diagnostics ===")]
+    checked = (ROOT / "runs/cifar10_primary/results/phase18/sampler_check.json").exists()
+    assert ("sampler_check.py" in matrix) == (not checked)
+    if not checked:
+        assert matrix.find("sampler_check.py") < matrix.find("run_matrix.py --run")
     for other in ("cifar10", "cifar10_b2"):
-        assert "diagnostics" not in _dry_run("--dataset", other).stdout
+        out = _dry_run("--dataset", other).stdout
+        assert "diagnostics" not in out and "sampler_check.py" not in out
     for model in models[-3:]:
         assert f"train_vae.py --model {model} " not in train and f"train_gan.py --model {model} " not in train
     # Phase 13 的 12 格、Phase 14 的 24 格、Phase 15 的 18 格、Phase 16 的 102 格，加上 Phase 17 往後接的
