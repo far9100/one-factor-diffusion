@@ -108,10 +108,13 @@ def test_variant_networks_are_the_seeds_the_ablation_matrix_needs() -> None:
     assert len(runs) == 35 and len(runs - {("cvae_cb_pixel", 1), ("cvae_cb_pixel", 2)}) == 33
     assert {name for name, _ in runs} == set(trained)
     # Phase 11 的預算探針與 Phase 17 的組合配方各在自己的表裡，名字的解析也認得它們（plan.md §4.8）
-    from genlab.matrix import COMBINATION_MODELS
+    # Phase 18 主資料集目錄的三個變體也是：自己的表，名字的解析認得
+    from genlab.matrix import COMBINATION_MODELS, PRIMARY_VARIANTS
 
-    assert set(known_models()) == set(MODELS) | set(VARIANTS) | set(PILOT_VARIANTS) | set(COMBINATION_MODELS)
+    assert set(known_models()) == (
+        set(MODELS) | set(VARIANTS) | set(PILOT_VARIANTS) | set(COMBINATION_MODELS) | set(PRIMARY_VARIANTS))
     assert not set(COMBINATION_MODELS) & (set(MODELS) | set(VARIANTS) | set(PILOT_VARIANTS))
+    assert not set(PRIMARY_VARIANTS) & (set(MODELS) | set(VARIANTS) | set(PILOT_VARIANTS) | set(COMBINATION_MODELS))
 
 
 def test_c_cov_control_is_an_untrained_variant_of_c_link() -> None:

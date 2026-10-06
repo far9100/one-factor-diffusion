@@ -160,7 +160,18 @@ def test_cifar10_primary_dry_run_lists_the_recipes_of_its_matrix() -> None:
         assert (f"{script} --model {model} " in train) or (f"跳過 {model} s0" in train), train
     for probe in ("ddpm_unet_pixel_b2", "ddpm_unet_pixel_b4", "ddpm_dit_pixel_b2"):
         assert f"--model {probe} " not in train and f"跳過 {probe} " not in train, train
-    assert f"/{3 * len(models)} 個主資料集網路有紀錄" in train  # Phase 13 到 15 的 18 個，加 Phase 17 的 9 個
+    # Phase 18：patch 2 的潛空間 DiT 三個種子；兩個預算探針只有種子 0（矩陣裡它們只有種子 0 的格位），排在 origin 之後
+    for seed in (0, 1, 2):
+        assert (f"--model ddpm_dit_latent_p2 --train-seed {seed}" in train) or (f"跳過 ddpm_dit_latent_p2 s{seed}" in train), train
+    for probe in ("ddpm_unet_latent_b8", "ddpm_dit_latent_b8"):
+        assert (f"--model {probe} --train-seed 0" in train) or (f"跳過 {probe} s0" in train), train
+        for seed in (1, 2):
+            assert f"--model {probe} --train-seed {seed}" not in train and f"跳過 {probe} s{seed}" not in train, train
+        origin = probe[: -len("_b8")]
+        origin_at = max(train.find(f"跳過 {origin} s2"), train.find(f"--model {origin} --train-seed 2"))
+        assert 0 <= origin_at < max(train.find(f"--model {probe} "), train.find(f"跳過 {probe} "))
+    # Phase 13 到 15 的 18 個、Phase 17 的 9 個，加 Phase 18 的 3 + 2 個
+    assert f"/{3 * len(models) + 5} 個主資料集網路有紀錄" in train
     # Phase 17：主資料集目錄是八個階段，matrix 之後多一個 diagnostics（另外兩個 CIFAR-10 目錄仍是七個）
     assert f"/{len(PILOT_STAGES) + 1}：" in result.stdout and result.stdout.count("估時：") == len(PILOT_STAGES) + 1
     assert result.stdout.find("：matrix ===") < result.stdout.find("：diagnostics ===") < result.stdout.find("：figures ===")

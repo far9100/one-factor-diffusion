@@ -33,6 +33,7 @@
 # Phase 14 在同一個目錄加上 Flow Matching 與 DiT：train 是三個配方 × 三個種子，矩陣是 36 格。
 # Phase 15 再加潛空間、VAE 與 GAN：train 是六個配方 × 三個種子（PRIMARY_RUNS），矩陣是 54 格；潛空間的網路要用 ae 階段的 ae_s0.pt。
 # Phase 16 不訓練新的網路：矩陣補上 w、步數與旋鈕的網格，共 156 格，train 階段不變。
+# Phase 18 加三個變體（matrix.PRIMARY_VARIANTS）：patch 2 的潛空間 DiT 三個種子，兩個預算探針只有種子 0，接著它們的 origin 訓練。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Windows 上 Python 被導向管線時預設用 ANSI 代碼頁寫 stdout，中文會變成另一種編碼；
@@ -71,7 +72,8 @@ STUDY_RUNS=(
 )
 # Phase 13 起的主資料集（runs/cifar10_primary/）：矩陣用到的配方與各自的訓練摘要目錄，各三個種子。Phase 13 是基準，
 # Phase 14 加 Flow Matching 與 DiT，Phase 15 加潛空間、VAE（§6 的變體，摘要在消融的訓練目錄）與 GAN，Phase 17 加三個變因組合；
-# 順序與 matrix.build_cifar10_primary_matrix 的模型一致（測試釘住）。
+# Phase 18 加兩個預算探針與 patch 2 的潛空間 DiT；順序與 matrix.build_cifar10_primary_matrix 的模型一致（測試釘住）。
+# 每一行是「模型 摘要目錄」。探針排在它們的 origin（ddpm_unet_latent、ddpm_dit_latent）之後，因為要接著那兩個網路的 _last.pt。
 PRIMARY_RUNS=(
   "ddpm_unet_pixel results/train"
   "fm_unet_pixel results/train"
@@ -82,7 +84,13 @@ PRIMARY_RUNS=(
   "fm_unet_latent results/train"
   "ddpm_dit_latent results/train"
   "fm_dit_latent results/train"
+  "ddpm_unet_latent_b8 results/train"
+  "ddpm_dit_latent_b8 results/train"
+  "ddpm_dit_latent_p2 results/train"
 )
+# PRIMARY_RUNS 裡只訓練種子 0 的配方：矩陣裡它們只有種子 0 的格位（plan.md §6 的 Phase 18；測試釘住這份清單與矩陣一致）。
+# 少了它，train 階段會替每個探針多訓練兩個沒有格位的網路。
+PRIMARY_SEED0_ONLY=(ddpm_unet_latent_b8 ddpm_dit_latent_b8)
 DATASET=mnist
 DRY_RUN=0
 FROM=env
@@ -189,17 +197,24 @@ elif stage == "train" and dataset == "cifar10_primary":
 
     # 要訓練的網路由這個目錄的矩陣決定（Phase 13 是基準，Phase 14 加 Flow Matching 與 DiT，Phase 15 加潛空間、VAE 與 GAN），不在這裡另列一份
     # C-link（Phase 16 的 `ae_prior_latent`）沒有自己的網路：它讀 ae 階段的自編碼器，摘要路徑是 None，不算在訓練裡
-    names = [name for name in dict.fromkeys(cell.model for cell in build_matrix())
-             if registry.train_summary_path(name, 0) is not None]
-    runs = [(name, s) for name in names for s in (0, 1, 2)]
-    total, count = 0.0, 0
+    # 每個配方要哪些種子也由矩陣決定：Phase 18 的兩個預算探針只有種子 0
+    from genlab.matrix import ALL_VARIANTS
+
+    runs = [pair for pair in dict.fromkeys((cell.model, cell.train_seed) for cell in build_matrix())
+            if registry.train_summary_path(pair[0], 0) is not None]
+    recorded = {}
     for name, seed in runs:
         data = load(registry.train_summary_path(name, seed)) or {}
         if data.get("total_seconds"):
-            total += data["total_seconds"]
-            count += 1
-    tail = "" if count == len(runs) else "（其餘沒有紀錄；開跑前以 dry run 的估時為準）"
-    print(f"  估時：{count}/{len(runs)} 個主資料集網路有紀錄，合計 {fmt(total)}{tail}")
+            recorded[(name, seed)] = data["total_seconds"]
+    # 預算探針的 total_seconds 含接續之前的 epoch（§4.5），加總時只算它自己多跑的那一段
+    own = dict(recorded)
+    for name, seed in recorded:
+        origin = getattr(ALL_VARIANTS.get(name), "resume_from", None)
+        if origin is not None and (origin, seed) in recorded:
+            own[(name, seed)] = recorded[(name, seed)] - recorded[(origin, seed)]
+    tail = "" if len(recorded) == len(runs) else "（其餘沒有紀錄；開跑前以 dry run 的估時為準）"
+    print(f"  估時：{len(recorded)}/{len(runs)} 個主資料集網路有紀錄，合計 {fmt(sum(own.values()))}{tail}")
 elif stage == "train" and dataset == "cifar10_b2":
     from genlab import registry
 
@@ -373,6 +388,15 @@ train_one() {
   fi
 }
 
+# 這個配方是不是只訓練種子 0（PRIMARY_SEED0_ONLY）。
+seed0_only() {
+  local name
+  for name in "${PRIMARY_SEED0_ONLY[@]}"; do
+    if [ "$name" = "$1" ]; then return 0; fi
+  done
+  return 1
+}
+
 # E 的似然 JSON 永不覆寫：存在就跳過。k 不是協定值時檔名帶 _k{k}。
 likelihood_one() {
   local model="$1" seed="$2" k="${3:-}"
@@ -402,10 +426,12 @@ stage_train() {
     return
   fi
   if [ "$DATASET" = cifar10_primary ]; then
-    # Phase 13 的基準、Phase 14 的軸向 B、D、Phase 15 的軸向 C、E、F 與 Phase 17 的三個組合，各三個種子（plan.md §6 的主資料集矩陣）。
+    # Phase 13 的基準、Phase 14 的軸向 B、D、Phase 15 的軸向 C、E、F、Phase 17 的三個組合與 Phase 18 的 patch 2，各三個種子；
+    # Phase 18 的兩個預算探針只有種子 0（plan.md §6 的主資料集矩陣）。
     local entry seed
     for entry in "${PRIMARY_RUNS[@]}"; do
       for seed in "${SEEDS[@]}"; do
+        if [ "$seed" != 0 ] && seed0_only "${entry% *}"; then continue; fi
         train_one "${entry% *}" "$seed" "${entry#* }"
       done
     done

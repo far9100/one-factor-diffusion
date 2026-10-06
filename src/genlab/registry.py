@@ -42,6 +42,7 @@ from genlab.matrix import (
     MODELS,
     ONE_SHOT_SAMPLERS,
     PILOT_VARIANTS,
+    PRIMARY_VARIANTS,
     VARIANTS,
     Cell,
     base_model,
@@ -155,7 +156,8 @@ def spec(name: str) -> ModelSpec:
         return _COMBINATION_SPECS[name]
     if name in ALL_VARIANTS:
         variant = ALL_VARIANTS[name]
-        base = _BASE_SPECS[variant.base]
+        # 基底可以是 Phase 17 的組合配方（Phase 18 的 `ddpm_dit_latent_b8`、`ddpm_dit_latent_p2`）：兩張表都要查
+        base = _BASE_SPECS[variant.base] if variant.base in _BASE_SPECS else _COMBINATION_SPECS[variant.base]
         stem = name if variant.trained else base.checkpoint_stem
         return replace(base, name=name, checkpoint_stem=stem)
     raise ValueError(f"未知模型 {name!r}；登錄的是 {tuple(_BASE_SPECS)} 與變體 {tuple(ALL_VARIANTS)}")
@@ -174,18 +176,35 @@ def latent_dit_config(profile: Profile) -> DiTConfig:
     )
 
 
+def dit_config_for(name: str, profile: Profile) -> DiTConfig:
+    """`name` 這個 DiT 實際用的設定：潛空間的先換成潛碼的形狀與 patch 1，再套變體對 `dit` 區塊的覆寫。
+
+    順序要緊：Phase 18 的 `ddpm_dit_latent_p2` 覆寫的是 patch 大小，而 `latent_dit_config` 會把它設回 1；反過來做，
+    建出來的就是 patch 1 的網路，名字卻寫著 p2。對已經過 `config_for` 的 profile 再算一次結果相同。
+    """
+    s = spec(name)
+    config = latent_dit_config(profile) if s.space == "latent" else profile.dit
+    variant = ALL_VARIANTS.get(name)
+    if variant is not None and variant.profile_field == "dit":
+        config = replace(config, **dict(variant.overrides))
+    return config
+
+
 def config_for(name: str, profile: Profile) -> Profile:
     """變體的 profile：把它覆寫的欄位套進對應的設定區塊；基底模型原樣回傳。
 
-    Phase 17 的潛空間 DiT 把 `dit` 區塊換成它實際用的設定，格位與訓練摘要的 `metadata.config.dit` 才會自己說明 patch 與形狀。
+    潛空間 DiT（Phase 17 的組合配方與 Phase 18 以它們為基底的變體）把 `dit` 區塊換成它實際用的設定，格位與訓練摘要的
+    `metadata.config.dit` 才會自己說明 patch 與形狀。變體的覆寫套在那之後。
     """
-    if name in _COMBINATION_SPECS:
-        s = _COMBINATION_SPECS[name]
-        return replace(profile, dit=latent_dit_config(profile)) if (s.backbone, s.space) == ("dit", "latent") else profile
-    if name not in ALL_VARIANTS:
-        base_model(name)  # 未知名字在這裡就報錯
+    base_model(name)  # 未知名字在這裡就報錯
+    s = spec(name)
+    latent_dit = (s.backbone, s.space) == ("dit", "latent")
+    if latent_dit:
+        profile = replace(profile, dit=dit_config_for(name, profile))
+    variant = ALL_VARIANTS.get(name)
+    if variant is None or (latent_dit and variant.profile_field == "dit"):
+        # 沒有覆寫，或覆寫的是潛空間 DiT 的 `dit` 區塊——那已經在 `dit_config_for` 裡照正確的順序套過了
         return profile
-    variant = ALL_VARIANTS[name]
     block = getattr(profile, variant.profile_field)
     return replace(profile, **{variant.profile_field: replace(block, **dict(variant.overrides))})
 
@@ -217,7 +236,7 @@ def train_summary_path(name: str, train_seed: int) -> Path | None:
     s = spec(name)
     if s.family == "ae_prior":
         return None
-    if name in PILOT_VARIANTS:
+    if name in PILOT_VARIANTS or name in PRIMARY_VARIANTS:
         return TRAIN_RESULTS_DIR / f"{name}_s{train_seed}.json"
     if name in VARIANTS:
         if not VARIANTS[name].trained:
@@ -252,7 +271,7 @@ def build_network(name: str, profile: Profile) -> nn.Module:
         # `sample.py` 就不經過它，而 patch 1 的潛空間 DiT 與像素 DiT 的權重形狀完全相同（位置嵌入不存檔），
         # 建成像素的網路再載入潛空間的權重，`load_state_dict` 不會報錯。
         if s.backbone == "dit":
-            return DiT(latent_dit_config(profile) if s.space == "latent" else profile.dit)
+            return DiT(dit_config_for(name, profile))
         if s.space == "latent":
             z = profile.ae.z_channels
             return UNet(replace(profile.unet, in_channels=z, out_channels=z))
@@ -622,6 +641,7 @@ __all__ = [
     "checkpoint_path",
     "config_for",
     "diffusion_sampler",
+    "dit_config_for",
     "flow_models",
     "known_models",
     "latent_dit_config",

@@ -47,11 +47,13 @@ from genlab.eval.feature_spaces import (
     agreement,
 )
 from genlab.matrix import (
+    ALL_VARIANTS,
     COMBINATION_MODELS,
     DIFFUSION_MODELS,
     DIFFUSION_SAMPLERS,
     E_LIK_VARIANTS,
     KNOB_BY_SAMPLER,
+    PILOT_STEPS,
     PILOT_VARIANTS,
     TRAIN_SEEDS,
     VARIANTS,
@@ -150,7 +152,7 @@ def axis_groups() -> list[tuple[str, str]]:
 
 # F 系列不分軸向：每一張都是跨設定的比較。F9／F10 是 Phase 8 的跨家族平面（§4.10）。
 # F12 到 F14 是 Phase 17 的三張（積分器、變因組合、DiT 的引導分支），F15 起是 Phase 18 的；都只在主資料集目錄有。
-F_SERIES_IDS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15"]
+F_SERIES_IDS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15", "F16"]
 
 # 擴散設定的主 guidance 權重（§4.9 的 protocol constant）。F1–F8 只畫五個擴散設定，
 # 都在這個值上；Phase 8 的 E／F 各有自己的旋鈕主值，由 `main_knob_value` 給。
@@ -955,6 +957,8 @@ MODEL_STYLE = {
     "fm_unet_latent": ("#17a589", "s"),
     "ddpm_dit_latent": ("#c0392b", "<"),
     "fm_dit_latent": ("#34495e", ">"),
+    # Phase 18：patch 2 的潛空間 DiT（F3 與 F16 用）；預算探針只在 F16
+    "ddpm_dit_latent_p2": ("#e67e22", "h"),
 }
 DEFAULT_STYLE = ("#7f7f7f", "x")
 
@@ -1164,13 +1168,23 @@ def make_f2(cells: list[dict]) -> dict | None:
     }
 
 
+def f3_points(cells: list[dict]) -> dict[tuple[str, str, int], list[dict]]:
+    """F3 畫的設定：`w_main` 的每個 (模型, 取樣器, 步數)，去掉預算探針。
+
+    探針（Phase 18 在主資料集目錄的兩個）只有一個種子、預算也不同，不是這張圖要比的設定；它們在 F16。
+    """
+    points = configuration_points(valid_cells(cells), W_MAIN)
+    return {key: group for key, group in points.items()
+            if not (key[0] in ALL_VARIANTS and ALL_VARIANTS[key[0]].resume_from)}
+
+
 def make_f3(cells: list[dict]) -> dict | None:
     """F3：品質對計算。橫軸是每張影像的 GFLOPs（= 單次前向 × NFE）。
 
     這張圖回答「哪個技術用同樣的計算換到最多品質」——四個軸向的成本結構完全不同，
     只比品質或只比速度都會得到片面的結論。
     """
-    points = configuration_points(valid_cells(cells), W_MAIN)
+    points = f3_points(cells)
     if not points:
         return None
     refs = reference_lines()
@@ -4131,19 +4145,29 @@ def seed_std_interval(std: float | None, dof: int) -> tuple[float | None, float 
     )
 
 
+def expected_epochs(model: str | None, profile) -> int:
+    """這個模型在這個目錄該有的訓練預算：目錄的預算，或預算探針變體自己覆寫的 epoch 數（plan.md §4.10 的 Phase 18 段）。"""
+    try:
+        return registry.config_for(model, profile).train.epochs
+    except (ValueError, TypeError):  # 不認得的名字：照目錄的預算查，讓它以「不符」被列出來而不是在這裡丟例外
+        return profile.train.epochs
+
+
 def study_budget_mismatch(cells: list[dict], profile) -> list[str]:
-    """每一格 `metadata.config` 記的預算與資料集都要與本期相同（plan.md §4.10 的 Phase 12 段）。
+    """每一格 `metadata.config` 記的預算與資料集都要與它該有的相同（plan.md §4.10 的 Phase 12 與 Phase 18 段）。
 
     這是兩期分目錄之外的第二道保險：cell id 不帶預算，1× 的格位混進 2× 的表不會有任何錯誤訊息，
     但它的 `metadata.config.train.epochs` 說得出來。回傳不相符的 cell_id 與原因。
+    「該有的預算」逐格問登錄表：Phase 18 的預算探針是矩陣裡的格位，它們記的是兩倍的 epoch 數，那正是它們該有的。
     """
     problems = []
     for cell in cells:
         epochs = dig(cell, "metadata.config.train.epochs")
         dataset = dig(cell, "metadata.config.data.name")
-        if epochs != profile.train.epochs or dataset != profile.data.name:
+        expected = expected_epochs(cell.get("model"), profile)
+        if epochs != expected or dataset != profile.data.name:
             problems.append(
-                f"{cell.get('cell_id')}：記的是 {dataset} / {epochs} 個 epoch，本期是 {profile.data.name} / {profile.train.epochs}"
+                f"{cell.get('cell_id')}：記的是 {dataset} / {epochs} 個 epoch，該有的是 {profile.data.name} / {expected}"
             )
     return problems
 
@@ -4338,6 +4362,7 @@ def build_study_index(cells: list[dict], profile) -> str:
     parts += phase17_table_section("combinations", "Phase 17：變因的組合")
     parts += phase17_table_section("dit_guidance", "Phase 17：DiT 的引導分支")
     parts += phase17_table_section("integrator_factors", "Phase 18：相同 NFE 下的網路、階數與離散化")
+    parts += phase17_table_section("latent_dit_controls", "Phase 18：潛空間 DiT 的預算探針與 patch 2")
     parts += f_series_section(load_figure_log())
     parts += figure_section(load_figure_log())
     # 研究與主資料集的目錄畫整個 V 系列，格位瀏覽器照 MNIST 的寫法連到 V11、V12（只連存在的檔案）。
@@ -4802,7 +4827,9 @@ def write_combination_tables(cells: list[dict]) -> tuple[Path, Path] | tuple[()]
         "**讀這張表之前**：(1) 八個角缺像素空間的 Flow Matching + DiT，所以目標與骨幹的交互作用只能在潛空間裡估，三個變因的三階交互作用無法估計。"
         "(2) 潛空間的四個配方共用同一個自編碼器，跨空間的對比都以這一個自編碼器為條件。"
         "(3) 潛空間 DiT 用 patch 1：它對 U-Net 的前向計算量比與像素空間的不同（見下表），骨幹在潛空間的效果帶著這個差別。"
-        "(4) 潛空間 DiT 沒有預算探針，它在這個預算下是否收斂沒有量過。"
+        + ("(4) 潛空間 DiT 的預算探針（種子 0，兩倍的預算）在 `latent_dit_controls` 表；這張表的格位都在原來的預算上。"
+           if any(c["model"] == "ddpm_dit_latent_b8" for c in valid_cells(cells))
+           else "(4) 潛空間 DiT 沒有預算探針，它在這個預算下是否收斂沒有量過。") +
         "(5) 目標的效果是在 50 步的取樣器上比的，兩個取樣器隨步數收斂的速度不同，這個差別也在裡面。",
         "**門檻**：t(0.975) × 合併標準差 × √(Σc²/n)，標準差只在同一個 w 的七個角上合併。單一效果是兩個角相減（Σc² = 2，就是 MRD），"
         "交互作用是四個角的對比（Σc² = 4），三者合一對加成預測的殘差是五個角（Σc² = 8）。在門檻內只表示「小於可分辨的大小」，不表示效果相加。"
@@ -5516,8 +5543,329 @@ def make_f15(cells: list[dict]) -> dict | None:
     }
 
 
+# ---- B：潛空間 DiT 的兩個對照（預算探針、patch 2） ----
+
+# 預算探針：(原配方, 續訓的變體, 表上的名字)。兩個都是 ε 目標、潛空間，種子 0。
+PROBE_PAIRS = (
+    ("ddpm_unet_latent", "ddpm_unet_latent_b8", "潛空間 U-Net"),
+    ("ddpm_dit_latent", "ddpm_dit_latent_b8", "潛空間 DiT（patch 1）"),
+)
+# patch 的對照：潛空間 U-Net、Phase 17 的 patch 1、這一期的 patch 2，都在 DDIM-50。
+PATCH_MODELS = (("unet", "ddpm_unet_latent", "潛空間 U-Net"), ("p1", "ddpm_dit_latent", "潛空間 DiT，patch 1"),
+                ("p2", "ddpm_dit_latent_p2", "潛空間 DiT，patch 2"))
+# 指標往哪個方向算「變好」：TSTR 與 coverage 越高越好，ln FD 越低越好。
+METRIC_BETTER = {"TSTR (pp)": 1.0, "ln FD": -1.0, "coverage": 1.0}
+PROBE_VERDICT_TEXT = {"inside": "沒有分辨出變化", "better": "仍在進步", "worse": "變差", "undetermined": "未定：格位還沒有齊"}
+PATCH_OUTCOME_TEXT = {
+    "no_advantage": "patch 1 對潛空間 U-Net 沒有超過 MRD 的優勢，這個 w 上沒有要解釋的東西",
+    "holds": "計算量相近時仍然成立：patch 2 高於潛空間 U-Net 超過 MRD，而且與 patch 1 的差在 MRD 內",
+    "gone": "優勢隨 patch 2 消失：patch 2 與潛空間 U-Net 的差在 MRD 內，而 patch 1 高於 patch 2 超過 MRD（計算量或 token 的粗細）",
+    "partly": "部分：patch 2 高於潛空間 U-Net 超過 MRD，但 patch 1 又高於 patch 2 超過 MRD",
+    "other": "不屬於上面任何一種，照數字報告",
+    "undetermined": "未定：格位還沒有齊",
+}
+
+
+def is_budget_probe(model: str) -> bool:
+    """這個模型名是不是「接著另一個網路訓練得更久」的變體（先導的與主資料集目錄的預算探針）。"""
+    variant = ALL_VARIANTS.get(model)
+    return variant is not None and variant.resume_from is not None
+
+
+def ddim50_group(cells: list[dict], model: str, w: float) -> list[dict]:
+    """一個潛空間配方在 DDIM-50、這個 w 上的有效格位，依種子排序。"""
+    group = [c for c in valid_cells(cells) if (c["model"], c["sampler"], c["steps"], c["w"]) == (model, "ddim", PILOT_STEPS, w)]
+    return sorted(group, key=lambda c: c["train_seed"])
+
+
+def probe_verdict(change: float | None, threshold: float | None, better: float) -> str:
+    """續訓後的變化對門檻：門檻內是沒有分辨出變化，否則依指標的方向說仍在進步或變差。"""
+    if change is None or threshold is None:
+        return "undetermined"
+    if abs(change) <= threshold:
+        return "inside"
+    return "better" if change * better > 0 else "worse"
+
+
+def budget_probe_summary(cells: list[dict], w: float) -> dict | None:
+    """一個 w 上的預算探針（§4.7 第 10 項 (b)）：每個網路續訓後減續訓前（同一個種子），以及兩者之差的變化。
+
+    雜訊的尺度借用兩個原配方三種子的合併標準差（單一種子沒有自己的離散；這是假設）。單一格位相減的門檻是 t · s · √2，
+    兩個相減再相減是 t · s · 2。
+    """
+    groups = {base: ddim50_group(cells, base, w) for base, _, _ in PROBE_PAIRS}
+    probes = {probe: ddim50_group(cells, probe, w) for _, probe, _ in PROBE_PAIRS}
+    if not any(probes.values()):
+        return None
+    summary: dict = {"w": w, "metrics": {}}
+    for title, path_, transform, _ in INTEGRATOR_METRICS:
+        s, dof = pooled_std([_values(group, path_, transform) for group in groups.values()])
+        t = t_critical(dof) if dof else None
+        single = None if s is None or t is None else t * s * 2.0 ** 0.5
+        double = None if s is None or t is None else t * s * 2.0
+        rows, changes = [], {}
+        for base, probe, label in PROBE_PAIRS:
+            seed = probes[probe][0]["train_seed"] if probes[probe] else None
+            before = next((transform(dig(c, path_)) for c in groups[base] if c["train_seed"] == seed and dig(c, path_) is not None), None)
+            after = transform(dig(probes[probe][0], path_)) if probes[probe] and dig(probes[probe][0], path_) is not None else None
+            change = after - before if before is not None and after is not None else None
+            changes[base] = change
+            rows.append({"base": base, "probe": probe, "label": label, "seed": seed, "before": before, "after": after, "change": change,
+                         "threshold": single, "verdict": probe_verdict(change, single, METRIC_BETTER[title]),
+                         "group": mean_std(_values(groups[base], path_, transform))})
+        unet, dit = changes[PROBE_PAIRS[0][0]], changes[PROBE_PAIRS[1][0]]
+        gap = dit - unet if unet is not None and dit is not None else None
+        summary["metrics"][title] = {
+            "rows": rows, "pooled_std": s, "dof": dof, "gap_change": gap, "gap_threshold": double,
+            "gap_verdict": "undetermined" if gap is None or double is None else ("inside" if abs(gap) <= double else "moved"),
+        }
+    return summary
+
+
+def patch_outcome(advantage: float | None, mrd_advantage: float | None, p2_minus_unet: float | None, mrd_p2: float | None,
+                  p1_minus_p2: float | None, mrd_patch: float | None) -> str:
+    """§4.7 第 10 項 (b) 的 patch 判讀。先看 patch 1 有沒有優勢；有的話由兩個差一起決定。"""
+    if advantage is None or mrd_advantage is None:
+        return "undetermined"
+    if advantage <= mrd_advantage:
+        return "no_advantage"
+    if None in (p2_minus_unet, mrd_p2, p1_minus_p2, mrd_patch):
+        return "undetermined"
+    keeps = p2_minus_unet > mrd_p2
+    drops = p1_minus_p2 > mrd_patch
+    if keeps and abs(p1_minus_p2) <= mrd_patch:
+        return "holds"
+    if abs(p2_minus_unet) <= mrd_p2 and drops:
+        return "gone"
+    if keeps and drops:
+        return "partly"
+    return "other"
+
+
+def _mrd_between(first: list[float], second: list[float]) -> tuple[float | None, float | None]:
+    """兩組的平均之差與那兩組合併的 MRD。"""
+    if not first or not second:
+        return None, None
+    s, dof = pooled_std([first, second])
+    return sum(first) / len(first) - sum(second) / len(second), contrast_threshold(s, min(len(first), len(second)), dof, (1.0, -1.0))
+
+
+def patch_summary(cells: list[dict], w: float) -> dict | None:
+    """一個 w 上三個潛空間配方的比較，以及把 patch 2 放進 CD 那個角重算的骨幹 × 空間交互作用。"""
+    groups = {key: ddim50_group(cells, model, w) for key, model, _ in PATCH_MODELS}
+    if not groups["p2"]:
+        return None
+    summary: dict = {"w": w, "n": {key: len(group) for key, group in groups.items()}, "metrics": {}}
+    pixel = {"unet": ddim50_group(cells, "ddpm_unet_pixel", w), "dit": ddim50_group(cells, "ddpm_dit_pixel", w)}
+    for title, path_, transform, _ in INTEGRATOR_METRICS:
+        values = {key: _values(group, path_, transform) for key, group in groups.items()}
+        advantage, mrd_advantage = _mrd_between(values["p1"], values["unet"])
+        p2_minus_unet, mrd_p2 = _mrd_between(values["p2"], values["unet"])
+        p1_minus_p2, mrd_patch = _mrd_between(values["p1"], values["p2"])
+        interactions = {}
+        corner = {"base": _values(pixel["unet"], path_, transform), "D": _values(pixel["dit"], path_, transform), "C": values["unet"]}
+        for key in ("p1", "p2"):
+            four = [values[key], corner["C"], corner["D"], corner["base"]]
+            if all(four):
+                s, dof = pooled_std(four)
+                means = [sum(v) / len(v) for v in four]
+                interactions[key] = (means[0] - means[1] - means[2] + means[3],
+                                     contrast_threshold(s, min(len(v) for v in four), dof, (1.0, -1.0, -1.0, 1.0)))
+        summary["metrics"][title] = {
+            "means": {key: mean_std(v) for key, v in values.items()},
+            "advantage": advantage, "mrd_advantage": mrd_advantage, "p2_minus_unet": p2_minus_unet, "mrd_p2": mrd_p2,
+            "p1_minus_p2": p1_minus_p2, "mrd_patch": mrd_patch, "interactions": interactions,
+            "outcome": patch_outcome(advantage, mrd_advantage, p2_minus_unet, mrd_p2, p1_minus_p2, mrd_patch),
+        }
+    return summary
+
+
+def latent_efficiency(cells: list[dict]) -> list[dict]:
+    """每個配方的參數量與單次前向的 GFLOPs（各取第一個種子的格位），與它對同空間 U-Net 的比。"""
+    def first(model: str) -> dict | None:
+        group = [c for c in valid_cells(cells) if c["model"] == model and dig(c, "efficiency.gflops_forward")]
+        return min(group, key=lambda c: (c["train_seed"], c["cell_id"])) if group else None
+
+    rows = []
+    for label, model, reference in (
+        ("像素 U-Net", "ddpm_unet_pixel", "ddpm_unet_pixel"), ("像素 DiT", "ddpm_dit_pixel", "ddpm_unet_pixel"),
+        ("潛空間 U-Net", "ddpm_unet_latent", "ddpm_unet_latent"), ("潛空間 DiT，patch 1", "ddpm_dit_latent", "ddpm_unet_latent"),
+        ("潛空間 DiT，patch 2", "ddpm_dit_latent_p2", "ddpm_unet_latent"),
+    ):
+        cell, base = first(model), first(reference)
+        if cell is None or base is None:
+            continue
+        rows.append({"label": label, "model": model, "params": dig(cell, "efficiency.params"),
+                     "gflops": dig(cell, "efficiency.gflops_forward"),
+                     "ratio": dig(cell, "efficiency.gflops_forward") / dig(base, "efficiency.gflops_forward")})
+    return rows
+
+
+def write_latent_dit_control_tables(cells: list[dict]) -> tuple[Path, Path] | tuple[()]:
+    """`results/tables/latent_dit_controls.{md,csv}`（§4.10 的 Phase 18 段）：預算探針與 patch 2。"""
+    if not is_primary_directory():
+        return ()
+    evaluation = get_profile(False).evaluation
+    primary_ws = (1.0, evaluation.w_main)
+    probes = [s for s in (budget_probe_summary(cells, w) for w in primary_ws) if s is not None]
+    patches = {w: s for w, s in ((w, patch_summary(cells, w)) for w in evaluation.w_grid) if s is not None}
+    if not probes and not patches:
+        return ()
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# 潛空間 DiT 的兩個對照：預算探針與 patch 2（plan.md §4.7 第 10 項 (b)，Phase 18）",
+        "",
+        "Phase 17 的組合表裡，DiT 在潛空間相對於 U-Net 的表現與在像素空間不同，但那個比較帶著兩個但書：潛空間 DiT 用 patch 1，"
+        "每次前向的計算量是潛空間 U-Net 的好幾倍；而且它在那個預算下有沒有收斂沒有量過。這張表各用一個對照去碰這兩件事。"
+        "所有格位都在 DDIM-50。",
+    ]
+    csv_rows: list[list] = []
+    if probes:
+        lines += [
+            "", "## 預算探針：種子 0，由 192 續訓到 384 個 epoch", "",
+            "兩個網路都從自己跑完之後的續跑點接著訓練，所以是同一條訓練軌跡走得更久。「變化」是續訓後的格位減續訓前同一個種子的格位。",
+            "**讀這一節之前**：(1) 只有一個種子，沒有自己的離散；門檻借用兩個原配方三個種子的合併標準差當雜訊的尺度，這是假設。"
+            "(2) 單一格位相減的門檻是 t(0.975) × s × √2，兩個變化再相減是 t × s × 2，只分得出比它大的變化。"
+            "(3) 在門檻內不等於已經收斂，只表示這個探針分辨不出來。主要的指標是 TSTR；ln FD 與 coverage 並列。",
+        ]
+        for summary in probes:
+            w = summary["w"]
+            lines += ["", f"### {knob_text('w', w)}", ""]
+            main = summary["metrics"][INTEGRATOR_METRICS[0][0]]
+            for row in main["rows"]:
+                if row["change"] is None:
+                    continue
+                lines.append(f"- {row['label']}：TSTR 變化 {num(row['change'], '+.2f')} pp，門檻 {num(row['threshold'], '.2f')}："
+                             f"**{PROBE_VERDICT_TEXT[row['verdict']]}**。")
+            if main["gap_change"] is not None:
+                reading = {"inside": "**沒有分辨出變化**", "moved": "**超過門檻**", "undetermined": "未定"}[main["gap_verdict"]]
+                lines.append(f"- DiT 減 U-Net 的差：變化 {num(main['gap_change'], '+.2f')} pp，門檻 {num(main['gap_threshold'], '.2f')}：{reading}。")
+            lines += ["", "| 指標 | 網路 | 續訓前（種子 0） | 續訓後 | 變化 | 門檻 | 原配方三個種子 |", "|---|---|---|---|---|---|---|"]
+            for title, _, _, spec in INTEGRATOR_METRICS:
+                metric = summary["metrics"][title]
+                for row in metric["rows"]:
+                    lines.append(f"| {title} | {row['label']} | {num(row['before'], spec)} | {num(row['after'], spec)} | "
+                                 f"{num(row['change'], '+' + spec)} | {num(row['threshold'], spec)} | {format_pm(*row['group'], spec)} |")
+                    csv_rows.append(["budget_probe", w, title, row["probe"], row["base"], row["seed"], row["after"], row["before"],
+                                     row["change"], row["threshold"], row["verdict"]])
+                lines.append(f"| {title} | DiT 減 U-Net 的差 | — | — | {num(metric['gap_change'], '+' + spec)} | {num(metric['gap_threshold'], spec)} | — |")
+                csv_rows.append(["budget_probe", w, title, "gap", "", None, None, None, metric["gap_change"], metric["gap_threshold"], metric["gap_verdict"]])
+    if patches:
+        lines += [
+            "", "## patch 2：計算量接近潛空間 U-Net 的潛空間 DiT", "",
+            "`ddpm_dit_latent_p2` 與 `ddpm_dit_latent` 只差 patch 大小（2 對 1），三個種子從零訓練，預算與配方相同。",
+            "**讀這一節之前**：patch 2 同時改了兩件事——每次前向的計算量，與一個 token 涵蓋的範圍——這張表分不開它們。"
+            "判讀只在 patch 1 對潛空間 U-Net 有優勢（超過 MRD）的 w 上做；主要的指標是 TSTR，在 w = 1 與主值上各自看。",
+            "",
+        ]
+        efficiency = latent_efficiency(cells)
+        if efficiency:
+            lines += ["| 配方 | 參數量 | 單次前向 GFLOPs | 對同空間 U-Net 的比 |", "|---|---|---|---|"]
+            for row in efficiency:
+                lines.append(f"| {row['label']} | {row['params']:,} | {num(row['gflops'], '.4f')} | {num(row['ratio'], '.2f')} |")
+                csv_rows.append(["efficiency", None, "gflops_forward", row["model"], "", None, row["gflops"], row["params"], row["ratio"], None, ""])
+            lines.append("")
+        title0 = INTEGRATOR_METRICS[0][0]
+        for w in primary_ws:
+            if w not in patches:
+                continue
+            metric = patches[w]["metrics"][title0]
+            lines.append(f"- {knob_text('w', w)}：**{PATCH_OUTCOME_TEXT[metric['outcome']]}**。"
+                         f"patch 1 − U-Net {num(metric['advantage'], '+.2f')} pp（MRD {num(metric['mrd_advantage'], '.2f')}），"
+                         f"patch 2 − U-Net {num(metric['p2_minus_unet'], '+.2f')}（{num(metric['mrd_p2'], '.2f')}），"
+                         f"patch 1 − patch 2 {num(metric['p1_minus_p2'], '+.2f')}（{num(metric['mrd_patch'], '.2f')}）。")
+            for key, name in (("p1", "patch 1"), ("p2", "patch 2")):
+                if key in metric["interactions"]:
+                    value, threshold = metric["interactions"][key]
+                    lines.append(f"  - 骨幹 × 空間的交互作用，潛空間 DiT 用 {name}：{num(value, '+.2f')} pp（門檻 {num(threshold, '.2f')}）。")
+        lines += ["", "### 整條 w 曲線", ""]
+        for title, _, _, spec in INTEGRATOR_METRICS:
+            lines += [f"**{title}**", "", "| w | " + " | ".join(label for _, _, label in PATCH_MODELS) + " | patch 2 − U-Net | patch 1 − patch 2 |",
+                      "|---|" + "---|" * (len(PATCH_MODELS) + 2)]
+            for w, summary in patches.items():
+                metric = summary["metrics"][title]
+                cells_text = [format_pm(*metric["means"][key], spec) if metric["means"][key][0] is not None else "—" for key, _, _ in PATCH_MODELS]
+                lines.append(f"| {w:g} | " + " | ".join(cells_text) + f" | {num(metric['p2_minus_unet'], '+' + spec)} | {num(metric['p1_minus_p2'], '+' + spec)} |")
+                for key, model, _ in PATCH_MODELS:
+                    mean, std = metric["means"][key]
+                    if mean is not None:
+                        csv_rows.append(["patch", w, title, model, "", summary["n"][key], mean, std, None, None, ""])
+                csv_rows.append(["patch", w, title, "p2_minus_unet", "", None, metric["p2_minus_unet"], None, None, metric["mrd_p2"], ""])
+                csv_rows.append(["patch", w, title, "p1_minus_p2", "", None, metric["p1_minus_p2"], None, None, metric["mrd_patch"], ""])
+                csv_rows.append(["patch", w, title, "outcome", "", None, metric["advantage"], None, None, metric["mrd_advantage"], metric["outcome"]])
+            lines.append("")
+    md_path = TABLES_DIR / "latent_dit_controls.md"
+    md_path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+    csv_path = write_csv_table(
+        TABLES_DIR / "latent_dit_controls.csv",
+        ["section", "w", "metric", "label", "base", "seed", "value", "reference", "change", "threshold", "verdict"],
+        csv_rows,
+    )
+    return md_path, csv_path
+
+
+def make_f16(cells: list[dict]) -> dict | None:
+    """F16：左邊是預算探針（TSTR 對 epoch 數，兩個 w），右邊兩格是三個潛空間配方的 w 曲線（TSTR 與 FD）。"""
+    if not is_primary_directory():
+        return None
+    evaluation = get_profile(False).evaluation
+    patches = {w: s for w, s in ((w, patch_summary(cells, w)) for w in evaluation.w_grid) if s is not None}
+    probes = [s for s in (budget_probe_summary(cells, w) for w in (1.0, evaluation.w_main)) if s is not None]
+    if not patches and not probes:
+        return None
+    figure, axes = plt.subplots(1, 3, figsize=(13.5, 4.2))
+    colours = {"ddpm_unet_latent": MODEL_STYLE["ddpm_unet_latent"][0], "ddpm_dit_latent": MODEL_STYLE["ddpm_dit_latent"][0],
+               "ddpm_dit_latent_p2": MODEL_STYLE["ddpm_dit_latent_p2"][0]}
+    english = {"ddpm_unet_latent": "latent U-Net", "ddpm_dit_latent": "latent DiT, patch 1", "ddpm_dit_latent_p2": "latent DiT, patch 2"}
+    # 預算探針：橫軸是 epoch 數；續訓前的點帶著原配方三個種子的標準差當誤差棒
+    for summary in probes:
+        for row in summary["metrics"]["TSTR (pp)"]["rows"]:
+            if row["before"] is None or row["after"] is None:
+                continue
+            style = "-" if summary["w"] != 1.0 else "--"
+            axes[0].errorbar([192, 384], [row["before"], row["after"]], yerr=[row["group"][1] or 0.0, 0.0], marker="o", capsize=3,
+                             color=colours[row["base"]], linestyle=style, linewidth=1.4,
+                             label=f"{english[row['base']]}, w = {summary['w']:g}")
+    axes[0].set_xticks([192, 384])
+    axes[0].set_xlabel("training epochs (seed 0)", fontsize=8)
+    axes[0].set_title("budget probe: TSTR (pp)", fontsize=10)
+    for axis, (title, metric_title, logy) in zip(axes[1:], (("TSTR (pp)", "TSTR (pp)", False), ("FD", "ln FD", True))):
+        for key, model, _ in PATCH_MODELS:
+            curve = [(w, *summary["metrics"][metric_title]["means"][key]) for w, summary in patches.items()
+                     if summary["metrics"][metric_title]["means"][key][0] is not None]
+            if not curve:
+                continue
+            means = [math.exp(m) if logy else m for _, m, _ in curve]
+            # ln FD 的標準差換回 FD 的相對誤差
+            errors = [(math.exp(m) * (s or 0.0)) if logy else (s or 0.0) for _, m, s in curve]
+            axis.errorbar([w for w, _, _ in curve], means, yerr=errors, marker=MODEL_STYLE[model][1], color=colours[model],
+                          linewidth=1.4, capsize=3, label=english[model])
+        if logy:
+            axis.set_yscale("log")
+        axis.set_xlabel("guidance weight w (DDIM-50)", fontsize=8)
+        axis.set_title(title, fontsize=10)
+    for axis in axes:
+        axis.grid(alpha=0.3, which="both")
+        axis.tick_params(labelsize=8)
+        axis.legend(fontsize=7)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "latent_dit_controls.png")
+    return {
+        "figure_id": "F16",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "caption": (
+            "F16 潛空間 DiT 的兩個對照。左：預算探針，種子 0 的兩個網路由 192 續訓到 384 個 epoch 前後的 TSTR"
+            f"（實線 {knob_text('w', evaluation.w_main)}，虛線 w = 1；192 那一點的誤差棒是原配方三個種子的標準差，續訓後只有一個種子）。"
+            "中與右：潛空間 U-Net、潛空間 DiT 的 patch 1 與 patch 2 在 DDIM-50 上的 w 曲線，三個訓練種子的 mean ± std。"
+            "patch 2 的單次前向計算量接近潛空間 U-Net，patch 1 是它的好幾倍；patch 大小同時改了計算量與 token 的粗細。"
+            "判讀見 `results/tables/latent_dit_controls.md`。"
+            + CAPTION_CAVEAT
+        ),
+    }
+
+
 # 這兩節的產生函式定義在 `F_SERIES` 建立之後，所以在這裡才接上去；順序就是圖號的順序。
-F_SERIES += [make_f12, make_f13, make_f14, make_f15]
+F_SERIES += [make_f12, make_f13, make_f14, make_f15, make_f16]
 
 
 def study_main(smoke: bool) -> int:
@@ -5541,7 +5889,7 @@ def study_main(smoke: bool) -> int:
     for path in (*write_integrator_tables(cells), *write_combination_tables(cells), *write_dit_guidance_tables(cells)):
         print(f"已寫入 {path}")
     # Phase 18 的表（§4.10），條件相同。
-    for path in (*write_integrator_factor_tables(cells),):
+    for path in (*write_integrator_factor_tables(cells), *write_latent_dit_control_tables(cells)):
         print(f"已寫入 {path}")
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     INDEX_PATH.write_text(build_study_index(cells, profile), encoding="utf-8")

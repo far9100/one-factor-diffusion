@@ -154,14 +154,20 @@ def test_the_main_table_rows_follow_the_axes_and_match_the_matrix() -> None:
 
 
 def _write_cell(directory, cell, *, tstr: float) -> None:
-    """一格合成的主資料集格位：`write_study_main_table` 讀得到的欄位，預算是 Phase 13 的 192 個 epoch。"""
+    """一格合成的主資料集格位：`write_study_main_table` 讀得到的欄位，預算是那個模型在主資料集目錄該有的
+
+    （Phase 13 的 192 個 epoch；Phase 18 的預算探針是它們自己覆寫的 384）。
+    """
+    from genlab import registry
+    from genlab.config import cifar10_primary_profile
     from genlab.utils import write_json
 
+    epochs = registry.config_for(cell.model, cifar10_primary_profile()).train.epochs
     identity = [[1 if i == j else 0 for j in range(10)] for i in range(10)]
     write_json(directory / "results/cells" / f"{cell.cell_id}.json", {
         "cell_id": cell.cell_id, "model": cell.model, "axis": cell.axis, "sampler": cell.sampler, "steps": cell.steps,
         "w": cell.w, "knob": cell.knob, "knob_value": cell.knob_value_json, "train_seed": cell.train_seed, "valid": True,
-        "metadata": {"git_commit": "0" * 40, "config": {"train": {"epochs": 192}, "data": {"name": "cifar10"}}},
+        "metadata": {"git_commit": "0" * 40, "config": {"train": {"epochs": epochs}, "data": {"name": "cifar10"}}},
         "generation": {"generation_seconds": 1.0, "nonfinite_count": 0, "max_abs": 1.0},
         "tstr": {"accuracy": tstr, "train_accuracy": tstr + 0.2, "per_class": [tstr] * 10, "confusion": identity},
         "trts": {"accuracy": 0.9, "per_class": [0.9] * 10, "confusion": identity},

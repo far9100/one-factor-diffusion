@@ -195,8 +195,17 @@ PILOT_VARIANTS: dict[str, Variant] = {
     # 它屬於先導目錄的預算探針家族（1× = 48 個 epoch），不是研究主表的一列。
     "ddpm_dit_pixel_b4": Variant("ddpm_dit_pixel", "train", (("epochs", 192),), resume_from="ddpm_dit_pixel_b2"),
 }
-# 名字的解析讀兩張表；會「列舉」變體的地方（消融矩陣、配方清單、reproduce.sh）只讀 `VARIANTS`。
-ALL_VARIANTS: dict[str, Variant] = {**VARIANTS, **PILOT_VARIANTS}
+# Phase 18 的三個變體（plan.md §4.8），只屬於主資料集目錄；基底是 Phase 15 的潛空間配方與 Phase 17 的組合配方。
+# 兩個預算探針由種子 0 跑完的網路接著訓練到 384 個 epoch（那個目錄的預算是 192），回答「潛空間的兩個 ε 配方在這個預算下
+# 還有沒有在進步，DiT 減 U-Net 的差會不會跟著變」；`ddpm_dit_latent_p2` 把潛空間 DiT 的 patch 由 1 換成 2，
+# 每次前向的計算量因此接近潛空間 U-Net（patch 1 是它的四倍多），從零訓練。
+PRIMARY_VARIANTS: dict[str, Variant] = {
+    "ddpm_unet_latent_b8": Variant("ddpm_unet_latent", "train", (("epochs", 384),), resume_from="ddpm_unet_latent"),
+    "ddpm_dit_latent_b8": Variant("ddpm_dit_latent", "train", (("epochs", 384),), resume_from="ddpm_dit_latent"),
+    "ddpm_dit_latent_p2": Variant("ddpm_dit_latent", "dit", (("patch_size", 2),)),
+}
+# 名字的解析讀每一張表；會「列舉」變體的地方（消融矩陣、配方清單、reproduce.sh）只讀 `VARIANTS`。
+ALL_VARIANTS: dict[str, Variant] = {**VARIANTS, **PILOT_VARIANTS, **PRIMARY_VARIANTS}
 
 
 # E-lik 的五列（§6）：每列報 τ = 1 的 prior 與 gmm 取樣器、三個種子，同一個解碼器換先驗，不掃銳利化點。
@@ -206,7 +215,7 @@ E_LIK_VARIANTS = (
 
 
 def known_models() -> tuple[str, ...]:
-    """§4.8 的模型名加上全部的變體名（消融的與 Phase 11 預算探針的），以及 Phase 17 的組合配方。"""
+    """§4.8 的模型名加上全部的變體名（消融的、Phase 11 預算探針的、Phase 18 主資料集目錄的），以及 Phase 17 的組合配方。"""
     return MODELS + tuple(ALL_VARIANTS) + COMBINATION_MODELS
 
 
@@ -510,8 +519,8 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
     （`_phase17_midpoint_cells`，Heun 的備案，作者 2026-10-06 核准；接在最後是因為前面的格位已經有了位置）。
     前 156 個 id 與位置不動。
 
-    Phase 18 在這 246 格之後接基準權重上三個新取樣器的 33 格（`_phase18_integrator_cells`，§4.9 Phase 18）。
-    前 246 個 id 與位置不動。
+    Phase 18 在這 246 格之後接基準權重上三個新取樣器的 33 格（`_phase18_integrator_cells`，§4.9 Phase 18），
+    再接潛空間 DiT 兩個對照的 22 格（`_phase18_latent_dit_cells`），共 301 格。前 246 個 id 與位置不動。
     """
     cfg = evaluation if evaluation is not None else get_profile(False).evaluation
     long_steps = cfg.ancestral_steps  # 協定是 T = 1000；冒煙設定的 T 較小，Flow Matching 的 Euler 跟著用同一個步數
@@ -570,6 +579,7 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
     cells.extend(_phase17_combination_cells(cfg))
     cells.extend(_phase17_midpoint_cells(cfg))
     cells.extend(_phase18_integrator_cells(cfg))
+    cells.extend(_phase18_latent_dit_cells(cfg))
     return cells
 
 
@@ -644,6 +654,22 @@ def _phase18_integrator_cells(cfg: EvalConfig) -> list[Cell]:
                 cells.append(Cell(model, sampler, steps, cfg.w_main, train_seed))
         for train_seed in TRAIN_SEEDS:
             cells.append(Cell(model, sampler, step_values[0], 1.0, train_seed))
+    return cells
+
+
+def _phase18_latent_dit_cells(cfg: EvalConfig) -> list[Cell]:
+    """Phase 18 的 B（plan.md §6）：潛空間 DiT 的兩個對照，22 格。
+
+    預算探針只有種子 0（先導的先例）：兩個續訓的網路各在 DDIM-50 的 w = 1 與 `w_main`，4 格。
+    `ddpm_dit_latent_p2` 三個種子、整個 w 網格，18 格——與 Phase 17 的 `ddpm_dit_latent` 同樣的格位，才能逐點比。
+    """
+    cells: list[Cell] = []
+    for model in ("ddpm_unet_latent_b8", "ddpm_dit_latent_b8"):
+        for w in (1.0, cfg.w_main):
+            cells.append(Cell(model, "ddim", PILOT_STEPS, w, TRAIN_SEEDS[0]))
+    for w in cfg.w_grid:
+        for train_seed in TRAIN_SEEDS:
+            cells.append(Cell("ddpm_dit_latent_p2", "ddim", PILOT_STEPS, w, train_seed))
     return cells
 
 
@@ -847,6 +873,7 @@ __all__ = [
     "PHASE8_MODELS",
     "PILOT_STEPS",
     "PILOT_VARIANTS",
+    "PRIMARY_VARIANTS",
     "SAMPLERS",
     "TRAIN_SEEDS",
     "VARIANTS",

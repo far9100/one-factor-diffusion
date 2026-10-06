@@ -930,3 +930,64 @@ def test_combination_recipes_end_to_end(tmp_path, monkeypatch, fake_train, fake_
         )
         assert set(report) == set(CELL_KEYS) and report["axis"] == axis, name
         assert report["efficiency"]["nfe"] == 2 * cell.steps and report["efficiency"]["params_ae"] is not None
+
+
+def test_patch_two_latent_dit_trains_and_samples_on_cifar10_shapes(tmp_path, monkeypatch) -> None:
+    """Phase 18 的 `ddpm_dit_latent_p2`：訓練 → 取樣 → 解碼，全部經過登錄表（plan.md §2.5）。
+
+    patch 2 要潛碼的邊長是偶數：CIFAR-10 的冒煙設定是 8×8（16 個 token），MNIST 的 7×7 建不起來，所以這一條不用合成的 MNIST，
+    直接造一批 CIFAR-10 形狀的張量。這個配方自己的東西只有一件：變體對 patch 的覆寫要蓋在潛空間 DiT 的設定之後——
+    順序反了，建出來的是 patch 1 的網路，訓練、取樣都照常跑完。
+    """
+    import json
+
+    import genlab.training as training_module
+    from genlab import registry
+    from genlab.config import DATASET_ENV, DATASET_MARKER, cifar10_smoke_profile
+
+    # 工作目錄標記成 CIFAR-10（plan.md §3.2）：`Split` 依它檢查影像的形狀
+    (tmp_path / DATASET_MARKER).write_text(json.dumps({"dataset": "cifar10"}), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(DATASET_ENV, raising=False)
+    monkeypatch.setattr(training_module, "CHECKPOINT_DIR", tmp_path / "checkpoints")
+    profile = cifar10_smoke_profile()
+    device = "cpu"
+    images = torch.rand(160, 3, 32, 32, generator=torch.Generator().manual_seed(0)) * 2.0 - 1.0
+    train_split = Split(images=images, labels=torch.arange(160) % 10)
+
+    seed_everything(0)
+    # 沒訓練過的自編碼器就夠了：這裡測的是接線，不是樣本的品質
+    wrapper = LatentWrapper(Autoencoder(profile.ae), scale_factor=1.0)
+    schedule = NoiseSchedule(profile.schedule, device=device)
+    name = "ddpm_dit_latent_p2"
+    prepared = registry.config_for(name, profile)
+    assert prepared.dit.patch_size == 2 and tuple(wrapper.latent_shape) == (profile.ae.z_channels, 8, 8)
+
+    summary = train(
+        model_factory=lambda: registry.build_network(name, prepared),
+        model_name=f"smoke_{name}",
+        train_seed=0,
+        split=train_split,
+        loss_fn=registry.training_loss_fn(name, prepared, schedule=schedule, wrapper=wrapper),
+        config=prepared.train,
+        device=device,
+    )
+    assert summary["steps"] == summary["expected_steps"] > 0
+
+    model = load_ema_model(registry.build_network(name, prepared), summary["checkpoint"], device)
+    assert isinstance(model, DiT) and (model.config.patch_size, model.num_patches) == (2, 16)
+    cell = Cell(name, "ddim", profile.evaluation.step_grid[0], profile.evaluation.w_main, 0)
+    assert cell.axis == "CD" and cell.nfe == 2 * cell.steps
+    generated, _, generation = generate_set(
+        registry.diffusion_sampler(cell, model, schedule),
+        sample_shape=wrapper.latent_shape,
+        to_pixels=wrapper.decode,
+        n_per_class=profile.evaluation.images_per_class,
+        batch_size=profile.evaluation.generation_batch,
+        gen_seed=cell.gen_seed,
+        w=cell.w,
+        device=device,
+    )
+    # 取樣器在 8×8 的潛碼上跑，存下來的是解碼後的 32×32 彩色影像
+    assert generated.shape == (10 * profile.evaluation.images_per_class, 3, 32, 32) and generated.dtype == torch.uint8
+    assert generation["nonfinite_count"] == 0

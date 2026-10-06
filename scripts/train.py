@@ -27,8 +27,8 @@ from genlab.data import from_uint8, load_split, per_class_subset, to_uint8
 from genlab.diffusion.ddim import ddim_sample
 from genlab.diffusion.flow import euler_sample
 from genlab.diffusion.schedule import NoiseSchedule
-from genlab.matrix import COMBINATION_MODELS, DIFFUSION_MODELS, PILOT_VARIANTS, TRAIN_SEEDS
-from genlab.training import SAMPLES_DIR, continuation_provenance, prepare_continuation, train
+from genlab.matrix import ALL_VARIANTS, COMBINATION_MODELS, DIFFUSION_MODELS, PILOT_VARIANTS, PRIMARY_VARIANTS, TRAIN_SEEDS
+from genlab.training import SAMPLES_DIR, checkpoint_paths, continuation_provenance, prepare_continuation, train
 from genlab.utils import (
     TRAIN_RESULTS_DIR,
     derive_seed,
@@ -41,6 +41,24 @@ from genlab.utils import (
 )
 
 
+def plan_continuation(model: str, run_name: str, train_seed: int, resume: bool, smoke: bool) -> tuple[bool, dict | None]:
+    """接續別的網路訓練的變體（預算探針）要怎麼開始：回傳 (要不要續訓, 出處)。不是那種變體時原樣回傳 `resume`。
+
+    讀的是每一張變體表：只讀 `PILOT_VARIANTS` 的話，Phase 18 的探針會被當成一般的模型、安靜地從頭訓練 384 個 epoch。
+    這種變體沒有「從頭訓練」這條路——
+    - 自己還沒有續跑點：把 origin 跑完之後的 `_last.pt` 複製過來（origin 沒跑完就丟 FileNotFoundError），然後續訓。
+    - 自己已經有續跑點、有加 `--resume`：一般的中斷續跑，出處由呼叫端從上一次的摘要或 origin 重建。
+    - 自己已經有續跑點、沒有加 `--resume`：拒絕。`train()` 在沒有 `resume` 時會無視續跑點、用變體的種子從頭開始。
+    """
+    variant = ALL_VARIANTS.get(model)
+    if variant is None or variant.resume_from is None:
+        return resume, None
+    origin_run = f"smoke_{variant.resume_from}" if smoke else variant.resume_from
+    own_last, _ = checkpoint_paths(run_name, train_seed)
+    if own_last.exists() and not resume:
+        raise SystemExit(f"{model} 已經有續跑點 {own_last}：加 --resume 接著跑，或先刪掉它再從 {variant.resume_from} 重新接續")
+    return True, prepare_continuation(run_name, origin_run, train_seed)
+
 
 def main() -> int:
     setup_runtime()
@@ -48,8 +66,10 @@ def main() -> int:
     # 這支只訓練四個擴散網路；Phase 8 的 VAE 與 GAN 各有自己的腳本（train_vae.py、train_gan.py）。
     # Phase 11 另接受預算探針（`matrix.PILOT_VARIANTS`）：同一個擴散網路從前一個的 `_last.pt` 接著訓練得更久。
     # Phase 17 再接受三個變因組合的配方（`matrix.COMBINATION_MODELS`），只在主資料集目錄。
+    # Phase 18 再接受那個目錄的三個變體（`matrix.PRIMARY_VARIANTS`）：兩個預算探針與 patch 2 的潛空間 DiT。
     parser.add_argument(
-        "--model", required=True, choices=list(DIFFUSION_MODELS) + list(PILOT_VARIANTS) + list(COMBINATION_MODELS)
+        "--model", required=True,
+        choices=list(DIFFUSION_MODELS) + list(PILOT_VARIANTS) + list(COMBINATION_MODELS) + list(PRIMARY_VARIANTS),
     )
     parser.add_argument("--train-seed", type=int, required=True, choices=list(TRAIN_SEEDS))
     parser.add_argument("--resume", action="store_true")
@@ -57,9 +77,11 @@ def main() -> int:
     args = parser.parse_args()
 
     marker = run_marker()
-    if args.model in COMBINATION_MODELS and not args.smoke and (marker.dataset, marker.study) != ("cifar10", "primary"):
-        # 組合配方只屬於主資料集目錄（plan.md §3.4）：在別的目錄訓練會多出一份追蹤中的訓練摘要，而那些目錄的矩陣裡沒有它的格位。
-        raise SystemExit(f"{args.model} 是 Phase 17 的組合配方，只在 runs/cifar10_primary/ 訓練（冒煙測試加 --smoke）")
+    primary_only = args.model in COMBINATION_MODELS or args.model in PRIMARY_VARIANTS
+    if primary_only and not args.smoke and (marker.dataset, marker.study) != ("cifar10", "primary"):
+        # 組合配方與 Phase 18 的變體只屬於主資料集目錄（plan.md §3.4）：在別的目錄訓練會多出一份追蹤中的訓練摘要，
+        # 而那些目錄的矩陣裡沒有它的格位。
+        raise SystemExit(f"{args.model} 只在 runs/cifar10_primary/ 訓練（plan.md §3.4；冒煙測試加 --smoke）")
 
     start = utc_timestamp()
     # 變體的覆寫（預算探針的 epoch 數）與潛空間 DiT 的設定在這裡套上；四個基底模型原樣回傳。
@@ -70,6 +92,11 @@ def main() -> int:
     # 而且 smoke 只跑幾步。共用檔名的話，一次隨手的 --smoke 就會覆寫掉
     # 一次跑了半小時的正式訓練，或讓 --resume 從一個小網路續跑。
     run_name = f"smoke_{args.model}" if args.smoke else args.model
+
+    # 預算探針（plan.md §4.5 的 Phase 11 與 Phase 18 段落）：在載入任何資料之前就決定怎麼開始，接不上就在這裡停。
+    resume, resumed_from = plan_continuation(args.model, run_name, args.train_seed, args.resume, args.smoke)
+    variant = ALL_VARIANTS.get(args.model)
+    continued = variant is not None and variant.resume_from is not None
 
     # 這個模型是什麼，問登錄表（§4.8）：目標、空間都寫在 spec 裡，不在這裡用名字比對。
     spec = registry.spec(args.model)
@@ -169,16 +196,8 @@ def main() -> int:
         # 走與生成集合相同的量化路徑，快照看到的才是評估實際會用到的那種影像。
         save_image_grid(from_uint8(to_uint8(images)), snapshot_dir / f"epoch_{epoch}.png", nrow=4)
 
-    # 預算探針：自己還沒有續跑點時，從 origin 的 `_last.pt` 接著訓練（plan.md §4.5 的 Phase 11 段落）。
-    resumed_from = None
-    resume = args.resume
-    variant = PILOT_VARIANTS.get(args.model)
-    if variant is not None and variant.resume_from is not None:
-        origin_run = f"smoke_{variant.resume_from}" if args.smoke else variant.resume_from
-        resumed_from = prepare_continuation(run_name, origin_run, args.train_seed)
-        if resumed_from is not None:
-            resume = True
-            print(f"continue   : 從 {resumed_from['checkpoint']}（epoch {resumed_from['epoch']}）接著訓練到 {profile.train.epochs} 個 epoch")
+    if resumed_from is not None:
+        print(f"continue   : 從 {resumed_from['checkpoint']}（epoch {resumed_from['epoch']}）接著訓練到 {profile.train.epochs} 個 epoch")
 
     print("\n=== 訓練 ===")
     summary = train(
@@ -223,14 +242,14 @@ def main() -> int:
             checkpoint=summary["checkpoint"],
         ),
     }
-    if variant is not None:
+    if continued:
         # 接續續訓的出處：`total_seconds` 含 origin 的 epoch，`epoch_seconds` 只含這次執行的（plan.md §4.5）。
         # 中斷後以 --resume 接著跑的那一次，沿用上一次摘要記下的出處；第一次接續就被中斷時還沒有摘要，
         # 出處從 origin 跑完之後不再改變的 `_last.pt` 重建（CHANGELOG 2026-09-17-04）。
         previous = registry.train_summary_path(args.model, args.train_seed)
         if resumed_from is None and previous.exists():
             resumed_from = read_json(previous).get("resumed_from")
-        if resumed_from is None and variant.resume_from is not None:
+        if resumed_from is None:
             origin_run = f"smoke_{variant.resume_from}" if args.smoke else variant.resume_from
             resumed_from = continuation_provenance(origin_run, args.train_seed, run_name=run_name)
         payload["resumed_from"] = resumed_from
