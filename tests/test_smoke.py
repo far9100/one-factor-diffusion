@@ -213,6 +213,28 @@ def test_end_to_end_train_generate_evaluate(tmp_path, monkeypatch, fake_train, f
     assert len(report["trts"]["confusion"]) == 10
     assert report["efficiency"]["nfe"] == ddim_cell.nfe
 
+    # --- Phase 18：同一組權重上的三個取樣器（§4.6）。走評估用的同一個派工，確認它們接得上整條流程 ---
+    from genlab import registry
+
+    for sampler_name, sampler_steps in (
+        ("ddimmid", ddim_cell.steps // 2), ("ddimflow", ddim_cell.steps), ("midflow", ddim_cell.steps // 2),
+    ):
+        new_cell = Cell("ddpm_unet_pixel", sampler_name, sampler_steps, ddim_cell.w, 0)
+        # 二階的步數減半、每步兩次呼叫：NFE 與 DDIM 相同；同一批初始雜訊，兩者是配對的
+        assert new_cell.axis == "A" and new_cell.nfe == ddim_cell.nfe and new_cell.gen_seed == ddim_cell.gen_seed
+        new_images, _, new_generation = generate_set(
+            registry.diffusion_sampler(new_cell, model, schedule),
+            sample_shape=(profile.unet.in_channels, 28, 28),
+            n_per_class=profile.evaluation.images_per_class,
+            batch_size=profile.evaluation.generation_batch,
+            gen_seed=new_cell.gen_seed,
+            w=new_cell.w,
+            device=device,
+        )
+        assert new_images.shape == ddim_images.shape and new_images.dtype == torch.uint8
+        assert new_generation["nonfinite_count"] == 0, f"{sampler_name} 發散"
+        assert not torch.equal(new_images, ddim_images)  # 真的是另一個取樣器，不是又跑了一次 DDIM
+
 
 def test_latent_end_to_end(tmp_path, monkeypatch, fake_train, fake_test) -> None:
     """軸向 C 的整條鏈：訓練自編碼器 → 包成潛空間 → 訓練擴散 → 取樣 → 解碼 → 評估。

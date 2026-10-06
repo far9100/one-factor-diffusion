@@ -149,8 +149,8 @@ def axis_groups() -> list[tuple[str, str]]:
     return groups
 
 # F 系列不分軸向：每一張都是跨設定的比較。F9／F10 是 Phase 8 的跨家族平面（§4.10）。
-# F12 到 F14 是 Phase 17 的三張（積分器、變因組合、DiT 的引導分支），只在主資料集目錄有。
-F_SERIES_IDS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14"]
+# F12 到 F14 是 Phase 17 的三張（積分器、變因組合、DiT 的引導分支），F15 起是 Phase 18 的；都只在主資料集目錄有。
+F_SERIES_IDS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15"]
 
 # 擴散設定的主 guidance 權重（§4.9 的 protocol constant）。F1–F8 只畫五個擴散設定，
 # 都在這個值上；Phase 8 的 E／F 各有自己的旋鈕主值，由 `main_knob_value` 給。
@@ -4337,6 +4337,7 @@ def build_study_index(cells: list[dict], profile) -> str:
     parts += phase17_table_section("integrator", "Phase 17：軸向 B 的積分器")
     parts += phase17_table_section("combinations", "Phase 17：變因的組合")
     parts += phase17_table_section("dit_guidance", "Phase 17：DiT 的引導分支")
+    parts += phase17_table_section("integrator_factors", "Phase 18：相同 NFE 下的網路、階數與離散化")
     parts += f_series_section(load_figure_log())
     parts += figure_section(load_figure_log())
     # 研究與主資料集的目錄畫整個 V 系列，格位瀏覽器照 MNIST 的寫法連到 V11、V12（只連存在的檔案）。
@@ -5224,8 +5225,299 @@ def make_f14(cells: list[dict]) -> dict | None:
     }
 
 
-# 這一節的產生函式定義在 `F_SERIES` 建立之後，所以在這裡才接上去；順序就是圖號的順序。
-F_SERIES += [make_f12, make_f13, make_f14]
+# --------------------------------------------------------------------------------------
+# Phase 18：同階的取樣器比較、潛空間 DiT 的兩個對照、引導向量的診斷（plan.md §4.7 第 10 項、§4.10 的 Phase 18 段）
+# --------------------------------------------------------------------------------------
+#
+# 三張表與 F15 到 F17 只在主資料集目錄產生，輸入不齊就各自跳過。判讀準則在格位與集合產生之前就寫進 plan.md。
+
+
+# ---- A：網路、階數、離散化 ----
+
+# (標籤, 模型, 取樣器, 網路, 階數, 格點)。六個設定是 網路 × 階數 × 離散化 八個角裡有的那六個：
+# Flow Matching 的網路沒有跑 DDIM 自己的格點。
+FACTOR_CONFIGURATIONS = (
+    ("ddim", "ddpm_unet_pixel", "ddim", "ε", 1, "DDIM"),
+    ("ddimmid", "ddpm_unet_pixel", "ddimmid", "ε", 2, "DDIM"),
+    ("ddimflow", "ddpm_unet_pixel", "ddimflow", "ε", 1, "flow"),
+    ("midflow", "ddpm_unet_pixel", "midflow", "ε", 2, "flow"),
+    ("euler", "fm_unet_pixel", "euler", "Flow Matching", 1, "flow"),
+    ("midpoint", "fm_unet_pixel", "midpoint", "Flow Matching", 2, "flow"),
+)
+# 這一期新增的三個取樣器；只有它們有格位的 NFE 點才進表。
+FACTOR_NEW = ("ddimmid", "ddimflow", "midflow")
+# (因素, 被減數, 減數, 逐種子配對, 說明)。配對的兩邊是同一組權重、同一批初始雜訊；網路的對比兩邊各有自己的初始雜訊。
+FACTOR_CONTRASTS = (
+    ("network", "euler", "ddimflow", False, "一階，flow 格點"),
+    ("network", "midpoint", "midflow", False, "二階，flow 格點"),
+    ("order", "ddimmid", "ddim", True, "ε 網路，DDIM 的格點"),
+    ("order", "midflow", "ddimflow", True, "ε 網路，flow 格點"),
+    ("order", "midpoint", "euler", True, "Flow Matching 的網路（Phase 17 的格位）"),
+    ("discretisation", "ddimflow", "ddim", True, "一階：只差格點"),
+    ("discretisation", "midflow", "ddimmid", True, "二階：格點與積分變數一起換"),
+)
+FACTOR_TEXT = {"network": "網路", "order": "階數", "discretisation": "離散化"}
+# Phase 17 的那個差（Flow Matching 的中點法 − DDIM）沿兩條路徑拆成三段；每一段是上面的一個對比。
+FACTOR_PATHS = (
+    ("先換階數", (("order", "ddimmid", "ddim"), ("discretisation", "midflow", "ddimmid"), ("network", "midpoint", "midflow"))),
+    ("先換格點", (("discretisation", "ddimflow", "ddim"), ("order", "midflow", "ddimflow"), ("network", "midpoint", "midflow"))),
+)
+
+
+def factor_groups(cells: list[dict], w: float) -> dict[int, dict[str, list[dict]]]:
+    """w 固定時 NFE → 設定的標籤 → 依種子排序的格位；只留這一期的取樣器有格位的 NFE。"""
+    groups: dict[int, dict[str, list[dict]]] = {}
+    for label, model, sampler, *_ in FACTOR_CONFIGURATIONS:
+        for cell in valid_cells(cells):
+            nfe = dig(cell, "efficiency.nfe")
+            if (cell["model"], cell["sampler"], cell["w"]) == (model, sampler, w) and nfe is not None:
+                groups.setdefault(int(nfe), {}).setdefault(label, []).append(cell)
+    groups = {nfe: by for nfe, by in groups.items() if any(label in by for label in FACTOR_NEW)}
+    for by in groups.values():
+        for group in by.values():
+            group.sort(key=lambda c: c["train_seed"])
+    return groups
+
+
+def factor_contrast(groups: dict[int, dict[str, list[dict]]], minuend: str, subtrahend: str, paired: bool,
+                    path_: str, transform) -> dict:
+    """一個對比在一個指標上、它有格位的每個 NFE 點的差與門檻（§4.7 第 10 項 (a)）。
+
+    配對的對比：逐種子的差，門檻 t · s_d / √n，s_d 在這個對比的各 NFE 點上合併；每個點另記自己的標準差，
+    超過合併值兩倍的標成 `wide`（合併會低估那個點）。不配對的對比：兩組平均相減，門檻是那兩組合併的 MRD，逐點各算。
+    """
+    points_at = sorted(nfe for nfe, by in groups.items() if minuend in by and subtrahend in by)
+    points: dict[int, dict] = {}
+    if paired:
+        diffs = {nfe: _paired(groups[nfe][minuend], groups[nfe][subtrahend], path_, transform) for nfe in points_at}
+        diffs = {nfe: values for nfe, values in diffs.items() if values}
+        s_d, dof = pooled_std(list(diffs.values()))
+        n_seeds = max((len(values) for values in diffs.values()), default=0)
+        threshold = contrast_threshold(s_d, n_seeds, dof, (1.0,)) if n_seeds else None
+        for nfe, values in diffs.items():
+            own = mean_std(values)[1]
+            points[nfe] = {"difference": sum(values) / len(values), "per_seed": values, "threshold": threshold,
+                           "own_std": own, "own_threshold": contrast_threshold(own, len(values), len(values) - 1, (1.0,)),
+                           "wide": bool(s_d and own is not None and own > 2 * s_d)}
+        return {"paired": True, "points": points, "pooled_std": s_d, "dof": dof}
+    for nfe in points_at:
+        first = _values(groups[nfe][minuend], path_, transform)
+        second = _values(groups[nfe][subtrahend], path_, transform)
+        if not first or not second:
+            continue
+        s, dof = pooled_std([first, second])
+        n_seeds = min(len(first), len(second))
+        points[nfe] = {"difference": sum(first) / len(first) - sum(second) / len(second), "per_seed": [],
+                       "threshold": contrast_threshold(s, n_seeds, dof, (1.0, -1.0)), "own_std": s, "own_threshold": None,
+                       "wide": False}
+    return {"paired": False, "points": points, "pooled_std": None, "dof": None}
+
+
+def factor_verdict(difference: float | None, threshold: float | None) -> str:
+    """一個對比在主要那一點的讀法：門檻內是「分不出來」，否則照方向。任何一個數缺了就是未定。"""
+    if difference is None or threshold is None:
+        return "undetermined"
+    if abs(difference) <= threshold:
+        return "inside"
+    return "above" if difference > 0 else "below"
+
+
+FACTOR_VERDICT_TEXT = {"inside": "在門檻內，分不出來", "above": "高出門檻", "below": "低於負的門檻", "undetermined": "未定：格位還沒有齊"}
+
+
+def factor_summary(cells: list[dict], w: float) -> dict | None:
+    """一個 w 上六個設定的 mean ± std、七個對比，與主要那一點（NFE 最少）的讀法、兩條路徑的拆解、收尾的檢查。"""
+    groups = factor_groups(cells, w)
+    if not groups:
+        return None
+    primary = min(groups)
+    summary: dict = {"w": w, "nfe": sorted(groups), "primary_nfe": primary, "means": {}, "contrasts": {}, "paths": [],
+                     "n": {nfe: {label: len(group) for label, group in by.items()} for nfe, by in groups.items()}}
+    for title, path_, transform, _ in INTEGRATOR_METRICS:
+        summary["means"][title] = {
+            nfe: {label: mean_std(_values(group, path_, transform)) for label, group in by.items()} for nfe, by in groups.items()}
+        summary["contrasts"][title] = {
+            (factor, minuend, subtrahend): factor_contrast(groups, minuend, subtrahend, paired, path_, transform)
+            for factor, minuend, subtrahend, paired, _ in FACTOR_CONTRASTS}
+    main = summary["contrasts"][INTEGRATOR_METRICS[0][0]]
+    summary["verdicts"] = {}
+    for key, contrast in main.items():
+        point = contrast["points"].get(primary, {})
+        summary["verdicts"][key] = factor_verdict(point.get("difference"), point.get("threshold"))
+    # Phase 17 的那個差沿兩條路徑拆成三段；每一段都有數字時三段之和恰好等於整個差（平均的相減是可加的）。
+    means = summary["means"][INTEGRATOR_METRICS[0][0]][primary]
+    total = means["midpoint"][0] - means["ddim"][0] if "midpoint" in means and "ddim" in means else None
+    for name, segments in FACTOR_PATHS:
+        values = [main[key]["points"].get(primary, {}).get("difference") for key in segments]
+        summary["paths"].append({"name": name, "segments": list(zip(segments, values)),
+                                 "sum": sum(values) if all(v is not None for v in values) else None, "total": total})
+    # 收尾的粗略檢查：NFE 最多的那一點 `ddimmid` 對 `ddim` 的配對差。低於負的門檻要先查實作；高於正的門檻照常解讀。
+    check = main[("order", "ddimmid", "ddim")]["points"]
+    summary["check"] = None
+    if len(check) > 1:
+        last = check[max(check)]
+        summary["check"] = {"nfe": max(check), "difference": last["difference"], "threshold": last["threshold"],
+                            "verdict": factor_verdict(last["difference"], last["threshold"])}
+    return summary
+
+
+def factor_summaries(cells: list[dict]) -> list[dict]:
+    """`w_main` 的比較，加上 w = 1 的對照（有格位才有）。"""
+    evaluation = get_profile(False).evaluation
+    return [s for s in (factor_summary(cells, w) for w in (evaluation.w_main, 1.0)) if s is not None]
+
+
+def write_integrator_factor_tables(cells: list[dict]) -> tuple[Path, Path] | tuple[()]:
+    """`results/tables/integrator_factors.{md,csv}`（§4.10 的 Phase 18 段）：六個設定在相同 NFE 下的比較，拆成網路、階數與離散化。"""
+    summaries = factor_summaries(cells) if is_primary_directory() else []
+    if not summaries:
+        return ()
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+    labels = [label for label, *_ in FACTOR_CONFIGURATIONS]
+    lines = [
+        "# 相同 NFE 下的六個取樣設定：網路、階數、離散化（plan.md §4.7 第 10 項 (a)，Phase 18）",
+        "",
+        "Flow Matching 的 Euler 與 DDIM 是同一個一階更新式，差在「哪個網路」與「在哪些訊雜比上呼叫它」。Phase 17 比的三個設定因此同時差了"
+        "網路、積分的階數與離散化；這張表補上 ε 網路（基準的權重）的三個取樣器，讓每個因素都有只差它一個的配對。",
+        "",
+        "| 設定 | 網路 | 階數 | 格點 |",
+        "|---|---|---|---|",
+        *[f"| `{label}` | {network} | {order} | {grid} |" for label, _, _, network, order, grid in FACTOR_CONFIGURATIONS],
+        "",
+        "`ddimmid` 是 DDIM 自己的變數 (x/√ᾱ, s) 裡的中點法，走 DDIM 的時間步；`ddimflow` 是 DDIM 走 Flow Matching 均勻時間格點對應的訊雜比；"
+        "`midflow` 是那組格點上、以 Flow Matching 的時間為變數的中點法。二階的取樣器每步呼叫網路兩次，N 步與一階的 2N 步 NFE 相同。"
+        "數字是三個訓練種子的 mean ± std。",
+        "**讀這張表之前**：(1)「網路」同時包含訓練目標、路徑與訓練時看到的雜訊分布，這張表分不開這三者。"
+        "(2) flow 格點取最近的整數時間步，起點是 t = T − 1 對應的 flow 時間而不是 0；Flow Matching 的網路沒有跑 DDIM 的格點，"
+        "所以離散化的效果只在 ε 網路裡量，八個角缺兩個。"
+        "(3) 離散化的兩個對比不是同一件事：一階的只差格點，二階的連積分變數一起換。"
+        "(4) DDIM 的最後一次呼叫在 t = 0，幾乎不移動狀態；相同 NFE 下它實際少用一次呼叫。"
+        "(5) 門檻都是單一比較、α = 0.05 的，沒有對比較的次數做校正。",
+        "**門檻**：階數與離散化的兩邊是同一組權重、同一批初始雜訊，用逐種子的配對差，門檻 t(0.975) × s_d ÷ √n，s_d 在那個對比的各 NFE 點上合併；"
+        "表上另列主要那一點自己的標準差，超過合併值兩倍的加註。網路的兩邊各有自己的初始雜訊，用那兩組合併的 MRD。",
+    ]
+    csv_rows: list[list] = []
+    for summary in summaries:
+        w, primary = summary["w"], summary["primary_nfe"]
+        lines += ["", f"## {knob_text('w', w)}", "", f"主要的點是 NFE {primary}（最少的那一點）上的 TSTR；其餘的點與指標是描述性的。", ""]
+        for factor, minuend, subtrahend, _, note in FACTOR_CONTRASTS:
+            verdict = summary["verdicts"][(factor, minuend, subtrahend)]
+            point = summary["contrasts"][INTEGRATOR_METRICS[0][0]][(factor, minuend, subtrahend)]["points"].get(primary)
+            if point is None:
+                continue
+            own = ("" if point["own_threshold"] is None else
+                   f"這一點自己的配對差標準差 {num(point['own_std'], '.2f')}，只用它算的門檻是 {num(point['own_threshold'], '.2f')}。")
+            lines.append(
+                f"- {FACTOR_TEXT[factor]}（{note}）：`{minuend}` − `{subtrahend}` = {num(point['difference'], '+.2f')} pp，"
+                f"門檻 {num(point['threshold'], '.2f')}：**{FACTOR_VERDICT_TEXT[verdict]}**。" + own
+                + ("它超過合併值的兩倍，合併的門檻在這裡偏小。" if point["wide"] else "")
+            )
+        for path_info in summary["paths"]:
+            if path_info["sum"] is None or path_info["total"] is None:
+                continue
+            parts = "，".join(f"{FACTOR_TEXT[factor]} {num(value, '+.2f')}" for (factor, _, _), value in path_info["segments"])
+            lines.append(f"- `midpoint` − `ddim` = {num(path_info['total'], '+.2f')} pp，{path_info['name']}：{parts}（和 {num(path_info['sum'], '+.2f')}）。")
+        if summary["check"] is not None:
+            check = summary["check"]
+            reading = {"inside": "在門檻內", "above": "高於門檻，照常解讀（DDIM 在這個步數還沒有收斂）",
+                       "below": "**低於負的門檻，先查實作再解讀**", "undetermined": "未定"}[check["verdict"]]
+            lines.append(f"- 收尾的檢查（NFE {check['nfe']} 上 `ddimmid` − `ddim` = {num(check['difference'], '+.2f')} pp，門檻 {num(check['threshold'], '.2f')}）：{reading}。"
+                         "這個檢查看不到隨步長縮小的缺陷；那一類由跑格位之前的實作檢核把關（plan.md §4.9 Phase 18）。")
+        lines.append("")
+        for title, _, _, spec in INTEGRATOR_METRICS:
+            means = summary["means"][title]
+            present = [label for label in labels if any(label in by for by in means.values())]
+            lines += [f"### {title}", "", "| NFE | " + " | ".join(f"`{label}`" for label in present) + " |", "|---|" + "---|" * len(present)]
+            for nfe in summary["nfe"]:
+                lines.append(f"| {nfe} | " + " | ".join(format_pm(*means[nfe][label], spec) if label in means[nfe] else "—" for label in present) + " |")
+                for label in present:
+                    if label in means[nfe]:
+                        csv_rows.append([w, nfe, title, "configuration", label, "", summary["n"][nfe][label], *means[nfe][label], None, None, None])
+            lines += ["", "| 因素 | 對比 | " + " | ".join(f"NFE {nfe}" for nfe in summary["nfe"]) + " | 門檻 |", "|---|---|" + "---|" * (len(summary["nfe"]) + 1)]
+            for factor, minuend, subtrahend, paired, note in FACTOR_CONTRASTS:
+                contrast = summary["contrasts"][title][(factor, minuend, subtrahend)]
+                if not contrast["points"]:
+                    continue
+                row = [FACTOR_TEXT[factor], f"`{minuend}` − `{subtrahend}`（{note}）"]
+                for nfe in summary["nfe"]:
+                    point = contrast["points"].get(nfe)
+                    if point is None:
+                        row.append("—")
+                        continue
+                    text = num(point["difference"], "+" + spec)
+                    if paired:
+                        text += "（" + "、".join(format(v, "+" + spec) for v in point["per_seed"]) + "）"
+                    else:
+                        text += f"（MRD {num(point['threshold'], spec)}）"
+                    row.append(text)
+                    csv_rows.append([w, nfe, title, factor, minuend, subtrahend, len(point["per_seed"]) or None, point["difference"],
+                                     point["own_std"], point["threshold"], contrast["pooled_std"], contrast["dof"]])
+                first = next(iter(contrast["points"].values()))
+                row.append(f"{num(first['threshold'], spec)}（配對，自由度 {contrast['dof']}）" if paired else "逐點的 MRD")
+                lines.append("| " + " | ".join(row) + " |")
+            lines.append("")
+    md_path = TABLES_DIR / "integrator_factors.md"
+    md_path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+    csv_path = write_csv_table(
+        TABLES_DIR / "integrator_factors.csv",
+        ["w", "nfe", "metric", "kind", "label", "minus", "n_seeds", "value", "std", "threshold", "pooled_std", "dof"],
+        csv_rows,
+    )
+    return md_path, csv_path
+
+
+def make_f15(cells: list[dict]) -> dict | None:
+    """F15：六個設定對 NFE（對數橫軸）。顏色是網路，線型是格點，實心與空心是階數；w = 1 的對照是較小的點。"""
+    if not is_primary_directory():
+        return None
+    evaluation = get_profile(False).evaluation
+    main, control = factor_groups(cells, evaluation.w_main), factor_groups(cells, 1.0)
+    if not main:
+        return None
+    panels = [("TSTR", "tstr.accuracy", False), ("FD", "features.fd", True), ("coverage", "features.prdc.coverage", False)]
+    colours = {"ε": "#1f77b4", "Flow Matching": "#2ca02c"}
+    english = {"ε": "eps network", "Flow Matching": "flow-matching network"}
+    figure, axes = plt.subplots(1, 3, figsize=(13.5, 4.2))
+    for axis, (title, path_, logy) in zip(axes, panels):
+        for label, _, _, network, order, grid in FACTOR_CONFIGURATIONS:
+            style = dict(color=colours[network], linestyle="-" if grid == "flow" else "--",
+                         marker="s" if order == 2 else "o", markerfacecolor=colours[network] if order == 2 else "white")
+            curve = [(nfe, *seed_mean(by[label], path_)) for nfe, by in sorted(main.items()) if label in by]
+            if curve:
+                axis.errorbar([nfe for nfe, _, _ in curve], [mean for _, mean, _ in curve],
+                              yerr=[std or 0.0 for _, _, std in curve], linewidth=1.3, capsize=3, markersize=6,
+                              label=f"{label}: {english[network]}, order {order}, {'flow' if grid == 'flow' else 'DDIM'} grid", **style)
+            points = [(nfe, *seed_mean(by[label], path_)) for nfe, by in sorted(control.items()) if label in by]
+            if points:
+                axis.errorbar([nfe for nfe, _, _ in points], [mean for _, mean, _ in points],
+                              yerr=[std or 0.0 for _, _, std in points], capsize=2, markersize=4,
+                              **{**style, "linestyle": "none"}, alpha=0.7)
+        axis.set_xscale("log")
+        if logy:
+            axis.set_yscale("log")
+        axis.set_title(title, fontsize=10)
+        axis.set_xlabel("network calls per image (NFE)", fontsize=8)
+        axis.grid(alpha=0.3, which="both")
+        axis.tick_params(labelsize=8)
+    axes[0].legend(fontsize=6.5)
+    figure.tight_layout()
+    path = _save(figure, FIGURES_DIR / "integrator_factors.png")
+    return {
+        "figure_id": "F15",
+        "file": path.relative_to(FIGURES_DIR).as_posix(),
+        "caption": (
+            f"F15 相同 NFE 下的六個取樣設定（{knob_text('w', evaluation.w_main)}；較小的點是 w = 1 的對照，NFE 是有引導時的一半）。"
+            "藍色是 ε 網路（基準的權重），綠色是 Flow Matching 的網路；實線是 Flow Matching 的訊雜比格點，虛線是 DDIM 自己的格點；"
+            "空心圓是一階、實心方塊是二階。點是三個訓練種子的平均、誤差棒是標準差。"
+            "同色同線型的兩條線只差積分的階數，同色同階的只差離散化，兩條實線裡階數相同的只差網路；"
+            "「網路」含著目標、路徑與訓練時的雜訊分布。判讀見 `results/tables/integrator_factors.md`。"
+            + CAPTION_CAVEAT
+        ),
+    }
+
+
+# 這兩節的產生函式定義在 `F_SERIES` 建立之後，所以在這裡才接上去；順序就是圖號的順序。
+F_SERIES += [make_f12, make_f13, make_f14, make_f15]
 
 
 def study_main(smoke: bool) -> int:
@@ -5247,6 +5539,9 @@ def study_main(smoke: bool) -> int:
         print(f"已寫入 {path}")
     # Phase 17 的表（§4.10）：只有主資料集目錄、而且輸入齊備時才寫。
     for path in (*write_integrator_tables(cells), *write_combination_tables(cells), *write_dit_guidance_tables(cells)):
+        print(f"已寫入 {path}")
+    # Phase 18 的表（§4.10），條件相同。
+    for path in (*write_integrator_factor_tables(cells),):
         print(f"已寫入 {path}")
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     INDEX_PATH.write_text(build_study_index(cells, profile), encoding="utf-8")

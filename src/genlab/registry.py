@@ -29,7 +29,7 @@ from genlab.baselines.vae import negative_elbo_loss_fn, prepare_inputs
 from genlab.config import LATENT_DIT_PATCH_SIZE, DiTConfig, Profile, dataset_name, replace
 from genlab.data import Split
 from genlab.diffusion.cfg import drop_labels
-from genlab.diffusion.ddim import ddim_sample
+from genlab.diffusion.ddim import ddim_midpoint_sample, ddim_sample, flow_grid_timesteps
 from genlab.diffusion.ddpm import ancestral_sample, ddpm_loss
 from genlab.diffusion.flow import euler_sample, flow_loss, heun_sample, midpoint_sample
 from genlab.diffusion.latent import LatentWrapper, latent_loss_fn, load_latent_wrapper
@@ -92,8 +92,9 @@ class ModelSpec:
 
 
 _BASE_SPECS: dict[str, ModelSpec] = {
+    # Phase 18：基準的權重另有三個取樣器（§4.6）——`ddimmid`、`ddimflow`、`midflow`，都只在整數時間步上呼叫網路。
     "ddpm_unet_pixel": ModelSpec(
-        "ddpm_unet_pixel", "diffusion", "eps", "pixel", ("ancestral", "ddim"), ("ancestral", 1000),
+        "ddpm_unet_pixel", "diffusion", "eps", "pixel", ("ancestral", "ddim", "ddimmid", "ddimflow", "midflow"), ("ancestral", 1000),
         "ddim", "ddpm_unet_pixel", None, "identity", "w", "baseline DDPM", backbone="unet",
     ),
     "fm_unet_pixel": ModelSpec(
@@ -384,7 +385,7 @@ def pixel_transform(loaded: LoadedModel) -> Callable[[Tensor], Tensor] | None:
 
 
 def diffusion_sampler(cell: Cell, model, schedule: NoiseSchedule):
-    """擴散取樣器（Phase 17 起四個）包成 `generate.SamplerFn` 的形狀（原 `evaluate.build_sampler`）。
+    """擴散取樣器（Phase 17 起五個，Phase 18 起八個）包成 `generate.SamplerFn` 的形狀（原 `evaluate.build_sampler`）。
 
     `ancestral_sample` 與 `ddim_sample` 都多了 `model` 與 `schedule` 兩個位置引數，
     DDIM 還多一個必填的 `steps`，所以都不能直接當 `SamplerFn` 用。閉包把它們補上。
@@ -392,6 +393,9 @@ def diffusion_sampler(cell: Cell, model, schedule: NoiseSchedule):
 
     **`steps` 一定要從 cell 傳進來**：漏掉的話 DDIM 會沿用預設值，
     `ddim{10,20,50,100}` 四格就全部變成同一個設定，而四份結果看起來都很正常。
+
+    Phase 18 的三個取樣器都要排程：`ddimmid` 與 `midflow` 是 `ddim_midpoint_sample` 的兩種格點，`ddimflow` 是 `ddim_sample`
+    走 `flow_grid_timesteps` 的子序列（那組格點在這裡算一次，不是每個批次算一次）。
     """
     if cell.sampler == "ancestral":
         if cell.steps != schedule.num_timesteps:
@@ -424,6 +428,23 @@ def diffusion_sampler(cell: Cell, model, schedule: NoiseSchedule):
 
         def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
             return midpoint_sample(model, shape, labels, steps=cell.steps, w=w, generator=generator, device=device)
+
+    elif cell.sampler in ("ddimmid", "midflow"):
+        grid = "ddim" if cell.sampler == "ddimmid" else "flow"
+
+        def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+            return ddim_midpoint_sample(
+                model, schedule, shape, labels, steps=cell.steps, w=w, generator=generator, device=device, grid=grid
+            )
+
+    elif cell.sampler == "ddimflow":
+        flow_timesteps = flow_grid_timesteps(schedule, cell.steps)
+
+        def sampler(*, shape, labels, w, generator, device):  # noqa: ANN001
+            return ddim_sample(
+                model, schedule, shape, labels, steps=cell.steps, w=w, generator=generator, device=device,
+                timesteps=flow_timesteps,
+            )
 
     else:
         raise NotImplementedError(f"取樣器 {cell.sampler} 不是擴散取樣器")

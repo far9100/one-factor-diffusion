@@ -37,6 +37,8 @@ INTEGRATOR_IDS = (
        for seed in TRAIN_SEEDS]
 )
 INTEGRATOR_END = PHASE16_END + len(INTEGRATOR_IDS)
+# Phase 17 結束時矩陣的長度；之後的各期只往後接
+PHASE17_END = 246
 
 
 def _primary_cells():
@@ -58,7 +60,7 @@ def test_phase17_appends_the_integrator_cells(primary_dir) -> None:  # noqa: F81
         ("fm_unet_pixel", "heun"): "B", ("fm_unet_pixel", "euler"): "B", ("ddpm_unet_pixel", "ddim"): "A",
     }
     by_id = {c.cell_id: c for c in cells}
-    assert MODEL_CALLS_PER_STEP == {"heun": 2, "midpoint": 2}
+    assert MODEL_CALLS_PER_STEP["heun"] == MODEL_CALLS_PER_STEP["midpoint"] == 2  # Phase 18 另加了兩個二階的取樣器
     for heun_steps in (5, 10, 25, 50):
         nfe = by_id[f"fm_unet_pixel-heun{heun_steps}-w2.0-s0"].nfe
         assert nfe == 4 * heun_steps
@@ -236,10 +238,13 @@ def test_phase17_appends_the_combination_cells(primary_dir) -> None:  # noqa: F8
 
 
 def test_phase17_appends_the_midpoint_cells_last(primary_dir) -> None:  # noqa: F811
-    """Heun 的備案（作者 2026-10-06 核准）：同樣的步數與 w，接在矩陣的最後，共 246 格；NFE 與 Heun、Euler、DDIM 的對應格位相同。"""
+    """Heun 的備案（作者 2026-10-06 核准）：同樣的步數與 w，接在 Phase 17 的最後，到第 246 格；NFE 與 Heun、Euler、DDIM 的對應格位相同。
+
+    Phase 18 的格位接在這 246 格之後（`tests/test_phase18_samplers.py`），所以這裡只看前 246 格。
+    """
     cells = _primary_cells()
-    assert [c.cell_id for c in cells[COMBINATION_END:]] == MIDPOINT_IDS and len(cells) == 246
-    assert {c.axis for c in cells[COMBINATION_END:]} == {"B"}
+    assert [c.cell_id for c in cells[COMBINATION_END:PHASE17_END]] == MIDPOINT_IDS and PHASE17_END == 246 <= len(cells)
+    assert {c.axis for c in cells[COMBINATION_END:PHASE17_END]} == {"B"}
     by_id = {c.cell_id: c for c in cells}
     for steps in (5, 10, 25, 50):
         assert by_id[f"fm_unet_pixel-midpoint{steps}-w2.0-s0"].nfe == by_id[f"fm_unet_pixel-heun{steps}-w2.0-s0"].nfe == 4 * steps

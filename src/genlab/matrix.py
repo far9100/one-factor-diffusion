@@ -32,9 +32,11 @@ MODELS = DIFFUSION_MODELS + PHASE8_MODELS
 
 # `heun` 與 `midpoint` 是 Phase 17 加的（§4.6）：Flow Matching 權重上的兩個二階積分器，每步呼叫網路兩次。
 # `midpoint` 是 `heun` 的備案（作者 2026-10-06 核准）：Heun 最後一步在 t = 1 的修正會留下雜訊，中點法不碰 t = 1。
-DIFFUSION_SAMPLERS = ("ancestral", "ddim", "euler", "heun", "midpoint")
+# Phase 18 再加基準（ε）權重上的三個（§4.6）：`ddimmid` 是 DDIM 的二階對應，`ddimflow` 是 DDIM 走 Flow Matching 的
+# 訊雜比格點，`midflow` 是那組格點上的中點法。名字只有字母，cell id 的文法才切得開（`ddimmid5` 是 ddimmid、5 步）。
+DIFFUSION_SAMPLERS = ("ancestral", "ddim", "euler", "heun", "midpoint", "ddimmid", "ddimflow", "midflow")
 # 每步的網路呼叫次數（§4.6 的 NFE 公式）；沒列的取樣器是一次。`Cell.nfe` 是全專案 NFE 的唯一來源。
-MODEL_CALLS_PER_STEP = {"heun": 2, "midpoint": 2}
+MODEL_CALLS_PER_STEP = {"heun": 2, "midpoint": 2, "ddimmid": 2, "midflow": 2}
 # 一次前向的取樣器（§4.6）：NFE 恆為 1，cell id 裡的 steps 固定寫 1。
 ONE_SHOT_SAMPLERS = ("prior", "gauss", "gmm", "direct")
 SAMPLERS = DIFFUSION_SAMPLERS + ONE_SHOT_SAMPLERS
@@ -49,6 +51,9 @@ KNOB_BY_SAMPLER = {
     "euler": "w",
     "heun": "w",
     "midpoint": "w",
+    "ddimmid": "w",
+    "ddimflow": "w",
+    "midflow": "w",
     "prior": "tau",
     "gauss": "tau",
     "gmm": "tau",
@@ -86,6 +91,10 @@ AXIS_BY_MODEL_SAMPLER = {
     # Phase 17（§4.8）：同一組 Flow Matching 權重換成二階積分器，仍是軸向 B 裡的比較。
     ("fm_unet_pixel", "heun"): "B",
     ("fm_unet_pixel", "midpoint"): "B",
+    # Phase 18（§4.8）：基準的權重換取樣器，與 DDIM 一樣是軸向 A 裡的比較。
+    ("ddpm_unet_pixel", "ddimmid"): "A",
+    ("ddpm_unet_pixel", "ddimflow"): "A",
+    ("ddpm_unet_pixel", "midflow"): "A",
 }
 
 # Phase 17（§4.8）：三個變因組合的配方，名字照 `{目標}_{骨幹}_{空間}`，各自從零訓練。它們自成一張表，不進
@@ -500,6 +509,9 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
     對照 9 格（`_phase17_integrator_cells`），三個組合配方的 54 格（`_phase17_combination_cells`），最後是中點法的 15 格
     （`_phase17_midpoint_cells`，Heun 的備案，作者 2026-10-06 核准；接在最後是因為前面的格位已經有了位置）。
     前 156 個 id 與位置不動。
+
+    Phase 18 在這 246 格之後接基準權重上三個新取樣器的 33 格（`_phase18_integrator_cells`，§4.9 Phase 18）。
+    前 246 個 id 與位置不動。
     """
     cfg = evaluation if evaluation is not None else get_profile(False).evaluation
     long_steps = cfg.ancestral_steps  # 協定是 T = 1000；冒煙設定的 T 較小，Flow Matching 的 Euler 跟著用同一個步數
@@ -557,6 +569,7 @@ def build_cifar10_primary_matrix(evaluation: EvalConfig | None = None) -> list[C
     cells.extend(_phase17_integrator_cells(cfg))
     cells.extend(_phase17_combination_cells(cfg))
     cells.extend(_phase17_midpoint_cells(cfg))
+    cells.extend(_phase18_integrator_cells(cfg))
     return cells
 
 
@@ -608,6 +621,29 @@ def _phase17_midpoint_cells(cfg: EvalConfig) -> list[Cell]:
             cells.append(Cell("fm_unet_pixel", "midpoint", steps, cfg.w_main, train_seed))
     for train_seed in TRAIN_SEEDS:
         cells.append(Cell("fm_unet_pixel", "midpoint", max(min(cfg.step_grid) // 2, 1), 1.0, train_seed))
+    return cells
+
+
+def _phase18_integrator_cells(cfg: EvalConfig) -> list[Cell]:
+    """Phase 18 的 A（plan.md §6）：基準（ε）權重上的三個取樣器，33 格；不需要任何新的網路。
+
+    `ddimmid` 與 Phase 17 的中點法同樣的步數（步數網格的一半，每步兩次呼叫），所以每一格的 NFE 與一個既有的 DDIM 格位相同。
+    `ddimflow`（一階）與 `midflow`（二階）走 Flow Matching 的訊雜比格點，只做 NFE 最少的兩個點：差異在少步數，
+    步數多的格位貴而且彼此收斂（§4.9 Phase 18 第 1 點）。每個取樣器另有 NFE 最少的那一點在 w = 1 的對照。
+    連同既有的 `ddim`、`euler`、`midpoint` 格位，網路 × 階數 × 離散化的八個角有六個（§4.7 第 10 項 (a)）。
+    """
+    model = "ddpm_unet_pixel"
+    grid = sorted(cfg.step_grid)
+    half = tuple(dict.fromkeys(max(steps // 2, 1) for steps in grid))
+    first_order = tuple(grid[:2])
+    second_order = tuple(dict.fromkeys(max(steps // 2, 1) for steps in first_order))
+    cells: list[Cell] = []
+    for sampler, step_values in (("ddimmid", half), ("ddimflow", first_order), ("midflow", second_order)):
+        for steps in step_values:
+            for train_seed in TRAIN_SEEDS:
+                cells.append(Cell(model, sampler, steps, cfg.w_main, train_seed))
+        for train_seed in TRAIN_SEEDS:
+            cells.append(Cell(model, sampler, step_values[0], 1.0, train_seed))
     return cells
 
 
