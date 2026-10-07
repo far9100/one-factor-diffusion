@@ -17,6 +17,10 @@ Phase 15 加上軸向 C 與 VAE、GAN 兩個家族，主表的四個軸向與兩
 Phase 17 在同一個目錄做三個後續實驗——Flow Matching 權重上的兩個二階積分器（Heun 與顯式中點法）、
 三個同時換兩個或三個變因的潛空間配方（`fm_unet_latent`、`ddpm_dit_latent`、`fm_dit_latent`）、
 基準與 DiT 兩個引導分支的診斷——矩陣增為 246 格，主表仍不變，三者各有自己的表與圖；
+Phase 18 接著做 Phase 17 留下的三個問題——基準權重上的三個取樣器（`ddimmid`、`ddimflow`、`midflow`），
+讓網路、積分器的階數與取樣時走的訊雜比各有一對只差那一項的設定；潛空間 DiT 的兩個對照
+（patch 2 的 `ddpm_dit_latent_p2`，與續訓到兩倍預算的 `ddpm_unet_latent_b8`、`ddpm_dit_latent_b8`）；
+引導向量的診斷（移植、時間窗、類別掃描）——矩陣增為 301 格，主表仍不變，三者各有自己的表與圖；
 MNIST 的紀錄凍結於 v1.3，留作飽和資料集的對照。
 
 **以下各節寫的是哪個資料集。**「設計」「評估怎麼讀」、協定常數、「主表」「圖」與實測時間寫的是 MNIST 的協定與結果（凍結於 v1.3）。
@@ -119,7 +123,8 @@ uv run python scripts/evaluate.py --cell ddpm_unet_pixel-ddim50-w2.0-s0 [--ablat
 uv run python scripts/run_matrix.py --list | --dry-run | --run [--filter GLOB] | --missing [--ablation]
 uv run python scripts/rescore.py --list | --dry-run | --run | --missing | --check [--space NAME | --all-spaces] [--filter GLOB] [--ablation]   # Phase 9：只讀已存的集合
 uv run python scripts/train_cost.py --list | --dry-run | --run | --missing [--filter GLOB]   # Phase 10：訓練 FLOPs 與前後有錨點的受控短跑
-uv run python scripts/dit_guidance.py --list | --dry-run | --run | --missing [--filter GLOB]   # Phase 17：DiT 的引導分支診斷，只在 runs/cifar10_primary/ 執行
+uv run python scripts/dit_guidance.py --list | --dry-run | --check | --run | --missing [--filter GLOB]   # Phase 17 與 18：DiT 的引導分支與引導向量的診斷，只在 runs/cifar10_primary/ 執行；--check 不寫任何檔
+uv run python scripts/sampler_check.py                                        # Phase 18：三個新取樣器的實作檢核，格位開跑前做一次，只在 runs/cifar10_primary/ 執行
 uv run python scripts/figures.py [--only ID]                                  # V 系列圖，figures/figures_log.json
 uv run python scripts/aggregate.py                                            # results/tables/*、F 系列圖、figures/index.html、本檔的兩個區塊
 bash scripts/reproduce.sh [--dry-run] [--from STAGE] [--dataset cifar10|cifar10_b2|cifar10_primary]   # CIFAR-10：先導在 runs/cifar10/、三種子研究在 runs/cifar10_b2/、主資料集在 runs/cifar10_primary/
@@ -262,6 +267,10 @@ Phase 16 的網格不訓練任何網路：`matrix` 階段在同一批權重上�
 Phase 17 的三個組合配方各三個種子由 `train` 階段訓練（那個目錄共 27 個網路），Heun、中點法與組合的格位在 `matrix` 階段（共 246 格），
 分支診斷是 `matrix` 之後多出來的 `diagnostics` 階段（`dit_guidance.py --run`：分支紀錄、對照集合，以及對照通過有效性規則的 w 上的跨骨幹交換），
 所以 `--dataset cifar10_primary` 是八個階段，另外兩個 CIFAR-10 目錄仍是七個。
+Phase 18 的五個網路（patch 2 的三個種子、兩個只有種子 0 的預算探針，探針接著原配方跑完的續跑點訓練）也在 `train` 階段，那個目錄共 32 個網路；
+`matrix` 階段在紀錄不存在時先做三個新取樣器的實作檢核（`sampler_check.py`，不過就停在那裡），再跑格位（共 301 格）；
+`diagnostics` 階段先 `dit_guidance.py --check`（引導向量的包裝退化成純模型時要重現已存的格位），再 `--run` 一次跑完兩期的單位——
+既有集合的補記、類別掃描、移植（對照通過有效性規則才跑跨骨幹的）與時間窗。
 
 版控裡有三類紀錄不是 `reproduce.sh` 產生的，重跑它既不會重建也不會覆寫它們：`cvae_cb_pixel` 三個種子的 k = 1000 似然
 （它還是 E 的主設定時算的，消融只算 k = 100）；`results/phase8/ablation/superseded_lambda/` 的 λ 成像紀錄（CB 列改存
@@ -292,8 +301,8 @@ bash scripts/reproduce.sh --dry-run
 
 ## 沒有做的事（`plan.md` §8）
 
-- Phase 17 核准的三個潛空間配方（`fm_unet_latent`、`ddpm_dit_latent`、`fm_dit_latent`）以外的變因組合：像素空間的 Flow Matching + DiT、組合配方的 1000 步格位、潛空間 DiT 的第二種 patch 大小與它的預算探針。
-- Phase 8 的四個設定（E、F、F0、C-link）以外的 VAE 與 GAN：2013 年 MLP VAE 的複刻（E0）、Stacked MNIST 的 mode 計數、birthday paradox 支撐集估計、Parzen window 似然、更大的或 ResNet 的 GAN；學習的變異數、其他雜訊排程、Phase 17 的 Heun 與中點法以外的高階 ODE 解算器、協定裡 η > 0 的 DDIM。Phase 9 的特徵空間穩健性紀錄是作者核准的例外（`plan.md` §4.7 第 6 項）：它們在本倉庫訓練的空間裡重打分已存的集合，自成一張表，不改任何協定欄位。
+- Phase 17 核准的三個潛空間配方（`fm_unet_latent`、`ddpm_dit_latent`、`fm_dit_latent`）以外的變因組合：像素空間的 Flow Matching + DiT、組合配方的 1000 步格位。潛空間 DiT 的第二種 patch 大小與預算探針在 Phase 18 做了 ε 目標的那一個（`ddpm_dit_latent_p2`、`ddpm_dit_latent_b8`），Flow Matching 的潛空間 DiT 沒有。對網路條件化的介入（null token、調變）也沒有做：Phase 18 只定位引導向量的差別。
+- Phase 8 的四個設定（E、F、F0、C-link）以外的 VAE 與 GAN：2013 年 MLP VAE 的複刻（E0）、Stacked MNIST 的 mode 計數、birthday paradox 支撐集估計、Parzen window 似然、更大的或 ResNet 的 GAN；學習的變異數、其他雜訊排程、Phase 17 的 Heun 與中點法、Phase 18 的 `ddimmid` 與 `midflow` 以外的高階 ODE 解算器、協定裡 η > 0 的 DDIM。Phase 9 的特徵空間穩健性紀錄是作者核准的例外（`plan.md` §4.7 第 6 項）：它們在本倉庫訓練的空間裡重打分已存的集合，自成一張表，不改任何協定欄位。
 - 感知或對抗式的自編碼器損失、VQ 潛碼。
 - Inception FID、DINO 或 CLIP 特徵、任何預訓練網路；MNIST 與 CIFAR-10 以外的資料集或解析度（CIFAR-10 的先導、三種子研究與改為主資料集，分別是作者 2026-09-16、09-18 與 09-22 核准的）；資料增強、別的 EMA 設定、更寬的 U-Net、更強的 judge 這類會開出第二條協定線的配方改動，各自要另外核准。
 - 逐模型的超參數調整；混合精度的訓練或取樣。
@@ -319,7 +328,9 @@ bash scripts/reproduce.sh --dry-run
 | Phase 13 起：CIFAR-10 主資料集的主表（基準與軸向 B、C、D 每個設定兩個取樣器，E、F 各一列；mean ± std、MRD、未銳利化操作點）與檢視頁（Phase 16 起 F1、F2、F9、F10 畫出 w、步數與旋鈕的網格，擴散曲線走這個目錄的取樣器協定） | `runs/cifar10_primary/results/tables/main_table.{md,csv}`、`runs/cifar10_primary/figures/index.html` |
 | Phase 17：積分器、變因組合與 DiT 引導分支的三張表，檢視頁上的 F12 到 F14 與 V13（判讀準則在 `plan.md` §4.7 第 9 項，數字的解讀在 `CHANGELOG.md`） | `runs/cifar10_primary/results/tables/{integrator,combinations,dit_guidance}.{md,csv}`、`runs/cifar10_primary/figures/index.html` |
 | Phase 17 的診斷紀錄：兩個骨幹的分支預測的內積紀錄、分支交換集合的評分（不在矩陣裡） | `runs/cifar10_primary/results/phase17/dit_guidance/` |
-| Phase 13 起的原始紀錄：格位（Phase 16 補齊後 156 格，Phase 17 之後 246 格）、27 個網路（Phase 17 之前 18 個）的訓練摘要、這個目錄自己訓練的 judge 與參考值、自編碼器與它發散那一次的摘要；標記檔記 `study = primary` | `runs/cifar10_primary/results/`、`runs/cifar10_primary/dataset.json` |
+| Phase 18：取樣器的三個因素、潛空間 DiT 的兩個對照、引導向量的三張表，檢視頁上的 F15 到 F17 與 V14（判讀準則在 `plan.md` §4.7 第 10 項，數字的解讀在 `CHANGELOG.md`） | `runs/cifar10_primary/results/tables/{integrator_factors,latent_dit_controls,guidance_vector}.{md,csv}`、`runs/cifar10_primary/figures/index.html` |
+| Phase 18 的紀錄：三個新取樣器的實作檢核；引導向量的診斷——已存集合兩兩之間的距離、移植與時間窗集合的評分與量尺、類別掃描（不在矩陣裡） | `runs/cifar10_primary/results/phase18/sampler_check.json`、`runs/cifar10_primary/results/phase18/guidance_vector/` |
+| Phase 13 起的原始紀錄：格位（Phase 16 補齊後 156 格，Phase 17 之後 246 格，Phase 18 之後 301 格）、32 個網路（Phase 17 之前 18 個、Phase 18 之前 27 個）的訓練摘要、這個目錄自己訓練的 judge 與參考值、自編碼器與它發散那一次的摘要；標記檔記 `study = primary` | `runs/cifar10_primary/results/`、`runs/cifar10_primary/dataset.json` |
 | 不屬於任何矩陣、依「不刪只搬」保留的舊紀錄 | `results/phase8/ablation/superseded_lambda/`、`results/phase8/archive/`、`figures/archive/` |
 | 單一格位的所有原始數字 | `results/cells/{cell_id}.json` |
 | 訓練摘要與損失曲線 | `results/train/*.json` |

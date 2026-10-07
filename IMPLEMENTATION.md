@@ -2296,3 +2296,139 @@ F6 的四個面板與 V1、V3、V4、V6、V7、V9、V11 都看不到這三個配
 
 `reproduce.sh --dataset cifar10_primary`：`PRIMARY_RUNS` 依矩陣首次出現的順序多三行（27 個網路），階段清單改用
 `PRIMARY_STAGES`，在 `matrix` 之後多一個 `diagnostics`（`dit_guidance.py --run`）；另外兩個 CIFAR-10 目錄仍是七個階段。
+
+## 24. Phase 18 的增補：同階的取樣器、潛空間 DiT 的兩個對照、引導向量的診斷
+
+Phase 18 在 Phase 13 的執行目錄裡做 Phase 17 留下的三個後續實驗（plan.md §1.2、§4.7 第 10 項、§4.9 Phase 18、§5 Phase 18）：
+A 在基準的權重上加三個取樣器，讓「網路、積分器的階數、取樣時走的訊雜比」各有一對只差那一項的設定，不訓練；B 訓練 patch 2 的潛空間 DiT
+（三個種子），並把種子 0 的潛空間 U-Net 與潛空間 DiT 續訓到兩倍預算；C 用基準與 DiT 的既有權重診斷引導向量，不訓練、不進矩陣。
+主資料集的矩陣由 246 格長到 301 格，主表仍是十列。MNIST、先導與 Phase 12 的目錄都不動。本節只描述程式行為，
+量測值在 `runs/cifar10_primary/results/`，解讀在 CHANGELOG `2026-10-06-12` 與 `2026-10-07-01` 到 `-11`。
+
+### 24.1 三個取樣器：`ddim.ddim_midpoint_sample`、`ddim.flow_grid_timesteps`
+
+出發點是一個恆等式：η = 0 的 DDIM 在變數 (u = x/√ᾱ, s = √(1−ᾱ)/√ᾱ) 裡就是 Euler 的一步；Flow Matching 的 Euler 在線性路徑上
+換成同一組變數，是同一個更新式。所以 Phase 17 比的「Flow Matching 的中點法對 DDIM」同時差了三件事——網路、階數、取樣時走過的
+訊雜比——三個新取樣器把它們拆開，全部跑在 `ddpm_unet_pixel` 的權重上（軸向 A）：
+
+- `ddimmid`：(u, s) 裡的顯式中點法。N 步涵蓋 DDIM-2N 的 2N 個移動、兩兩一組；第二次取值的節點是這一步裡 s 最接近中點的整數時間步。
+- `ddimflow`：DDIM 走 Flow Matching 均勻時間格點對應的訊雜比。`ddim_sample` 多一個選用的 `timesteps`，不給時與原來逐位元相同。
+- `midflow`：同一組格點上、以 Flow Matching 的時間為變數的中點法。
+
+實作上三件事要緊：
+
+**網路只在整數時間步上被呼叫。** 雜訊水準用 `NoiseLevel(alpha, sigma)` 表示，`noise_levels(schedule)` 讀的就是 `ddim_sample` 讀的那個
+`alphas_cumprod`。節點取「最接近中點的整數時間步」（`_nearest`，平手取較大的時間步），係數由那個時間步的雜訊水準精確算。
+試過另一種寫法——把 ε 網路包成速度場、交給 `flow.midpoint_sample`——狀態實際的訊雜比與告訴網路的時間步會差到半格。
+
+**節點不在正中間，權重跟著改。** 節點落在這一步的 c 處時，兩個斜率的權重是 (1 − 1/(2c), 1/(2c))（`second_order_weights`）；
+c = 1/2 才是 (0, 1)。沿用 (0, 1) 而節點不在中點，方法就只剩一階。
+
+**節點不放在低雜訊端。** 速度場在 s → 0 時變硬，而網路在那裡認不出剩下的雜訊；Phase 17 的 Heun 就是在終點取值才留下雜訊的。
+`midpoint_plan` 讓每一步的節點嚴格落在這一步裡面，最後一步由倒數第二個起點直接走到 ᾱ = 1，節點帶著起點一半左右的雜訊。
+2N ≥ T 時（節點只剩 t = 0 可選）直接報錯。`tests/test_phase18_samplers.py` 把「低雜訊端只認得出一部分雜訊」的模型寫成已知答案：
+節點放在 t = 0 的寫法留下雜訊，`ddimmid` 不留——這一條就是 Heun 那次沒有的檢查。
+
+`midpoint_integrate` 是核心：它只收 (起點的鍵, 起點, 節點的鍵, 節點, 終點) 的清單與一個 `predict(x, 鍵)`，不知道排程也不知道時間步。
+`ddim_midpoint_sample` 給它整數時間步，測試給它理想化的雜訊水準，所以「在均勻的 Flow Matching 時間上與 `flow.midpoint_sample`
+相同」這類恆等式可以直接對它測。`matrix.MODEL_CALLS_PER_STEP` 多 `ddimmid` 與 `midflow`（每步兩次），三個取樣器都進
+`AXIS_BY_MODEL_SAMPLER`（`tests/test_registry.py` 要求 spec 的取樣器與這張表一致）。
+
+### 24.2 實作的檢核：`eval/sampler_check.py`、`scripts/sampler_check.py`
+
+三個取樣器的格位開跑之前先過三條判準（plan.md §4.9）：相鄰像素差不高於參考解的 1.02 倍、與參考解的差裡初始雜訊的係數不高於 +0.01、
+二階的誤差低於同格點同呼叫次數的一階。參考解是 `ddimmid` 的 100 步。這三條是針對「終點留下雜訊」訂的：那種樣本的誤差可以很小，
+所以量的是誤差的樣子，不只是大小。
+
+要檢的情形由矩陣推出來（`cases`：三個取樣器在格位裡出現過的每一個步數，各配兩個 w），不另外抄一份步數。取樣走
+`registry.diffusion_sampler`，與格位同一條路。每個情形都用同一個種子重開 generator：兩個取樣函式抽初始雜訊的那一行相同，
+所以初始雜訊相同，`run_check` 自己再抽一次就是同一個張量（測試用 ε 預測為零的假模型確認樣本與它逐像素成正比）。
+紀錄寫到 `results/phase18/sampler_check.json`，已經存在就在載入網路之前拒絕；有情形不過就以非零結束，`reproduce.sh` 會停在矩陣階段之前。
+
+這支腳本是任務 2 之後才補的：計畫寫了判準、也寫了「先做檢核」，但寫程式的那個任務沒有把「跑它的程式」列進交付。
+規劃時的數字來自唯讀的原型，不是提交的實作。
+
+### 24.3 矩陣的 301 格：`matrix.build_cifar10_primary_matrix`
+
+246 格之後接兩段，前面的 id 與位置都不動：
+
+1. `_phase18_integrator_cells`（33 格）：`ddimmid` 在 5、10、25、50 步與主值，`ddimflow` 在 10、20 步，`midflow` 在 5、10 步，
+   再接三個取樣器在 w = 1 的最少 NFE 那一點；各三個種子。flow 格點只跑 NFE 最少的兩個點，那是幾個設定分得開的地方。
+2. `_phase18_latent_dit_cells`（22 格）：兩個預算探針各在 DDIM-50 的 w = 1 與主值、種子 0；patch 2 在 `w_grid` 六個值、三個種子。
+
+### 24.4 主資料集目錄的變體：`PRIMARY_VARIANTS`、`registry.dit_config_for`、`train.plan_continuation`
+
+`matrix.PRIMARY_VARIANTS` 是第三張變體表（前兩張是 MNIST 的 `VARIANTS` 與先導的 `PILOT_VARIANTS`），併進 `ALL_VARIANTS`：
+`ddpm_unet_latent_b8`、`ddpm_dit_latent_b8` 覆寫 `train.epochs` 並指名接著誰訓練，`ddpm_dit_latent_p2` 覆寫 `dit.patch_size`。
+三個的基底都是 Phase 17 的組合配方，原本的登錄表在這種變體上有三處會出錯，而且有兩處是安靜的：
+
+- `registry.spec` 只在基本的 spec 表找基底，直接報錯——這一處會被看到。
+- `config_for` 對這種變體不會換上潛空間 DiT 的設定；`build_network` 則每次都重新推導潛空間的設定，把 patch 設回 1。
+  兩處合起來，`ddpm_dit_latent_p2` 會建出一個 patch 1 的網路，訓練、取樣、評估都照常跑完。現在由 `dit_config_for(name, profile)`
+  一處決定：先換成潛碼的形狀與 patch 1，再套變體對 `dit` 區塊的覆寫；對已經過 `config_for` 的 profile 再算一次結果相同。
+  測試釘住建出來的網路的 patch、token 數與參數量，而不只是「建得起來」。
+
+`scripts/train.py` 的續訓判斷原本只讀 `PILOT_VARIANTS`：把新名字加進 `choices` 而不改它，兩個探針會被當成一般模型、
+用自己的種子從頭訓練兩倍的 epoch，摘要看起來完全正常。現在讀 `ALL_VARIANTS`，判斷抽成 `plan_continuation` 並移到載入資料之前；
+有 `resume_from` 的變體沒有「從頭訓練」這條路——自己已經有續跑點卻沒加 `--resume` 時直接拒絕。`reproduce.sh` 的訓練清單每一行
+原本都跑三個種子，探針另列 `PRIMARY_SEED0_ONLY`（測試把它對矩陣釘住）。
+
+`aggregate.study_budget_mismatch` 原本拿每一格記的 epoch 數與目錄的預算比，探針的格位記的是兩倍，主表會整個拒絕產生。
+改成與那個模型自己該有的預算（`registry.config_for`）比：記成一倍的探針、或記成兩倍的一般格位仍然被擋下。
+
+### 24.5 引導向量的診斷：`cfg.GuidanceTransplant`、`eval/guidance_vector.py`、`scripts/dit_guidance.py`
+
+`GuidanceTransplant(base, guide, w, active=None)` 回傳 base 的條件預測加上 (w − 1) 倍「guide 的條件預測減 guide 的無條件預測」。
+它與 Phase 17 的 `BranchSwap` 差在一件事：引導向量是同一個網路的兩個分支之差，兩個網路之間共同的偏移不在裡面。
+在 guide 的兩個分支加上同一個張量，移植的輸出不變，交換的會變——測試就是這樣寫的。
+
+**它回傳的已經是引導後的預測。** `generate_set` 會把集合的 w 交給取樣器；照 `swap_sampler` 的寫法把 w 轉傳給 `ddim_sample`，
+得到的是在引導過的預測上再引導一次，沒有任何錯誤訊息。所以包裝看到 null 標籤的列就報錯，`guided_sampler` 交給 `ddim_sample` 的 w
+一律是 1，傳進來的 w 只用來核對。時間窗（`active`）只看時間步、不數呼叫次數。base 與 guide 是同一個網路時共用條件預測，
+算式與 `guided_prediction` 逐項相同；`dit_guidance.py --check` 拿它對已存的格位（同一個網路的移植、整段都開的時間窗對主值的格位，
+整段都關的時間窗對 w = 1 的格位），一批影像要逐像素重現。
+
+**量尺讀的是位置。** 兩個生成集合在 judge 特徵空間裡的 FD 是平方距離：正中間的集合到兩端都是軸的四分之一。
+`guidance_vector.axis_position` 由三個 FD 用餘弦定理算一組在「引導軸」（條件網路 w = 1 的格位到它在同一個 w 的格位）上的位置與離軸量；
+被推動的距離是 FD 的平方根。規劃這一期時我把集合之間的 FD 當線性距離讀，對作者說了一句錯的話（CHANGELOG `2026-10-06-12`）；
+`tests/test_guidance_vector.py::test_the_midpoint_of_the_axis_reads_one_half` 把那個讀法會出錯的例子釘成已知答案。
+
+**單位與閘門。** Phase 17 的單位是 `branch_units`，Phase 18 的 29 個是 `vector_units`，依執行順序排：既有集合的補記、類別掃描、
+移植（對照在前）、時間窗、時間窗集合之間的距離。`Gate` 由已有的紀錄算：移植與時間窗先看前提（兩個純模型被推動的距離分得開，
+由補記算），跨骨幹的移植再看兩組對照的有效性；`do_run` 在每個單位開跑前重算一次。依規則不跑的單位不算缺，`--missing` 不印它們。
+補記（`distances/stored.json`）同時重算每個已存集合對真實資料的 FD，與它的紀錄對不上就整份拒絕：磁碟上的集合可能被別的執行換掉。
+
+**類別掃描。** 不取樣：在同一批狀態上讓每個網路算十個類別的條件預測與一個無條件預測（`SweepAccumulator`）。無條件預測投影到
+類別預測的仿射包；引導向量拆成包內（落在類別預測之差張成的方向上）與包外兩份，是同一個正交投影的兩半，能量恰好相加。
+兩個數值上的細節是測試與複核各抓到一個的：十個類別預測完全相同時，它們的差只剩捨入誤差，只用「相對於最大特徵值」的判準會留下
+一個假的方向，所以多一道相對於預測長度的下限；包內原本寫成「條件預測減投影」，有方向被丟掉時與包外不正交，改成兩個點投影到同一個包
+再相減。軌跡上的掃描用與 Phase 17 分支紀錄相同的種子鍵，兩份紀錄描述的是同一批狀態，引導向量的能量可以互相核對。
+
+### 24.6 三張表與 F15 到 F17：`scripts/aggregate.py` 的 Phase 18 那一節
+
+三張表與三張圖只在主資料集目錄產生，輸入不齊就各自跳過。判讀規則都在格位與集合產生之前寫進 plan.md。
+
+- `integrator_factors`（`factor_summary`）：六個設定在每個 NFE 上的數字，網路、階數、離散化三種對比與門檻，以及 Phase 17 那個差沿
+  兩條路徑的拆法。同權重、同初始雜訊的對比用逐種子的配對差，兩個網路之間的用 MRD。
+- `latent_dit_controls`（`budget_probe_summary`、`patch_summary`）：探針是「續訓後減續訓前」，門檻借用原配方三個種子的離散；
+  patch 2 只在 patch 1 對潛空間 U-Net 有優勢的 w 上判讀。
+- `guidance_vector`（`vector_summary`、`sweep_statistics`）：量尺的基準與前提、Phase 17 的交換集合在軸上的位置、移植的 φ 與歸因、
+  時間窗的 ψ 與結局、類別掃描。超過一半的集合離軸時，那一族的 φ 或 ψ 連同標籤都不寫，md 與 csv 相同；含非有限值的集合有自己的說法，
+  不寫成「還沒有齊」。`dit_guidance.md` 多一節（`swap_ruler_section`），沒有補記時那張表逐位元不變，它的 csv 始終不動。
+
+t 分位數表 `T_975` 搬到 `genlab.utils`：診斷腳本的前提與彙整的門檻要用同一份。
+
+### 24.7 圖與重現
+
+`figures.py` 多 V14（移植與時間窗的樣本，取自已存的集合，只屬於主資料集目錄）。`reproduce.sh --dataset cifar10_primary` 的矩陣階段
+在紀錄不存在時先跑 `sampler_check.py`；diagnostics 階段先 `dit_guidance.py --check` 再 `--run`，一次跑完兩期的單位。
+追蹤的 PNG 上限在這個目錄是 60 MB。
+
+### 24.8 這一期留下來的做法
+
+1. **平方的量先換成線性尺度或位置再比。** FD、能量、變異數都是；「到兩邊都很近」可能只是「在正中間」。
+2. **要對作者說「先前的結論不成立」之前，先讓一個沒看過思路的複核看過。** 這一期兩次都是複核改掉了結論或程式。
+3. **回傳「已經處理過的東西」的包裝，要在被再處理一次時報錯。** 不然錯的結果與對的結果長得一樣。
+4. **計畫裡每一句「先做某個檢核」都要對到一支提交的程式。** 這一期的實作檢核差一點是用暫存的原型做的。
+5. **斷言要能失敗。** 複核指出三條必然成立或被別的條件決定的斷言；改寫的原則是讓被測的那條規則成為唯一能解釋結果的原因。
+6. **極限情形用構造的輸入測。** 「十個預測完全相同」「有方向被丟掉」都不會在隨機輸入裡出現，而兩處都藏著缺陷。
