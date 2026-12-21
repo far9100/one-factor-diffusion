@@ -4322,11 +4322,11 @@ def write_study_main_table(cells: list[dict], profile) -> tuple[Path, Path]:
             "",
         ]
     else:
+        # 與主資料集目錄同一個情形：這張表只列擴散設定（E 與 F 的主值本身就是恆等值），研究目錄也沒有 C-link。
         lines += [
-            f"同一批網路在自己旋鈕的恆等值上（plan.md §4.2）：擴散設定 {knob_text('w', 1.0)}（不做 CFG）、"
-            f"E 與 C-link {knob_text('tau', main_knob_value('tau', evaluation))}、F {knob_text('psi', main_knob_value('psi', evaluation))}（不截斷）。",
-            "上面的主表把擴散設定放在銳利化過的點，這張表把每個家族放回未銳利化點；E 與 F 兩列與主表相同。",
-            "C-link 的 prior 格是無條件取樣，沒有 TSTR／TRTS。",
+            f"同一批擴散網路在 {knob_text('w', 1.0)}（不做 CFG，plan.md §4.2 的恆等值）；上面的主表在銳利化過的 "
+            f"{knob_text('w', w_main)}。E 與 F 的主值（{knob_text('tau', main_knob_value('tau', evaluation))}、"
+            f"{knob_text('psi', main_knob_value('psi', evaluation))}）本身就是恆等值，它們在主表的那兩列已經是未銳利化點，這裡不重複。",
             "",
         ]
     lines += main_table_grid(unsharpened, CIFAR10_STUDY_COLUMNS, [])

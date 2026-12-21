@@ -35,9 +35,7 @@
 
 ## 未銳利化操作點（w = 1）
 
-同一批網路在自己旋鈕的恆等值上（plan.md §4.2）：擴散設定 w = 1（不做 CFG）、E 與 C-link τ = 1、F ψ = ∞（不截斷）。
-上面的主表把擴散設定放在銳利化過的點，這張表把每個家族放回未銳利化點；E 與 F 兩列與主表相同。
-C-link 的 prior 格是無條件取樣，沒有 TSTR／TRTS。
+同一批擴散網路在 w = 1（不做 CFG，plan.md §4.2 的恆等值）；上面的主表在銳利化過的 w = 2。E 與 F 的主值（τ = 1、ψ = ∞）本身就是恆等值，它們在主表的那兩列已經是未銳利化點，這裡不重複。
 
 | 設定 | 旋鈕 | TSTR | TRTS | FD | density | coverage | recall | mem_rate |
 |---|---|---|---|---|---|---|---|---|
@@ -49,7 +47,7 @@ C-link 的 prior 格是無條件取樣，沒有 TSTR／TRTS。
 | D: DiT ddim50 (n=3) | w = 1 | 0.6549 ± 0.0067 | 0.6496 ± 0.0028 | 17.07 ± 0.99 | 1.316 ± 0.006 | 0.867 ± 0.006 | 0.701 ± 0.007 | 0.0049 ± 0.0002 |
 | D: DiT ancestral1000 (n=3) | w = 1 | 0.6646 ± 0.0014 | 0.6742 ± 0.0025 | 12.72 ± 0.37 | 1.178 ± 0.004 | 0.884 ± 0.001 | 0.743 ± 0.005 | 0.0035 ± 0.0005 |
 
-**coverage 與 recall 的排序不一致**。依 coverage：A: ddim50、C: latent ddim50、D: DiT ddim50、F: GAN、C: latent ancestral1000、D: DiT ancestral1000、B: euler50、baseline: ancestral1000、E: VAE；依 recall：F: GAN、baseline: ancestral1000、A: ddim50、D: DiT ancestral1000、B: euler50、D: DiT ddim50、C: latent ddim50、C: latent ancestral1000、E: VAE。名次不同的列：baseline: ancestral1000（coverage 第 8、recall 第 2）、A: ddim50（coverage 第 1、recall 第 3）、B: euler50（coverage 第 7、recall 第 5）、C: latent ddim50（coverage 第 2、recall 第 7）、C: latent ancestral1000（coverage 第 5、recall 第 8）、D: DiT ddim50（coverage 第 3、recall 第 6）、D: DiT ancestral1000（coverage 第 6、recall 第 4）、F: GAN（coverage 第 4、recall 第 1）。coverage 問真實樣本有沒有被生成集合蓋到、recall 問生成樣本落不落在真實流形上，銳利化通常先傷 recall；只看 coverage 會把這件事讀漏。
+**coverage 與 recall 的排序不一致**。依 coverage：A: ddim50、C: latent ddim50、D: DiT ddim50、F: GAN、C: latent ancestral1000、D: DiT ancestral1000、B: euler50、baseline: ancestral1000、E: VAE；依 recall：F: GAN、baseline: ancestral1000、A: ddim50、D: DiT ancestral1000、B: euler50、D: DiT ddim50、C: latent ddim50、C: latent ancestral1000、E: VAE。名次不同的列：baseline: ancestral1000（coverage 第 8、recall 第 2）、A: ddim50（coverage 第 1、recall 第 3）、B: euler50（coverage 第 7、recall 第 5）、C: latent ddim50（coverage 第 2、recall 第 7）、C: latent ancestral1000（coverage 第 5、recall 第 8）、D: DiT ddim50（coverage 第 3、recall 第 6）、D: DiT ancestral1000（coverage 第 6、recall 第 4）、F: GAN（coverage 第 4、recall 第 1）。coverage 問真實樣本自己的鄰域裡有沒有生成樣本、recall 問真實樣本落不落進生成樣本的鄰域，銳利化通常先傷 recall；只看 coverage 會把這件事讀漏。
 
 ## 可分辨的差距（MRD，plan.md §4.7 第 8 項）
 

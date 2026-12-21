@@ -6,6 +6,8 @@
 
 ## 2026-12-21
 
+- `2026-12-21-07` debug — 研究目錄（`runs/cifar10_b2/`）主表的「未銳利化操作點」說明與表不符：說明寫 E、F 與 C-link，表卻只列七個擴散設定，而且這個目錄沒有 C-link。`aggregate.py` 研究目錄的這段說明改成與主資料集目錄同一個寫法（只列擴散設定；E 與 F 的主值 τ = 1、ψ = ∞ 本身就是恆等值，主表那兩列已經是未銳利化點）。在 `runs/cifar10_b2/` 重跑 `aggregate.py`：`main_table.md`、`figures/index.html` 與 `figures_log.json` 改變。除了這段說明，也帶進了程式裡早已改正、但這個目錄從 Phase 12 起沒重新產生過的文字：coverage／recall 的定義句、F4 與 F5 不再寫 MNIST 的類別、F6 的地板說明。逐檔比對新舊輸出的數字，沒有任何量測值改變；F6 說明多出的像素變異數 0.2479 是程式從資料算的。`main_table.csv`、MNIST 根目錄與另外兩個 CIFAR-10 目錄都沒有改變。
+
 - `2026-12-21-06` debug — `scripts/reproduce.sh --dataset cifar10` 的 train 階段漏了 `ddpm_dit_pixel_b4`。這個預算探針是 Phase 12 任務 3(c) 加進先導矩陣的（`matrix.PILOT_VARIANTS`），`PILOT_RUNS` 卻沒跟著加，所以從頭重現先導目錄時那 2 格會因為沒有 checkpoint 而失敗；現有的 `runs/cifar10/` 不受影響，checkpoint 與訓練摘要都在（乾跑顯示「跳過 ddpm_dit_pixel_b4 s0」，10/10 個先導網路有紀錄）。在 `ddpm_dit_pixel_b2` 之後補上它，檔頭與 `IMPLEMENTATION.md` 第 11.3 節跟著改。新測試 `test_cifar10_trains_every_budget_probe_of_the_pilot_matrix_after_its_origin` 從 `PILOT_VARIANTS` 取探針清單，檢查每個探針都在 train 階段、而且排在它接續的網路之後；修正前這條測試失敗。測試 874 通過。
 
 - `2026-12-21-05` refactor — 註解整理，任務 4（`IMPLEMENTATION.md`）：走讀改寫成描述現行程式。第 1–15 章原是 v1.0（Phase 7，MNIST 與四個擴散設定）的走讀，Phase 8–18 的內容散在第 16–24 章的增補；現在正文涵蓋兩個資料集、八個擴散取樣器與四個一次前向的取樣器、VAE 與 GAN、模型登錄表、執行目錄與標記檔、穩健性、訓練成本、取樣器檢核與引導診斷，增補併入正文對應的節，最後一章「各 Phase 新增了什麼」改成一張指向正文的表（約 255 KB → 193 KB）。逐項對照程式改正的過時說法，例如測試檔 61 個（原寫 55）、冒煙測試九條（原寫七條）、主資料集目錄是八個階段、ψ = ∞ 在 JSON 裡是 null；無法對程式確認的細節刪去而不猜。走讀只寫程式與設定常數，不寫量測值與判斷。`plan.md` §3.2 與 README 檔案地圖對這份文件的描述跟著改。只動文件；測試 873 通過。
