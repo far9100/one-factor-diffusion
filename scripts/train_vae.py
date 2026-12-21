@@ -261,7 +261,8 @@ def main() -> int:
             stats = gate_statistics(loaded.network, profile, device, model_name=args.model)
             print_gate(stats)
             # 同一個 checkpoint 的重新量測寫回既有的摘要（摘要本來就是可覆寫的紀錄）：
-            # 保險絲欄位是 2026-09-14 才加的，先前訓練的網路（例如降為消融的 `cvae_cb_pixel`）靠這裡補上。
+            # 有些已訓練網路的摘要沒有保險絲欄位（它們早於那兩個欄位，例如降為消融的 `cvae_cb_pixel`），
+            # `--gate` 對同一個 checkpoint 重量一次就能補齊，不必重訓。
             summary_path = registry.train_summary_path(args.model, args.train_seed)
             if not args.smoke and summary_path is not None and summary_path.exists():
                 summary = read_json(summary_path)

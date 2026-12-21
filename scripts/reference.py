@@ -137,8 +137,8 @@ def build_judge(profile, device: torch.device) -> int:
     write_json(REFERENCE_DIR / "judge.json", payload, overwrite=True)
     print(f"已寫入 {CHECKPOINT_DIR / 'judge.pt'} 與 {REFERENCE_DIR / 'judge.json'}")
 
-    # §4.5：judge 的測試準確率必須 ≥ 99.0%。它是 TRTS 的裁判也是 FD／PRDC 的
-    # 特徵空間，如果它本身分不清數字，後面所有次要指標都失去意義。
+    # §4.5：judge 的測試準確率要達到 profile 的門檻（MNIST 99.0%，CIFAR-10 主資料集 0.80；另外兩個 CIFAR-10
+    # 目錄只記錄不擋）。它是 TRTS 的裁判也是 FD／PRDC 的特徵空間，如果它本身分不清類別，後面所有次要指標都失去意義。
     if cfg.enforce_min_accuracy and record["test_accuracy"] < cfg.min_test_accuracy:
         print(f"\nFAIL: judge 測試準確率 {record['test_accuracy']:.4f} 低於門檻 {cfg.min_test_accuracy}")
         return 1

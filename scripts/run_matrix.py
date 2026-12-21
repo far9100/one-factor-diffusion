@@ -1,4 +1,4 @@
-# 跑完 §6 的整個矩陣（plan.md §3.4、§5 Phase 6 任務 1；Phase 8 加 --ablation）。
+# 跑完 §6 的整個矩陣（plan.md §3.4、§5 Phase 6 任務 1）；--ablation 改跑消融矩陣。
 """矩陣的執行器：列出、估時、執行、盤點缺口。
 
 這支腳本自己**不算任何指標**。它只決定「哪一格該跑」，然後把每一格交給
@@ -17,7 +17,9 @@
 **永不覆寫**（§3.4）：沒有 overwrite 模式。要重算一格，依 §2.4 第 3 條先在一個說明理由的
 commit 裡刪掉它的 JSON 與生成集合。
 
-`--ablation`（Phase 8）：改跑 §6 的 72 個消融格位，JSON 寫到 `results/phase8/ablation/cells/`；
+要跑哪些格位由工作目錄的資料集決定（`build_matrix` 讀標記檔）：MNIST 在倉庫根目錄，CIFAR-10 在 `runs/cifar10*/`。
+
+`--ablation`：改跑 §6 的消融格位（只有 MNIST 有，72 格），JSON 寫到 `results/phase8/ablation/cells/`；
 主矩陣與消融矩陣的格位互不重疊，兩個目錄也不互看。
 """
 

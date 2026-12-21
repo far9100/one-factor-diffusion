@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # 從乾淨的 clone 重現專案（plan.md §3.4、§5 Phase 7 任務 2）：不帶 --dataset 重現 MNIST，CIFAR-10 的三個執行目錄各用 --dataset 重現。
 #
-# MNIST 的階段（依序）：env → reference → ae → train → baselines → matrix → ablation → robustness → train_cost → figures → aggregate
-#   bash scripts/reproduce.sh               # MNIST 從頭跑到尾
+#   bash scripts/reproduce.sh               # MNIST 從頭跑到尾（倉庫根目錄）
 #   bash scripts/reproduce.sh --dry-run     # 只列出各階段的指令與估時，不執行
 #   bash scripts/reproduce.sh --from train  # 從某個階段接著跑到最後
-#   bash scripts/reproduce.sh --dataset cifar10 [--dry-run] [--from STAGE]      # Phase 11 的先導，在 runs/cifar10/ 裡跑
-#   bash scripts/reproduce.sh --dataset cifar10_b2 [--dry-run] [--from STAGE]      # Phase 12 的三種子研究，在 runs/cifar10_b2/ 裡跑
-#   bash scripts/reproduce.sh --dataset cifar10_primary [--dry-run] [--from STAGE] # Phase 13：CIFAR-10 當主資料集，在 runs/cifar10_primary/ 裡跑
+#   bash scripts/reproduce.sh --dataset cifar10 [--dry-run] [--from STAGE]         # CIFAR-10 先導（plan.md Phase 11），在 runs/cifar10/ 裡跑
+#   bash scripts/reproduce.sh --dataset cifar10_b2 [--dry-run] [--from STAGE]      # 三種子研究（Phase 12），在 runs/cifar10_b2/ 裡跑
+#   bash scripts/reproduce.sh --dataset cifar10_primary [--dry-run] [--from STAGE] # CIFAR-10 主資料集（Phase 13–18），在 runs/cifar10_primary/ 裡跑
 #
 # 本檔不含任何計算，只是 §3.4 那些指令的固定順序。續跑的語意沿用各腳本自己的：
 # run_matrix.py 跳過已有 JSON 的格位（§2.4 第 3 條，永不覆寫）；train.py、train_vae.py 與
@@ -15,25 +14,24 @@
 # 似然 JSON 已存在就跳過（它們也永不覆寫）；reference、自編碼器與 model_report 每次都重跑並
 # 覆寫自己的 JSON（它們是參考值，不是格位結果）。
 # 要從零重現矩陣，得先在一個說明理由的 commit 裡刪掉 results/cells/ 與 generated/。
-# Phase 8（§5）加了兩個階段：baselines 在 train 之後訓練 E、F、F0 的三種子並算 E 的似然；
-# ablation 在 matrix 之後訓練 §6 的變體網路、算 E-lik 的似然（k = 100）並跑消融矩陣。
-# Phase 9 加了 robustness（§4.7 第 6 項）：訓練 ae_s1、兩個穩健性 judge 與像素 PCA，在五個特徵空間裡重打分兩個矩陣的
-# 生成集合（只讀集合、不生成、不覆寫），最後比對協定 judge 的紀錄與 cell JSON。
-# Phase 10 加了 train_cost（§4.7 第 5 項）：每個有訓練的配方的訓練 FLOPs 與受控短跑，只量缺的紀錄；
-# 短跑前後各量一次錨點，錨點沒過就不寫量測紀錄。
-# Phase 11 加了 --dataset cifar10（plan.md §3.2、§3.4）：先導的七個階段 env → reference → ae → train → matrix → figures → aggregate，
-# 工作目錄換成 runs/cifar10/（標記檔決定資料集），GENLAB_DATASET=cifar10 讓在錯的目錄裡執行的腳本直接失敗；
-# 訓練是種子 0 的六個網路與三個預算探針，探針從前一個網路的 _last.pt 接著訓練（§4.5）。
-# Phase 12 加了 --dataset cifar10_b2（plan.md §3.2、§4.9）：同樣七個階段，工作目錄換成 runs/cifar10_b2/，
-# 資料集仍是 CIFAR-10，差別在標記檔的 study=main 與 budget_multiplier=2 —— 六個配方 × 三個種子、沒有預算探針，
-# 矩陣是 150 格。judge 與參考值是從先導目錄複製過來的（§4.9），這個階段重跑會用同樣的種子重新產生它們。
-# Phase 13 加了 --dataset cifar10_primary（plan.md §3.2、§4.9 Phase 13）：同樣七個階段，工作目錄換成 runs/cifar10_primary/，
-# 標記檔的 study=primary、budget_multiplier=4；judge 與每一份參考值在那個目錄重訓、重算，judge 的門檻與自編碼器的
-# 重建閘門會讓腳本以非零結束；train 在 Phase 13 只有基準的三個種子，矩陣是 12 格。
-# Phase 14 在同一個目錄加上 Flow Matching 與 DiT：train 是三個配方 × 三個種子，矩陣是 36 格。
-# Phase 15 再加潛空間、VAE 與 GAN：train 是六個配方 × 三個種子（PRIMARY_RUNS），矩陣是 54 格；潛空間的網路要用 ae 階段的 ae_s0.pt。
-# Phase 16 不訓練新的網路：矩陣補上 w、步數與旋鈕的網格，共 156 格，train 階段不變。
-# Phase 18 加三個變體（matrix.PRIMARY_VARIANTS）：patch 2 的潛空間 DiT 三個種子，兩個預算探針只有種子 0，接著它們的 origin 訓練。
+#
+# 各資料集的階段（依序）與內容：
+# - MNIST，十一個階段：env → reference → ae → train → baselines → matrix → ablation → robustness → train_cost → figures → aggregate。
+#   train 是四個擴散網路 × 三個種子；baselines 訓練 E、F、F0 的三個種子並算 E 的似然；matrix 跑 153 格的主矩陣；
+#   ablation 訓練 §6 的變體網路、算 E-lik 的似然（k = 100）並跑 72 格的消融矩陣；robustness（§4.7 第 6 項）訓練 ae_s1、
+#   兩個穩健性 judge 與像素 PCA，在五個特徵空間裡重打分兩個矩陣的生成集合（只讀集合、不生成、不覆寫），最後比對協定 judge
+#   的紀錄與 cell JSON；train_cost（§4.7 第 5 項）量每個有訓練的配方的訓練 FLOPs 與受控短跑，只量缺的紀錄，
+#   短跑前後各量一次錨點，錨點沒過就不寫量測紀錄。
+# - CIFAR-10 的三個目錄：工作目錄換成 runs/<名字>/（標記檔 dataset.json 決定資料集與研究），GENLAB_DATASET=cifar10
+#   讓在錯的目錄裡執行的腳本直接失敗。cifar10 與 cifar10_b2 是七個階段 env → reference → ae → train → matrix → figures → aggregate；
+#   cifar10_primary 在 matrix 之後多一個 diagnostics，共八個。
+#   cifar10（先導）：train 是 PILOT_RUNS，種子 0 的六個網路與三個預算探針，探針從前一個網路的 _last.pt 接著訓練（§4.5）；
+#   矩陣 22 格（其中 ddpm_dit_pixel_b4 的 2 格要的探針不在 PILOT_RUNS 裡，本檔不訓練它）。
+#   cifar10_b2（study=main、budget_multiplier=2）：六個配方 × 三個種子、沒有預算探針，矩陣 150 格。judge 與參考值當初是從
+#   先導目錄複製過來的（§4.9），reference 階段重跑會用同樣的種子重新產生它們。
+#   cifar10_primary（study=primary、budget_multiplier=4）：judge 與每一份參考值在那個目錄重訓、重算，judge 的門檻與自編碼器的
+#   重建閘門不過就以非零結束；train 是 PRIMARY_RUNS（十個配方 × 三個種子，加兩個只有種子 0 的預算探針），潛空間的網路要用
+#   ae 階段的 ae_s0.pt；matrix 先做新取樣器的檢核（sampler_check.py）再跑 301 格；diagnostics 是 dit_guidance.py 的引導診斷。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Windows 上 Python 被導向管線時預設用 ANSI 代碼頁寫 stdout，中文會變成另一種編碼；
@@ -42,8 +40,10 @@ export PYTHONUTF8=1
 
 MNIST_STAGES=(env reference ae train baselines matrix ablation robustness train_cost figures aggregate)
 PILOT_STAGES=(env reference ae train matrix figures aggregate)
-# Phase 17：主資料集目錄在 matrix 之後多一個 diagnostics（DiT 的引導分支診斷，`dit_guidance.py`）；另外兩個 CIFAR-10 目錄仍是七個階段。
+# 主資料集目錄在 matrix 之後多一個 diagnostics（DiT 的引導診斷，`dit_guidance.py`，plan.md Phase 17 與 18）：
+# 它讀矩陣階段存下的生成集合，所以排在 matrix 之後；另外兩個 CIFAR-10 目錄沒有這個階段。
 PRIMARY_STAGES=(env reference ae train matrix diagnostics figures aggregate)
+# MNIST 的 train 階段：四個擴散網路（基準與三個單一變因），各跑 SEEDS 的三個種子。
 MODELS=(ddpm_unet_pixel fm_unet_pixel ddpm_unet_latent ddpm_dit_pixel)
 SEEDS=(0 1 2)
 # Phase 8 的主模型（訓練腳本由 train_script_for 依名字挑；E 的似然在 baselines 階段另算）。
@@ -70,9 +70,9 @@ STUDY_RUNS=(
   "cvae_bern_pixel_sigma results/phase8/ablation/train"
   "cgan_sn_pixel results/train"
 )
-# Phase 13 起的主資料集（runs/cifar10_primary/）：矩陣用到的配方與各自的訓練摘要目錄，各三個種子。Phase 13 是基準，
-# Phase 14 加 Flow Matching 與 DiT，Phase 15 加潛空間、VAE（§6 的變體，摘要在消融的訓練目錄）與 GAN，Phase 17 加三個變因組合；
-# Phase 18 加兩個預算探針與 patch 2 的潛空間 DiT；順序與 matrix.build_cifar10_primary_matrix 的模型一致（測試釘住）。
+# 主資料集（runs/cifar10_primary/）：矩陣用到的配方與各自的訓練摘要目錄。前六個是四個軸向的基底與 E（§6 的變體，
+# 摘要在消融的訓練目錄）、F，接著是三個變因組合，最後是 PRIMARY_VARIANTS 的兩個預算探針與 patch 2 的潛空間 DiT；
+# 種子見 PRIMARY_SEED0_ONLY。順序與 matrix.build_cifar10_primary_matrix 的模型一致（測試釘住）。
 # 每一行是「模型 摘要目錄」。探針排在它們的 origin（ddpm_unet_latent、ddpm_dit_latent）之後，因為要接著那兩個網路的 _last.pt。
 PRIMARY_RUNS=(
   "ddpm_unet_pixel results/train"
@@ -195,9 +195,9 @@ elif stage == "train" and dataset == "cifar10_primary":
     from genlab import registry
     from genlab.matrix import build_matrix
 
-    # 要訓練的網路由這個目錄的矩陣決定（Phase 13 是基準，Phase 14 加 Flow Matching 與 DiT，Phase 15 加潛空間、VAE 與 GAN），不在這裡另列一份
+    # 要估時的網路由這個目錄的矩陣決定，不在這裡另列一份：矩陣加了配方，估時自動跟上
     # C-link（Phase 16 的 `ae_prior_latent`）沒有自己的網路：它讀 ae 階段的自編碼器，摘要路徑是 None，不算在訓練裡
-    # 每個配方要哪些種子也由矩陣決定：Phase 18 的兩個預算探針只有種子 0
+    # 每個配方要哪些種子也由矩陣決定：兩個預算探針只有種子 0
     from genlab.matrix import ALL_VARIANTS
 
     runs = [pair for pair in dict.fromkeys((cell.model, cell.train_seed) for cell in build_matrix())
@@ -439,8 +439,8 @@ stage_train() {
     return
   fi
   if [ "$DATASET" = cifar10_primary ]; then
-    # Phase 13 的基準、Phase 14 的軸向 B、D、Phase 15 的軸向 C、E、F、Phase 17 的三個組合與 Phase 18 的 patch 2，各三個種子；
-    # Phase 18 的兩個預算探針只有種子 0（plan.md §6 的主資料集矩陣）。
+    # PRIMARY_RUNS 依序訓練，各三個種子；PRIMARY_SEED0_ONLY 的兩個預算探針只有種子 0（plan.md §6 的主資料集矩陣）。
+    # 依序是必要的：探針要接著它們的 origin 跑完之後的 _last.pt。
     local entry seed
     for entry in "${PRIMARY_RUNS[@]}"; do
       for seed in "${SEEDS[@]}"; do

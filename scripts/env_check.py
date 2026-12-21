@@ -78,8 +78,8 @@ def main() -> int:
     print(f"arch list   : {arch_list}")
     print(f"VRAM free   : {_fmt_gib(free_bytes)} / {_fmt_gib(total_bytes)}")
 
-    # 這張卡自己回報的架構，就是 wheel 裡必須存在的那一個。硬寫 sm_120 會讓這支腳本
-    # 只對一台機器有意義，所以改成從裝置推導再比對。
+    # 這張卡自己回報的架構，就是 wheel 裡必須存在的那一個。從裝置推導再比對，
+    # 而不是寫死 sm_120：寫死的話這支腳本只對一台機器有意義。
     required_arch = f"sm_{capability[0]}{capability[1]}"
     print(f"required    : {required_arch}")
     if required_arch not in arch_list:
@@ -108,7 +108,8 @@ def main() -> int:
         failures.append(f"GPU 矩陣乘法失敗：{type(exc).__name__}: {exc}")
 
     try:
-        # 用本專案實際會跑的形狀：MNIST 是 28×28 單通道，U-Net 第一層是 3×3 卷積。
+        # 一次 3×3 卷積（U-Net 第一層的那種）就夠：這裡只要求卷積核心真的啟動一次，
+        # 所以形狀固定用 MNIST 的 28×28 單通道，不跟著執行目錄的資料集走。
         x = torch.randn(8, 1, 28, 28, device=device)
         conv = torch.nn.Conv2d(1, 64, kernel_size=3, padding=1).to(device)
         y = conv(x)

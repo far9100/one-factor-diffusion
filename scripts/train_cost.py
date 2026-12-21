@@ -4,10 +4,10 @@
 這支腳本給每個配方兩個不受那種佔用影響的數字，擺在記錄值旁邊，不取代它（作者 2026-09-14 的決定）：
 
 - **訓練 FLOPs**：`FlopCounterMode` 包住真正的訓練函式（`training.train` 或 `training_gan.train_gan`）跑 2 步與 4 步，
-  差的一半是一步的計算量，乘上預算的 18,720 步。取差是為了抵銷只做一次的計算（建網路、GAN 的 standing statistics）。
+  差的一半是一步的計算量，乘上配方預算的步數（MNIST 的協定預算是 18,720 步）。取差是為了抵銷只做一次的計算（建網路、GAN 的 standing statistics）。
   別的程式怎麼佔用機器，這個數字都不變。
-- **受控短跑**：同一個函式在新的子行程裡跑 1 個暖身 epoch 加 3 個計時 epoch。最快的計時 epoch × 預算的 40 個 epoch
-  是無干擾訓練秒數的估計：別的程式只會讓一個 epoch 變長，不會讓它變短。
+- **受控短跑**：同一個函式在新的子行程裡跑 1 個暖身 epoch 加 3 個計時 epoch。最快的計時 epoch × 預算的 epoch 數
+  （MNIST 是 40）是無干擾訓練秒數的估計：別的程式只會讓一個 epoch 變長，不會讓它變短。
 
 一批短跑的前後各量一次兩個錨點：`cvae_bern_pixel` 的一步小到瓶頸在主機送核心，`ddpm_unet_pixel` 的瓶頸在 GPU。
 任何一次偏離它三個記錄種子中位數 epoch 的最小值超過 10 %（快或慢都算），整批都不寫量測紀錄——那表示這一批自己也受了
@@ -17,6 +17,8 @@
 checkpoint 寫到暫存目錄、每個配方結束就刪。這支腳本不寫 `checkpoints/`、`results/train/`、`results/phase8/`，
 紀錄永不覆寫（§2.4 第 3 條）。`--run` 只量 `--missing` 列出的缺口；主行程不碰 CUDA，計數與每一次短跑都在自己的子行程裡，
 一個配方的 CUDA 狀態（cuDNN 挑過的演算法、配置器的快取）不會帶進下一個配方的計時。
+
+`reproduce.sh` 只在 MNIST（倉庫根目錄）跑這個階段；預算與資料量都從工作目錄的 profile 讀，不寫死。
 """
 
 from __future__ import annotations
@@ -68,7 +70,7 @@ ANCHORS = ("cvae_bern_pixel", "ddpm_unet_pixel")
 ANCHOR_TOLERANCE = 0.10
 # 短跑用第一個訓練種子的種子鍵：一步的計算量與種子無關，選哪一個都一樣，固定下來紀錄才能重現。
 BENCH_TRAIN_SEED = TRAIN_SEEDS[0]
-# dry run 的估時：每個子行程的直譯器啟動、torch 匯入、載入 MNIST 與每個 epoch 之後寫 checkpoint 的時間，
+# dry run 的估時：每個子行程的直譯器啟動、torch 匯入、載入訓練集與每個 epoch 之後寫 checkpoint 的時間，
 # 以及一個配方的 FLOPs 計數（跑 6 步加建網路）。只用來估時，不進任何紀錄。
 SUBPROCESS_SECONDS = 20.0
 FLOPS_SECONDS_PER_RECIPE = 5.0
@@ -181,7 +183,7 @@ def run_recipe(
 ) -> dict:
     """配方的訓練函式跑 `epochs` 個 epoch，回傳它的摘要；沒有日誌、快照與探針，也不續跑。
 
-    擴散與 VAE 的一個 epoch 是 `split` 走一遍；GAN 的一個 epoch 是 `updates_per_epoch` 次 G 更新（預設照預算：468）。
+    擴散與 VAE 的一個 epoch 是 `split` 走一遍；GAN 的一個 epoch 是 `updates_per_epoch` 次 G 更新（預設照預算：`budget_updates / epochs`，MNIST 是 468）。
     """
     if recipe.family == "gan":
         per_epoch = updates_per_epoch if updates_per_epoch is not None else recipe.config.budget_updates // recipe.config.epochs

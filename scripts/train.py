@@ -1,9 +1,13 @@
 # 訓練一個擴散網路（plan.md §4.5、§5 Phase 1 任務 4）。
-"""四個模型共用這一支腳本。
+"""所有擴散網路共用這一支腳本（VAE 與 GAN 各有自己的 `train_vae.py`、`train_gan.py`）。
 
-四個模型都在：基準 `ddpm_unet_pixel`、Flow Matching 的 `fm_unet_pixel`、
-潛空間的 `ddpm_unet_latent`、DiT 骨幹的 `ddpm_dit_pixel`。Phase 11 起 `--model` 另接受 `matrix.PILOT_VARIANTS` 的四個
-預算探針（只在 CIFAR-10 的先導目錄有意義）：它們從前一個網路的 `_last.pt` 接著訓練到更長的預算（plan.md §4.5）。
+`--model` 接受四類名字：
+- 四個基底模型：基準 `ddpm_unet_pixel`、Flow Matching 的 `fm_unet_pixel`、潛空間的 `ddpm_unet_latent`、
+  DiT 骨幹的 `ddpm_dit_pixel`（`matrix.DIFFUSION_MODELS`）。
+- CIFAR-10 先導目錄的四個預算探針（`matrix.PILOT_VARIANTS`）。
+- 主資料集目錄的三個變因組合（`matrix.COMBINATION_MODELS`：`fm_unet_latent`、`ddpm_dit_latent`、`fm_dit_latent`）。
+- 主資料集目錄的三個變體（`matrix.PRIMARY_VARIANTS`）：兩個預算探針與 patch 2 的潛空間 DiT。
+預算探針沒有「從頭訓練」這條路：它們從 origin 網路跑完之後的 `_last.pt` 接著訓練到更長的預算（plan.md §4.5）。
 
 軸向 B 與 C 的接法本身就是「單一變因」的示範：`training.train()` 一行都沒改。
 軸向 B 只換掉損失那一行（ε 預測換成速度回歸）與訓練途中快照的取樣器；
@@ -63,10 +67,8 @@ def plan_continuation(model: str, run_name: str, train_seed: int, resume: bool, 
 def main() -> int:
     setup_runtime()
     parser = argparse.ArgumentParser(description="訓練一個擴散網路")
-    # 這支只訓練四個擴散網路；Phase 8 的 VAE 與 GAN 各有自己的腳本（train_vae.py、train_gan.py）。
-    # Phase 11 另接受預算探針（`matrix.PILOT_VARIANTS`）：同一個擴散網路從前一個的 `_last.pt` 接著訓練得更久。
-    # Phase 17 再接受三個變因組合的配方（`matrix.COMBINATION_MODELS`），只在主資料集目錄。
-    # Phase 18 再接受那個目錄的三個變體（`matrix.PRIMARY_VARIANTS`）：兩個預算探針與 patch 2 的潛空間 DiT。
+    # 可選的名字直接由 `matrix` 的四張表組成（見模組說明），不在這裡另列一份：
+    # 矩陣加了一個擴散配方，這支腳本自動就能訓練它。
     parser.add_argument(
         "--model", required=True,
         choices=list(DIFFUSION_MODELS) + list(PILOT_VARIANTS) + list(COMBINATION_MODELS) + list(PRIMARY_VARIANTS),
@@ -84,7 +86,7 @@ def main() -> int:
         raise SystemExit(f"{args.model} 只在 runs/cifar10_primary/ 訓練（plan.md §3.4；冒煙測試加 --smoke）")
 
     start = utc_timestamp()
-    # 變體的覆寫（預算探針的 epoch 數）與潛空間 DiT 的設定在這裡套上；四個基底模型原樣回傳。
+    # 變體的覆寫（預算探針的 epoch 數、patch 大小）與潛空間 DiT 的 `dit` 區塊在這裡套上；其餘模型原樣回傳。
     profile = registry.config_for(args.model, get_profile(args.smoke))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -149,7 +151,7 @@ def main() -> int:
         # §4.5 要求模型在 train() 內部播種之後才建構，所以這裡只是工廠。
         return registry.build_network(args.model, profile)
 
-    # 損失問登錄表（Phase 10 從這裡搬過去，`scripts/train_cost.py` 量的是同一個損失）：軸向 B 只換掉
+    # 損失問登錄表：`scripts/train_cost.py` 也從那裡取，量到的訓練成本才是同一個損失的成本。軸向 B 只換掉
     # 「路徑與被回歸的量」這一個分支；軸向 C 每一步重新編碼一次（§4.4 的 on the fly）——先編碼好存起來的話，
     # 每張影像只會有一個固定的後驗樣本，擴散看到的目標分布比真正的後驗窄。
     loss_fn = registry.training_loss_fn(args.model, profile, schedule=schedule, wrapper=wrapper)

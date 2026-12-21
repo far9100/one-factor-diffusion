@@ -89,7 +89,8 @@ def model_axis(model_name: str) -> str:
 def is_protocol_cell(cell: dict, profile: Profile) -> bool:
     """這一格是不是某個模型在旋鈕主值（w_main／tau_main／psi_main）、種子 0 上的協定設定。
 
-    旋鈕由 `cell_id` 反解（§4.8）：Phase 8 之前的 JSON 沒有 `knob` 鍵，ψ = ∞ 的 `knob_value` 是 null。
+    旋鈕由 `cell_id` 反解（§4.8），不讀 JSON 的欄位：較早的格位 JSON（Phase 8 之前寫的）沒有 `knob` 鍵，
+    ψ = ∞ 的 `knob_value` 又是 null，只有 cell_id 對每一格都可靠。
     """
     knob, value = cell_knob(cell)
     if value != main_knob_value(knob, profile.evaluation) or cell["train_seed"] != 0:
@@ -127,7 +128,7 @@ def labelled_grid(
     做法是把整批影像先拼成一張大圖再 `imshow`，標籤放在座標軸上。
     `interpolation="nearest"` 保證放大時不會插值，看到的仍然是原始像素。
 
-    通道數由輸入決定（Phase 12）：MNIST 是 1、CIFAR-10 是 3。灰階走 `cmap="gray"`、
+    通道數由輸入決定：MNIST 是 1、CIFAR-10 是 3。灰階走 `cmap="gray"`、
     彩色走 (H, W, 3) 的 RGB 畫布；兩者的留白都是同一個灰，格線看起來才一樣。
     """
     array = images.detach().cpu().float().add(1.0).div(2.0).clamp(0.0, 1.0).numpy()
@@ -175,8 +176,8 @@ def labelled_grid(
 def pixel_shape(profile: Profile) -> tuple[int, int, int]:
     """像素空間裡一張影像的形狀 (C, H, W)：MNIST 是 (1, 28, 28)、CIFAR-10 是 (3, 32, 32)。
 
-    Phase 12 之前這些數字寫死在每個 producer 裡（V 系列只在 MNIST 上跑過），
-    研究目錄要畫整個 V 系列時它們會讓 `reshape` 直接炸掉。
+    每個 producer 都經這裡取形狀而不寫死數字：同一支腳本要在 MNIST 與 CIFAR-10 的目錄裡畫同一組 V 圖，
+    寫死任何一組數字都會讓另一個資料集的 `reshape` 直接失敗。
     """
     return (profile.data.channels, profile.data.image_size, profile.data.image_size)
 
@@ -487,8 +488,8 @@ def _flow_trajectory(model_name, model, profile: Profile, device) -> dict:
 def make_v5(profile: Profile, device: torch.device, smoke: bool) -> dict:
     """V5：同一個 x_T 在不同步數下的 DDIM 結果，五個類別 × 四個步數。
 
-    這張圖是 F2 的視覺版，回答 F2 回答不了的問題：F2 給的是 TSTR 沿步數的曲線（在 MNIST 上 20 步就飽和），
-    但飽和的是**指標**，影像本身是否也停止變化？兩者不必然一致——分類器早就分得出來，
+    這張圖是 F2 的視覺版，回答 F2 回答不了的問題：F2 給的是 TSTR 沿步數的曲線，
+    但曲線飽和時，飽和的是**指標**，影像本身是否也停止變化？兩者不必然一致——分類器早就分得出來，
     不代表人眼看不出差別。
 
     每一列共用同一個高斯抽樣（兩個取樣器都是確定性的，所以同一個起點在不同步數下
@@ -690,7 +691,7 @@ def take_per_class(split, per_class: int, order=None):
 def make_v1(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     """V1：主格位的 10 類 × 8 張，直接取自**已儲存的生成集合**。
 
-    刻意不重新取樣（這是對 plan.md 原 Phase 6 任務 6 的修訂）：網格必須就是評估
+    刻意不重新取樣：網格必須就是評估
     真正打過分的那批影像。重新取樣會得到另一批同樣合理但沒有任何指標對應的影像，
     於是「圖上看起來不錯但分數不高」就變成無法追查的矛盾。
     """
@@ -722,7 +723,7 @@ def make_v1(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
 def make_v2(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     """V2：每個已評估格位的 10 類 × 6 張縮圖，矩陣的完整視覺紀錄。
 
-    全矩陣 108 張。它的用途不是好看，而是「任何一個數字看起來奇怪時，
+    每個已評估格位一張，張數隨工作目錄的矩陣而定。它的用途不是好看，而是「任何一個數字看起來奇怪時，
     可以立刻看到那一格的影像長什麼樣」——表格沒辦法回答「這格為什麼 FD 特別高」。
     """
     records = []
@@ -1014,7 +1015,7 @@ def make_v9(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
         )
         axes = np.atleast_1d(axes)
         for axis, epoch in zip(axes, epochs):
-            # interpolation="nearest"：這些是 28 px 的原生像素，插值等於竄改內容（規則 5）。
+            # interpolation="nearest"：這些是 28 或 32 px 的原生像素，插值等於竄改內容（規則 5）。
             axis.imshow(plt.imread(directory / f"epoch_{epoch}.png"), interpolation="nearest")
             axis.set_xticks([])
             axis.set_yticks([])
@@ -1062,8 +1063,8 @@ def make_v9(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
 def make_v8(profile: Profile, device: torch.device, smoke: bool) -> list[dict]:
     """V8：自編碼器的重建與潛碼通道。
 
-    這張圖回答重建閘門的數字回答不了的問題。閘門記的是「重建後的 TSTR 比真實天花板低多少」
-    （MNIST 是 0.03 pp），但那是一個總量——它不會告訴你**丟掉的是什麼**。誤差圖會：如果誤差集中在邊緣與細紋，
+    這張圖回答重建閘門的數字回答不了的問題。閘門記的是「重建後的 TSTR 比真實天花板低多少」，
+    但那是一個總量——它不會告訴你**丟掉的是什麼**。誤差圖會：如果誤差集中在邊緣與細紋，
     那是高頻細節的損失，對類別沒有影響；如果誤差在物體的主體或整片背景，
     那就是結構性的問題，而 TSTR 未必抓得到（分類器對輕微模糊很寬容）。
 
@@ -1281,8 +1282,9 @@ PILOT_FIGURES = ["V2"]
 
 
 def figure_ids(only: str | None) -> list[str]:
-    """這次要畫的圖：CIFAR-10 的**先導**目錄只有 `PILOT_FIGURES`，其餘（倉庫根目錄、Phase 12 的研究目錄與 Phase 13 起的主資料集目錄）
-    是 `REGISTRY` 的全部；`--only` 只能挑其中一張。研究目錄要完整的 V 系列，因為它有三個種子與整條 w 曲線。"""
+    """這次要畫的圖：CIFAR-10 的**先導**目錄只有 `PILOT_FIGURES`；主資料集目錄是 `REGISTRY` 的全部；
+    倉庫根目錄與 `cifar10_b2` 研究目錄是 `REGISTRY` 去掉 `PRIMARY_ONLY_FIGURES`（V13、V14）。`--only` 只能挑其中一張。
+    研究目錄要完整的 V 系列，因為它有三個種子與整條 w 曲線。"""
     marker = run_marker()
     pilot = marker.dataset == "cifar10" and marker.study == "pilot"
     primary = marker.dataset == "cifar10" and marker.study == "primary"

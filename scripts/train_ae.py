@@ -2,7 +2,7 @@
 """第一階段：把影像壓成潛碼，並量出擴散階段要用的 `scale_factor`。
 
 這支不共用 `training.train()`，因為兩者的配方**刻意不同**（§4.5）：自編碼器沒有 EMA、
-用 Adam 而不是 AdamW、跑 30 個 epoch 而不是擴散的預算（MNIST 是 40 個），而且損失的簽章也不一樣（它要 μ 與 log σ²，
+用 Adam 而不是 AdamW、跑 30 個 epoch 而不是擴散的預算（MNIST 40 個，CIFAR-10 依執行目錄 48／96／192 個），而且損失的簽章也不一樣（它要 μ 與 log σ²，
 不只要一個純量）。硬套同一個迴圈只會讓「這裡到底用了哪份配方」變成要讀兩個檔案才知道的事。
 共用的是真正共用的部分：`iter_batches` 的批次順序與 `seed_everything` 的播種。
 
@@ -128,7 +128,7 @@ def run_gate(model: Autoencoder, profile, device, train_seed: int) -> tuple[int,
 
     兩個條件，門檻在設定裡（`AETrainConfig`）：重建後的真實影像拿去跑 TSTR，要落在真實天花板的門檻以內
     （MNIST 1.0 pp，CIFAR-10 主資料集 1.5 pp）；judge 讀重建後的測試影像，要落在它讀真實影像時的 0.5 pp 以內
-    （主資料集這一項只記錄不擋；先導與 Phase 12 兩項都只記錄）。
+    （主資料集這一項只記錄不擋；先導與 `cifar10_b2` 兩個目錄兩項都只記錄）。
 
     閘門的用途不是「自編碼器好不好」，而是**把軸向 C 的變因隔離乾淨**。潛空間擴散
     如果分數低，原因可能是擴散難做，也可能只是第一階段丟了太多資訊。閘門通過就代表
@@ -170,9 +170,9 @@ def run_gate(model: Autoencoder, profile, device, train_seed: int) -> tuple[int,
     judge_accuracy = accuracy(predict(judge, rebuilt_test), test_split.labels)
     judge_gap = (judge_reference - judge_accuracy) * 100
 
-    # 重建影像對真實測試集的 FD（judge 空間，Phase 12 §4.9 第 4 點）：軸向 C 在 FD 上的資訊上限。
-    # TSTR 與 judge 準確率量的是「類別還在不在」，FD 量的是「分布還在不在」；先導只有前兩個，
-    # 於是潛空間那一列 FD 差得多少是自編碼器、多少是擴散，拆不開。
+    # 重建影像對真實測試集的 FD（judge 空間，plan.md §4.9 Phase 12 第 4 點）：軸向 C 在 FD 上的資訊上限。
+    # TSTR 與 judge 準確率量的是「類別還在不在」，FD 量的是「分布還在不在」；只有前兩個的話，
+    # 潛空間那一列的 FD 差距有多少來自自編碼器、多少來自擴散，就拆不開。
     with torch.no_grad():
         reconstruction_fd = frechet_distance(
             *feature_stats(embed(judge, rebuilt_test), ridge=cfg.fd_ridge),
@@ -180,7 +180,7 @@ def run_gate(model: Autoencoder, profile, device, train_seed: int) -> tuple[int,
         )
     print(f"重建影像的 FD : {reconstruction_fd:.4f}（judge 空間，對真實測試集；real-vs-real 的地板見 metric_sanity）")
 
-    # 門檻由 profile 給（Phase 13 起）：MNIST 是 1.0／0.5，CIFAR-10 當主資料集時 TSTR 放寬到 1.5、
+    # 門檻由 profile 給：MNIST 是 1.0／0.5，CIFAR-10 當主資料集時 TSTR 放寬到 1.5、
     # judge 那一項只記錄（§4.9 Phase 13 第 3 點：CIFAR-10 的 judge 只有約 0.82，那一項帶著 judge 自己的誤差）。
     ae_cfg = profile.ae_train
     tstr_ok = tstr_gap <= ae_cfg.gate_tstr_pp
@@ -284,9 +284,9 @@ def main() -> int:
             loss, parts = ae_loss(recon, images, mu, logvar, profile.ae.beta_kl)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
-            # 梯度裁剪（Phase 13）：`None` 是既有行為，不裁剪——MNIST 與 Phase 11／12 的自編碼器都是那樣訓練的。
-            # 這個配方在 30 個 epoch 裡會偶發地被單一批次的巨大梯度打飛（見 CHANGELOG 2026-09-22-05），
-            # 擴散網路一直都裁在 1.0，所以 Phase 13 的 profile 補上同一個值。
+            # 梯度裁剪：`grad_clip` 由 profile 給。主資料集目錄是 1.0（與擴散網路相同），因為這個配方在 30 個 epoch 裡
+            # 會偶發地被單一批次的巨大梯度打飛（CHANGELOG 2026-09-22-05）；MNIST 與另外兩個 CIFAR-10 目錄是 None（不裁剪），
+            # 它們已有的自編碼器就是這樣訓練的，改掉會讓重跑得到另一個網路。
             if cfg.grad_clip is not None:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
             optimizer.step()

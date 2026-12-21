@@ -7,8 +7,11 @@
 而那種數字事後無法查證是用什麼設定算出來的。
 
 每一節都只列出 `results/` 裡實際存在的東西：沒有 cell JSON 就沒有表格與 F 系列圖，
-沒有參考 JSON 就說缺了哪一份。頁面因此不需要知道專案走到第幾個 phase——
-寫死階段名的版本活過了三個 phase，最後被自己的內容否定（見 `-54`）。
+沒有參考 JSON 就說缺了哪一份。頁面因此不需要知道專案走到第幾個 phase：
+寫死的階段名會隨進度過時，而且頁上沒有任何東西會提醒它過時了（CHANGELOG `-54`）。
+
+MNIST 根目錄由 `main` 產生全部的表、F 系列圖、README 區塊與檢視頁；CIFAR-10 的三個執行目錄
+（先導、Phase 12 的研究、Phase 13 起的主資料集）依標記檔分到 `pilot_main` 或 `study_main`，只寫自己的那一份。
 
 頁面上的散文一律繁體中文（plan.md §2.2 第 2 條）。中文放在 HTML 而不是 PNG 裡，
 是因為 matplotlib 的預設字型沒有中文字符（plan.md §4.10 規則 2）——瀏覽器沒有這個問題。
@@ -658,8 +661,8 @@ def write_main_table_csv(rows: list[dict], w_main: float) -> Path:
 def main_table_grid(rows: list[dict], columns=None, single=None, footer_rows=None) -> list[str]:
     """主表的表格本體（標題列加每一列），不含說明與參考列。
 
-    抽出來是為了 Phase 12：研究目錄的「未銳利化操作點」小節要用 §6 的九列再畫一張同樣欄位的表，
-    而不是再呼叫一次 `main_table_body`——那會把說明段與整組參考列重印一遍（第一次產生的主表就是這樣重複的）。
+    獨立成一個函式，是因為 CIFAR-10 的研究與主資料集目錄（`write_study_main_table`）要用同樣的欄位
+    再畫一張未銳利化操作點的表（擴散設定在 w = 1 的那幾列）；再呼叫一次 `main_table_body` 會把說明段與整組參考列重印一遍。
     """
     columns = MAIN_COLUMNS if columns is None else columns
     single = MAIN_SINGLE if single is None else single
@@ -696,7 +699,8 @@ def main_table_body(cells: list[dict], w_main: float, evaluation=None, table_row
     single = MAIN_SINGLE
     rows = main_table_rows(cells, w_main, evaluation, table_rows, columns)
     tau_main, psi_main = main_knob_value("tau", evaluation), main_knob_value("psi", evaluation)
-    # 列組裡有 VAE／GAN（旋鈕不是 w）才講三個旋鈕與家族的尺度；只有擴散設定的表（Phase 13 起的主資料集）不提不存在的列。
+    # 列組裡有 VAE／GAN（旋鈕不是 w）才講三個旋鈕與家族的尺度；只含擴散設定的列組不提不存在的列。
+    # 目前三個呼叫端（MNIST、研究、主資料集）的列組都含 E 與 F。
     has_families = any(
         KNOB_BY_SAMPLER[sampler] != "w" for _, _, sampler, _ in (table_rows if table_rows is not None else MAIN_TABLE_ROWS)
     )
@@ -721,7 +725,7 @@ def main_table_body(cells: list[dict], w_main: float, evaluation=None, table_row
     ]
     lines += main_table_grid(rows, columns, single, footer_rows)
 
-    # `unsharpened=False`：研究目錄自己用 §6 的九列畫未銳利化的表（Phase 12），不要這裡這張 MNIST 列組的。
+    # `unsharpened=False`：CIFAR-10 的研究與主資料集目錄用自己的擴散設定列組畫未銳利化的表，不要這裡這張 MNIST 列組的。
     if unsharpened:
         lines += [""] + unsharpened_body(cells, w_main)
     lines += ["", "## 參考列", ""]
@@ -1006,9 +1010,8 @@ def family_curve(
 ) -> list[tuple[int, float | None, float | None]]:
     """一個 (模型, 取樣器) 家族在 w 下逐步數的 (steps, 種子平均, 種子標準差)，步數遞增。
 
-    Phase 2 只有一個種子，「一個步數一格」是對的；三個種子到齊之後同一個步數有三格，
-    以 `{steps: cell}` 收集會讓最後讀到的種子蓋掉前面的，而祖先取樣的參考線又取第一格——
-    同一張圖裡混著兩個種子，圖本身看不出來。這裡明確地對種子取平均，與 F1 同一個做法。
+    同一個步數有每個種子各一格。以 `{steps: cell}` 收集會讓最後讀到的種子蓋掉前面的，而祖先取樣的參考線
+    又取第一格——同一張圖裡混著兩個種子，圖本身看不出來。所以這裡明確地對種子取平均，與 F1 同一個做法。
     """
     by_steps: dict[int, list[dict]] = {}
     for cell in cells:
@@ -1641,6 +1644,10 @@ def _binarise_shift() -> dict | None:
 
 def _plot_family_plane(cells: list[dict], *, y_path: str, y_label: str, file_name: str, figure_id: str,
                        mark_real_point: bool) -> dict | None:
+    """F9 與 F10 共用的繪圖：橫軸 coverage、縱軸 `y_path`，每條序列一個家族沿自己的旋鈕走。
+
+    兩張圖共用同一組序列與樣式，差別只在縱軸，這樣兩張圖上同一個點代表同一批格位。沒有任何序列就回 None。
+    """
     series = family_series(cells, y_path)
     if not series:
         return None
@@ -1731,12 +1738,12 @@ PILOT_CELLS_FROM_STUDY = Path("..") / "cifar10" / "results" / "cells"
 def make_f11(cells: list[dict]) -> dict | None:
     """F11（只在 Phase 12 的研究目錄）：預算探針 1×／2×／4× 對 TSTR 與 FD，基準與 DiT 各一條，w = 1 與 w_main 分開。
 
-    這張圖是本專案唯一一次**跨執行目錄讀取**：探針住在先導目錄（`runs/cifar10/`，1× 預算的家族），
+    這張圖是 F 系列裡唯一**跨執行目錄讀取**的：探針住在先導目錄（`runs/cifar10/`，1× 預算的家族），
     而它要比較的三種子 2× 結果住在研究目錄。把圖畫在研究目錄是因為 §4.10 規定先導的頁不重寫；
-    讀的是先導那 12 格的 JSON，路徑寫在 caption 裡，先導目錄本身一個位元都沒改。
-    （同樣的例外在先導的方向檢查已經有過：它讀倉庫根目錄的 MNIST 表。）
+    讀的是先導那 12 格的 JSON，路徑寫在 caption 裡，先導目錄本身一個位元都不改。
+    （另一個跨目錄讀取是先導的方向檢查：它讀倉庫根目錄的 MNIST 表。）
 
-    先導目錄不在（例如在 MNIST 根目錄或在先導目錄自己跑）就回 None，這張圖跳過。
+    工作目錄不是 `study = main` 的研究目錄、或找不到先導目錄，就回 None，這張圖跳過。
     """
     if run_marker().study != "main" or not PILOT_CELLS_FROM_STUDY.exists():
         return None
@@ -1841,6 +1848,7 @@ def md_table(header: list[str], rows: list[list[str]]) -> list[str]:
 
 
 def write_csv_table(path: Path, header: list[str], rows: list[list]) -> Path:
+    """寫一份機器可讀的表：None 寫成空字串、無窮大寫成 `inf`，與 `all_cells.csv` 的約定相同，下游不必再特判。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
@@ -1872,6 +1880,10 @@ def likelihood_rows() -> list[dict]:
 
 
 def write_vae_likelihood_table(rows: list[dict]) -> Path:
+    """`results/tables/vae_likelihood.md`（§4.10）：`likelihood_rows` 的每一列，歸檔的紀錄也列出並標「歸檔」。
+
+    歸檔的列照樣出現，是因為「不刪除、只搬移」（plan.md §4.8）：搬走的紀錄仍然要查得到，只是要讓讀者分得出它不屬於任何矩陣。
+    """
     TABLES_DIR.mkdir(parents=True, exist_ok=True)
     header = ["模型", "種子", "資料", "似然", "k", "ELBO", "重建", "KL", "IWAE", "IWAE 類別邊際", "NLL 類別邊際",
               "聚合後驗 KL（每類平均／合併）", "秒"]
@@ -2234,6 +2246,11 @@ def equivalent_w_rows(cells: list[dict]) -> list[dict]:
 
 
 def write_equivalent_w_tables(cells: list[dict]) -> tuple[Path, Path]:
+    """`results/tables/equivalent_w.{md,csv}`（§4.10）：E 的每個 τ、F 的每個 ψ 在基準 DDPM 的 coverage 曲線上對應的 w。
+
+    三個旋鈕的值本身不可比，所以改用它們造成的 coverage 當共同的尺度；在同一個 coverage 下比 TSTR，
+    才分得出「家族的類別忠實度比基準差」與「只是旋鈕把多樣性推到不同位置」。數字由 `equivalent_w_rows` 算。
+    """
     TABLES_DIR.mkdir(parents=True, exist_ok=True)
     curve = baseline_coverage_curve(cells)
     rows = equivalent_w_rows(cells)
@@ -2342,6 +2359,7 @@ def gap_verdict(gap: float | None, se: float | None) -> str:
 
 
 def load_robustness_records(space: str) -> dict[str, dict]:
+    """一個特徵空間的重打分紀錄（`results/robustness/<space>/`），鍵是 cell_id，方便 `overlay_space` 蓋回格位上。"""
     return {data["cell_id"]: data for data in load_json_dir(ROBUSTNESS_DIR / space)}
 
 
@@ -2758,6 +2776,7 @@ def merge_f_series_into_log(records: list[dict]) -> None:
     )
 
 def load_figure_log() -> dict:
+    """讀 `figures_log.json` 的 `figures`，回傳 {圖 id: 紀錄清單}；檔案不存在時回空字典，頁面照樣產生。"""
     path = log_path()
     if not path.exists():
         return {}
@@ -2941,9 +2960,8 @@ def training_section(directories: tuple[Path, ...] | None = None) -> list[str]:
 def reference_section() -> list[str]:
     """參考數值。每一段都對應一份 `results/reference/` 下的 JSON，缺了就說缺了。
 
-    先前這一節的最後一行寫死「真實天花板與 metric sanity 屬 Phase 2」，
-    而那兩份 JSON 從 Phase 2 起就存在了——一段被自己的頁面否定的文字。
-    現在每一段的有無都由檔案決定。
+    每一段的有無都由檔案是否存在決定，不寫「某某屬於哪個 phase」這類字句：
+    那種字句在檔案產生之後仍然留在頁上，讀者會被它誤導以為數字還沒有。
     """
     out = ["<h2>參考數值</h2>"]
     judge = REFERENCE_DIR / "judge.json"
@@ -3003,11 +3021,11 @@ def reference_section() -> list[str]:
 
 
 def progress_paragraph() -> str:
-    """目前進度，由 `results/` 推導。
+    """MNIST 檢視頁的「目前進度」一段，由 `results/` 推導：已訓練的網路、已評估的格位數與還沒有格位的軸向。
 
-    先前這裡寫死「目前進度：Phase 1F……表格、F 系列圖與格位瀏覽器要等 Phase 2」，
-    它活過了三個 phase，最後說的話被同一頁上的表格與十個格位當場否定。
-    只列出 `results/` 裡實際存在的東西，就不會再過期。
+    只列出 `results/` 裡實際存在的東西，所以這段文字不會隨專案進度過期；
+    寫死的進度描述會被同一頁上的表格與格位否定，讀者卻分不出哪一邊是對的。
+    CIFAR-10 的目錄用 `pilot_progress_paragraph`，它的分母是該目錄自己的矩陣。
     """
     networks = []
     autoencoder = False
@@ -3041,7 +3059,13 @@ def progress_paragraph() -> str:
 
 
 def build_index(evaluation=None) -> str:
-    evaluation = evaluation if evaluation is not None else get_profile(False).evaluation
+    """MNIST 根目錄的檢視頁 `figures/index.html`（plan.md §4.10）。
+
+    主表放在頁首之後的第一節，因為它是讀者最先要看的結論；其後依序是訓練摘要、F 系列、V 系列、格位瀏覽器、
+    Phase 8 到 10 的表、參考數值與逐類 PRDC。每一節只呈現 `results/` 與 `figures_log.json` 裡已有的東西。
+    CIFAR-10 的目錄不走這裡，而是 `build_pilot_index` 或 `build_study_index`。
+    """
+    evaluation =evaluation if evaluation is not None else get_profile(False).evaluation
     log = load_figure_log()
     parts = [
         "<!doctype html>",
@@ -3124,7 +3148,7 @@ def training_summary_paths() -> list[Path]:
 
 
 def slow_epoch_warnings() -> list[str]:
-    """§4.10：最長的 epoch 超過中位數 1.3 倍的訓練紀錄，一筆一行；不畫圖。Phase 10 起兩個矩陣的訓練摘要都讀。
+    """§4.10：最長的 epoch 超過中位數 1.3 倍的訓練紀錄，一筆一行；不畫圖。主矩陣與消融矩陣的訓練摘要都讀。
 
     一個慢很多的 epoch 幾乎都是同時段有別的負載，它會直接進 `train_seconds`（主表的
     訓練秒數欄）而且不會自己現形——曲線與損失都看不出來，只有逐 epoch 的秒數看得出來。
@@ -3953,7 +3977,11 @@ def write_pilot_tables(cells: list[dict], profile) -> tuple[Path, Path]:
 
 
 def pilot_progress_paragraph(cells: list[dict], profile) -> str:
-    """先導的進度，由 `results/` 推導：訓練了哪些網路、評估了幾格。"""
+    """CIFAR-10 三個目錄（先導、研究、主資料集）共用的進度段，由 `results/` 推導：訓練了哪些網路、評估了幾格。
+
+    分母是這個目錄自己的矩陣（`build_matrix(profile.evaluation)`），所以三個目錄各自正確；
+    兩個矩陣的訓練摘要都讀：變體的摘要放在消融目錄，只讀 `results/train/` 會漏掉它們。
+    """
     networks = []
     for directory in (TRAIN_RESULTS_DIR, ABLATION_TRAIN_DIR):
         for path in sorted(directory.glob("*.json")) if directory.exists() else []:
@@ -3997,9 +4025,6 @@ def build_pilot_index(cells: list[dict], profile) -> str:
 # Phase 12：CIFAR-10 三種子研究的主表（plan.md §4.7 第 8 項、§4.9 Phase 12、§4.10）
 # --------------------------------------------------------------------------------------
 
-# 研究主表的列。與 MNIST 的五個設定一一對應，但 CIFAR-10 的 w 網格走 50 步的確定性取樣器（§4.9 Phase 12 第 1 點），
-# 所以潛空間與 DiT 各有兩列：協定的 DDIM-50，以及只在 w = 1 與 w_main 跑的祖先取樣——後者是軸向 A 的比較對象，
-# 也是與 MNIST 同取樣器的橋。
 # 研究主表的欄位：MAIN_COLUMNS 再插一欄 recall（§4.10 的 Phase 12 段：「recall 與 coverage 並列，
 # 兩者不一致的情形要點名」）。coverage 問的是真實樣本自己的 k 近鄰球裡有生成樣本的比例，
 # recall 問的是真實樣本落進生成樣本的 k 近鄰球的比例；銳利化常讓兩者往不同方向動。
@@ -4013,6 +4038,9 @@ CIFAR10_STUDY_COLUMNS = [
     ("mem_rate", "memorization.mem_rate", ".4f"),
 ]
 
+# 研究（Phase 12）主表的擴散設定列。與 MNIST 的五個設定一一對應，但 CIFAR-10 的 w 網格走 50 步的確定性取樣器
+# （§4.9 Phase 12 第 1 點），所以潛空間與 DiT 各有兩列：協定的 DDIM-50，以及只在 w = 1 與 w_main 跑的祖先取樣——
+# 後者是軸向 A 的比較對象，也是與 MNIST 同取樣器的橋。這七列也是研究目錄 w = 1 那張表的列組。
 CIFAR10_STUDY_CONFIGURATIONS = [
     ("baseline: ancestral1000", "ddpm_unet_pixel", "ancestral", 1000),
     ("A: ddim50", "ddpm_unet_pixel", "ddim", 50),
@@ -4022,9 +4050,9 @@ CIFAR10_STUDY_CONFIGURATIONS = [
     ("D: DiT ddim50", "ddpm_dit_pixel", "ddim", 50),
     ("D: DiT ancestral1000", "ddpm_dit_pixel", "ancestral", 1000),
 ]
-# Phase 13 起的主表：每個擴散設定**兩列**——1000 步的取樣器與 50 步的確定性取樣器（§4.9 Phase 13 第 4 點）。
-# Phase 13 是基準；Phase 14 加軸向 B（Flow Matching：Euler-1000 與 Euler-50）與軸向 D（DiT：祖先 1000 與 DDIM-50）；
-# Phase 15 加軸向 C（潛空間：祖先 1000 與 DDIM-50），列序照軸向排，所以 C 插在 B 與 D 之間——矩陣的順序則只往後附加。
+# 主資料集（Phase 13 起）的主表：每個擴散設定**兩列**——1000 步的取樣器與 50 步的確定性取樣器（§4.9 Phase 13 第 4 點）；
+# Flow Matching 的兩列是 Euler-1000 與 Euler-50，其餘是祖先 1000 與 DDIM-50。
+# 列序照軸向排（基準、B、C、D）；矩陣則依各軸向加入的先後（Phase 13 到 15）往後附加，所以兩者的順序不同。
 # 這八列也是 w = 1 那張表的列組。
 CIFAR10_PRIMARY_CONFIGURATIONS = [
     ("baseline: ancestral1000", "ddpm_unet_pixel", "ancestral", 1000),
@@ -4280,7 +4308,7 @@ def write_study_main_table(cells: list[dict], profile) -> tuple[Path, Path]:
         num(minimum_resolvable_difference(pooled[title][0], seeds, pooled[title][1]), spec)
         for title, _, spec in CIFAR10_STUDY_COLUMNS
     ] + ["—"] * len(MAIN_SINGLE)
-    # `unsharpened=False`：未銳利化那張表在下面自己畫（§6 的七個擴散設定），這裡只要主表與參考列。
+    # `unsharpened=False`：未銳利化那張表在下面自己畫（研究目錄七列、主資料集目錄八列，都是擴散設定），這裡只要主表與參考列。
     lines += main_table_body(cells, w_main, evaluation, table_rows, unsharpened=False,
                              columns=CIFAR10_STUDY_COLUMNS, footer_rows=[mrd_row])
     lines += ["", f"## 未銳利化操作點（{knob_text('w', 1.0)}）", ""]
@@ -4346,7 +4374,8 @@ def write_study_main_table(cells: list[dict], profile) -> tuple[Path, Path]:
 
 
 def build_study_index(cells: list[dict], profile) -> str:
-    """研究的檢視頁（§4.10）：頁首、進度、主表、格位瀏覽器與訓練摘要。只用相對路徑、不連外部資源。"""
+    """研究（Phase 12）與主資料集（Phase 13 起）目錄的檢視頁（§4.10）：頁首、進度、主表、Phase 17 與 18 的表、
+    F 系列、V 系列、格位瀏覽器與訓練摘要。只用相對路徑、不連外部資源。"""
     parts = [
         "<!doctype html>",
         '<html lang="zh-Hant"><head><meta charset="utf-8">',
@@ -4359,7 +4388,7 @@ def build_study_index(cells: list[dict], profile) -> str:
         pilot_progress_paragraph(cells, profile),
     ]
     parts += main_table_section()
-    # Phase 17 的三張表各一節（§4.10）；檔案不存在的不出現，Phase 12 的頁因此不變。
+    # Phase 17 與 Phase 18 的六張表各一節（§4.10）；檔案不存在的不出現，Phase 12 的頁因此不變。
     parts += phase17_table_section("integrator", "Phase 17：軸向 B 的積分器")
     parts += phase17_table_section("combinations", "Phase 17：變因的組合")
     parts += phase17_table_section("dit_guidance", "Phase 17：DiT 的引導分支")
@@ -4369,7 +4398,7 @@ def build_study_index(cells: list[dict], profile) -> str:
     parts += f_series_section(load_figure_log())
     parts += figure_section(load_figure_log())
     # 研究與主資料集的目錄畫整個 V 系列，格位瀏覽器照 MNIST 的寫法連到 V11、V12（只連存在的檔案）。
-    # 這裡原本沿用先導的 `pilot=True`，頁上於是寫著「這個目錄只畫 V2」。
+    # 所以這裡不傳先導的 `pilot=True`：那會讓頁上寫著「這個目錄只畫 V2」，與實際的圖不符。
     parts += cell_section()
     parts += training_section((TRAIN_RESULTS_DIR, ABLATION_TRAIN_DIR))
     parts.append("</body></html>")
@@ -4589,8 +4618,8 @@ def write_integrator_tables(cells: list[dict]) -> tuple[Path, Path] | tuple[()]:
                 continue
             text = f"{label}：主要的點是 NFE {info['primary_nfe']}（最少的那一點）：**{INTEGRATOR_OUTCOME_TEXT[info['outcome']]}**。"
             if info["outcome"] == "partly":
-                # 「部分」只說與 DDIM 的差超過 MRD，沒有說方向；準則寫的時候沒有料到二階積分器會反過來超過 DDIM
-                # （CHANGELOG 2026-10-06-06）。結局的類別不改，方向照數字寫出來。
+                # 「部分」只說與 DDIM 的差超過 MRD，沒有說方向，而二階積分器可能高於也可能低於 DDIM
+                # （CHANGELOG 2026-10-06-06）。結局的類別照事前的準則，方向另外照數字寫出來。
                 gap = info["metrics"][INTEGRATOR_METRICS[0][0]]["points"][info["primary_nfe"]]["minus_ddim"]
                 text += f"方向：{label} {'高於' if gap > 0 else '低於'} DDIM {abs(gap):.2f} pp。"
             if info["check_passed"] is not None:
@@ -5152,8 +5181,8 @@ def write_dit_guidance_tables(cells: list[dict]) -> tuple[Path, Path] | tuple[()
             for row in summary["equivalents"]:
                 lines.append(f"| {row['metric']} | {row['w']:g} | {num(row['equivalent_w'], '.2f')} | {num(row['multiplier'], '.2f')} |")
                 csv_rows.append(["equivalent_w", row["w"], "", "", row["metric"], "equivalent_w", row["equivalent_w"]])
-    # Phase 18 多出來的一節（§4.10）：交換集合在引導軸上的位置。沒有補記的紀錄時是空的，這張表與原來逐位元相同；
-    # 數字只進 `guidance_vector.csv`，這張表的 csv 不動。
+    # Phase 18 加在這張表上的一節（§4.10）：交換集合在引導軸上的位置。沒有補記的紀錄時是空的，這張表與 Phase 17 定案時
+    # 逐位元相同；數字只進 `guidance_vector.csv`，這張表的 csv 不動，Phase 17 的 csv 因此不受 Phase 18 的紀錄影響。
     lines += swap_ruler_section()
     for name, record in branches.items():
         stats = branch_statistics(record)
@@ -6055,7 +6084,7 @@ def swap_ruler_lines(summary: dict) -> list[str]:
 
 
 def swap_ruler_section() -> list[str]:
-    """`dit_guidance.md` 多出來的那一節（§4.10 的 Phase 18 段）。沒有補記的紀錄就沒有這一節，那張表與原來逐位元相同。"""
+    """`dit_guidance.md` 上 Phase 18 加的那一節（§4.10 的 Phase 18 段）。沒有補記的紀錄就沒有這一節，那張表與 Phase 17 定案時逐位元相同。"""
     summary = vector_summary()
     if summary is None or not summary["swaps"]:
         return []
@@ -6545,17 +6574,23 @@ def pilot_main(smoke: bool) -> int:
 
 
 def main() -> int:
+    """依工作目錄的標記檔分流：CIFAR-10 的目錄交給 `study_main` 或 `pilot_main`，其餘是 MNIST 根目錄的完整輸出。
+
+    MNIST 根目錄寫 `all_cells.csv`、主表、Phase 8 到 10 的表、README 的標記區塊、F 系列與兩份檢視頁。
+    分流放在最前面：CIFAR-10 的目錄有自己的列組與表（plan.md §4.10），MNIST 這條路徑上的表與 README 區塊不屬於它們。
+    """
     setup_runtime()
     parser = argparse.ArgumentParser(description="產生表格、F 系列圖與 index.html")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     if args.smoke:
         use_smoke_outputs()
-    # Phase 11／12：CIFAR-10 的目錄只寫自己那一份（plan.md §4.10），MNIST 的表、F 圖與 README 都不碰；
-    # 先導目錄寫先導表，`study = main` 的研究目錄寫三種子的主表。
+    # CIFAR-10 的目錄只寫自己那一份（plan.md §4.10），MNIST 的表、F 圖與 README 都不碰；
+    # 先導目錄寫先導表，`study = main` 的研究目錄與 `study = primary` 的主資料集目錄寫三種子的主表與後續各期的表。
     marker = run_marker()
     if marker.dataset == "cifar10":
-        # `main`（Phase 12）與 `primary`（Phase 13）共用同一條輸出路徑，只有列組與標題不同。
+        # `main`（Phase 12）與 `primary`（Phase 13 起）共用同一條輸出路徑，主表的列組與標題不同；
+        # Phase 17、18 的表各自檢查輸入，只在主資料集目錄產生。
         return study_main(args.smoke) if marker.study in ("main", "primary") else pilot_main(args.smoke)
 
     print("=== 設定 ===")
@@ -6579,7 +6614,8 @@ def main() -> int:
     print(f"已寫入 {csv_path}")
     print(f"已寫入 {table_path}")
     print(f"已寫入 {table_csv}")
-    # Phase 8 的三張表（§4.10）：都只讀 results/。
+    # 主表以外的表（§4.10）：Phase 8 的等效 w、消融、VAE 似然與未銳利化操作點的 csv，Phase 9 的穩健性，
+    # Phase 10 的訓練成本。都只讀 results/。
     for path in (*write_equivalent_w_tables(cells), *write_ablation_tables(cells), write_vae_likelihood_table(likelihood_rows()),
                  write_unsharpened_csv(unsharpened_rows(cells)), *write_robustness_tables(cells), *write_train_cost_tables()):
         print(f"已寫入 {path}")

@@ -31,7 +31,7 @@ from genlab.utils import REFERENCE_DIR, metadata_block, read_json, setup_runtime
 
 # 哪個模型用哪個骨幹、在哪個空間跑，由登錄表決定。潛空間的 U-Net 用同一份 UNetConfig，
 # 只把輸入與輸出通道換成 z_ch——這正是軸向 C「只改變操作空間」的意思。
-# 形狀由工作目錄的資料集決定（MNIST (1, 28, 28)、Phase 11 的 CIFAR-10 (3, 32, 32)）。
+# 形狀由工作目錄的資料集決定（MNIST (1, 28, 28)、CIFAR-10 (3, 32, 32)）。
 
 
 def pixel_shape(profile) -> tuple[int, int, int]:
