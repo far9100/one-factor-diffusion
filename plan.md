@@ -70,7 +70,7 @@ Written in this repository, never imported from a library: sinusoidal timestep e
 6. `CHANGELOG.md` is the single log. Every task adds one line in the same commit as the work: ``- `YYYY-MM-DD-NN` action — one sentence stating what was done and the conclusion, with numbers if there are any``. Sections `## YYYY-MM-DD`, newest first; `NN` counts that day's entries from `01`; `action` is one of `plan`, `add`, `debug`, `refactor`, `test`, `audit`. Work without its CHANGELOG line is unfinished. The dates are record identifiers, not a schedule.
 7. Minimal change: build the minimal working version first, make it fully correct, then extend. Do not implement anything outside this plan without asking.
 8. One task per commit where practical; the commit message carries the CHANGELOG line. Never commit weights, data or generated images (§3.3).
-9. `CLAUDE.md` contains a pointer — read `plan.md`; §2 and §2.4 are binding — and a verbatim restatement of item 10, which governs `plan.md` and README themselves and so has to be readable before either is opened. Nothing else.
+9. `CLAUDE.md` contains a pointer — read `plan.md`; §2 and §2.4 are binding — and a verbatim restatement of item 10, which governs `plan.md` and README themselves and so has to be readable before either is opened. Nothing else. `AGENTS.md` carries the same text for agent tools that read that file instead.
 10. `plan.md` and README carry no result-dependent number or judgement unless `aggregate.py` generates it from `results/`. Interpretation of results lives in the CHANGELOG entry of the phase, dated and with the number of seeds it rests on, and in the stop-gate summary.
 
 ### 2.3 Reproducibility
@@ -141,7 +141,7 @@ markers = ["smoke: 端到端冒煙測試，比單元測試慢"]
 
 ```
 .
-├── plan.md  CLAUDE.md  CHANGELOG.md  README.md
+├── plan.md  CLAUDE.md  AGENTS.md  CHANGELOG.md  README.md
 ├── plan-vae-gan.md        # the Phase 8 proposal, a dated record with its interpretation; this file stays normative
 ├── IMPLEMENTATION.md      # code walkthrough as of v1.0 (Phase 7), with one addendum for Phases 8 to 10 and one for each of Phases 11 to 18
 ├── pyproject.toml  uv.lock  .python-version  .gitignore
@@ -648,7 +648,7 @@ Stop: post the anchors before and after, the training FLOPs and the estimated tr
 
 ### Phase 11: CIFAR-10 pilot
 
-Goal: find out, at the cost of one seed, whether the study is worth repeating on natural images. Build the pipeline for CIFAR-10 without changing any MNIST behaviour, train one seed of every family, score the pilot matrix of §6, and compute the continuation criteria of §4.7 item 7. The work lives on the branch `cifar10-pilot`; `main` stays at v1.3.
+Goal: find out, at the cost of one seed, whether the study is worth repeating on natural images. Build the pipeline for CIFAR-10 without changing any MNIST behaviour, train one seed of every family, score the pilot matrix of §6, and compute the continuation criteria of §4.7 item 7. The work lives on the branch `cifar10-pilot`; `main` stayed at v1.3 until 2026-12-21, when it was fast-forwarded to the end of Phase 18 (CHANGELOG `2026-12-21-01`).
 
 The order below is fixed; every task is one commit with its CHANGELOG line, and no commit is made while a GPU run is in progress.
 
