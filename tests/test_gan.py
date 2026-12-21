@@ -186,6 +186,7 @@ def test_dcgan_initialisation_is_normal_with_the_configured_std() -> None:
 
 
 def test_mlp2014_networks() -> None:
+    """F0 的 2014 MLP 對照：建構器選對類別、輸出在 (0, 1) 內、dropout 只在訓練模式作用，各層尺寸照原論文 §4.1。"""
     torch.manual_seed(0)
     cfg = gan2014_config()
     g, d = build_generator(cfg), build_discriminator(cfg)

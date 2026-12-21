@@ -108,9 +108,8 @@ def test_smoke_generated_sets_live_in_their_own_directory() -> None:
 def test_ancestral_steps_equals_the_schedule_length(smoke: bool) -> None:
     """§4.6：祖先取樣走完全部 T 步，所以兩個常數必須相等。
 
-    冒煙 profile 原本是 10 對 50，於是 `build_sampler` 對任何祖先取樣的格位都直接拒絕，
-    `evaluate.py --smoke` 因此跑不了五個主設定裡的三個。從 Phase 2 起就是壞的，
-    沒有測試抓到——冒煙測試直接呼叫 `ancestral_sample`，繞過了那個檢查。
+    兩者不等時 `build_sampler` 會拒絕每一個祖先取樣的格位，`evaluate.py --smoke` 就跑不了；
+    冒煙測試直接呼叫 `ancestral_sample`，繞過那個檢查，所以兩個 profile 都在這裡另外釘住。
     """
     from genlab.config import get_profile
 

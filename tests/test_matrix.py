@@ -129,6 +129,7 @@ def test_all_models_and_seeds_appear() -> None:
 
 
 def test_axis_assignment() -> None:
+    """每個 (模型, 取樣器) 落在換掉那個元件的軸向上，變體繼承基底的軸向；不在任何矩陣裡的組合必須報錯，不能默默給一個軸向。"""
     assert axis_of("ddpm_unet_pixel", "ancestral") == "baseline"
     assert axis_of("ddpm_unet_pixel", "ddim") == "A"
     assert axis_of("fm_unet_pixel", "euler") == "B"

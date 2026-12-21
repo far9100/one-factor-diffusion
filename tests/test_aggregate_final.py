@@ -288,7 +288,7 @@ def test_coverage_recall_note_defines_recall_on_real_samples() -> None:
 
 def test_main_table_formats_one_shot_scale_numbers_with_significant_digits() -> None:
     """一次前向的模型每張 0.03 GFLOPs、整個集合 0.2 秒：擴散尺度的 `{:.1f}`／`{:.0f}` 會印成 0.0 與 0，
-    這兩欄改成低於 10 就用有效位數；擴散的列（數百以上）一個字都不變。"""
+    所以這兩欄低於 10 時用有效位數；擴散的列（數百以上）一個字都不變。"""
     cell = _phase8_cell("cvae_bern_pixel", "prior", 1.0, 0, 0.9)
     cell["efficiency"] = {"gflops_forward": 0.0294, "nfe": 1, "params": 1784357, "train_seconds": 84.0, "gen_seconds": 0.16}
     body = "\n".join(aggregate.main_table_body([cell], 2.0))
@@ -487,6 +487,7 @@ def test_e_lik_rows_average_the_seeds_that_have_records(tmp_path, monkeypatch) -
 
 
 def test_vae_likelihood_table_handles_old_and_new_records(tmp_path, monkeypatch) -> None:
+    """概似表同時讀現行紀錄與歸檔紀錄：舊紀錄缺的欄位印成「—」，歸檔的列帶「歸檔」標記，資料形式由 `data` 或 `binarised` 推出。"""
     monkeypatch.setattr(aggregate, "VAE_LIKELIHOOD_DIR", tmp_path / "likelihood")
     monkeypatch.setattr(aggregate, "ARCHIVE_LIKELIHOOD_DIR", tmp_path / "archive")
     monkeypatch.setattr(aggregate, "TABLES_DIR", tmp_path / "tables")

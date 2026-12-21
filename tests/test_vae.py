@@ -360,6 +360,7 @@ def test_importance_weights_on_the_network_are_consistent() -> None:
 
 
 def test_class_marginal_and_likelihood_report() -> None:
+    """逐類別的界：ELBO 等於重建減 KL，類別邊際落在最大值與最大值減 log 10 之間；報告的欄位彼此一致，Bernoulli 似然會先二值化。"""
     torch.manual_seed(0)
     model = CVAE(_small_config(likelihood="cb", data="grey")).eval()
     images, labels = _images(12)

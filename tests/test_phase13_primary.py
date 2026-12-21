@@ -147,7 +147,7 @@ def _primary_cell(directory, sampler: str, steps: int, w: float, seed: int, *, t
 
 
 def test_the_primary_table_describes_only_the_rows_it_has(primary_dir) -> None:
-    """未銳利化那一節的說明只講這個目錄的列組：Phase 13 任務 6 之前它照抄 Phase 12，提到這裡沒有的 C-link。
+    """未銳利化那一節的說明只講這個目錄的列組，不能照抄 Phase 12 而提到這裡沒有的 C-link。
 
     Phase 15 起列組裡有 E 與 F（各一列，在主表），所以說明會提到它們；C-link 仍然不在這個目錄。
     這裡只寫了基準的格位：還沒評估的列顯示「—」，合併的自由度只算有資料的列。

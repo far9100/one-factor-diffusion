@@ -151,6 +151,7 @@ def test_probe_null_is_reproducible_from_its_seed() -> None:
 
 
 def test_probe_fields_and_references(tmp_path) -> None:
+    """探針的參考值只取對應的虛無分布與地板（2,000 對 2,000 的地板不算）；探針欄位齊全，紀錄太短時穩定度欄位為 None。"""
     module = load_script("train_gan")
     assert module.probe_references(tmp_path) == (None, None)
     write_json(tmp_path / "metric_sanity.json", {"fd_floor": {"2000": {"mean": 5.5}}})

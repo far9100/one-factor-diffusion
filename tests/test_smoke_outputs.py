@@ -1,5 +1,5 @@
 # Phase 9 任務 8：冒煙模式不碰追蹤中的正式輸出（plan.md §4.10 規則 6、§9 第 9 條）。
-"""`figures.py --smoke` 與 `aggregate.py --smoke` 原本都寫到正式的 `figures/` 與 `results/tables/`，檔名不帶 smoke 前綴：
+"""`figures.py --smoke` 與 `aggregate.py --smoke` 若寫到正式的 `figures/` 與 `results/tables/`、檔名又不帶 smoke 前綴，
 冒煙設定的輸出會在下一個 commit 裡悄悄取代真的結果。這裡把兩支腳本的輸出根指到暫存目錄，確認冒煙模式只寫進 smoke 子目錄、
 正式的位置一個檔案都沒有多。
 """

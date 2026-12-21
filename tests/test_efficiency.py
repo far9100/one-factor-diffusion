@@ -71,7 +71,7 @@ def test_training_count_of_a_forward_alone_equals_the_forward_count() -> None:
 
 
 def test_training_count_survives_a_gradient_penalty_on_a_leaf() -> None:
-    """R1 對真實影像（葉節點）取梯度：`FlopCounterMode` 原本的模組追蹤器在這裡丟 RuntimeError（torch 2.11）。
+    """R1 對真實影像（葉節點）取梯度：`FlopCounterMode` 的模組追蹤器在這裡會丟 RuntimeError（torch 2.11），計數必須照樣算得出來。
 
     一層 `Linear` 的懲罰項：前向 2·B·in·out、對輸入的梯度 2·B·out·in、懲罰項對權重的反向 2·B·out·in，合計 3 倍。
     """

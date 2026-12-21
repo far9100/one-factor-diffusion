@@ -199,7 +199,7 @@ def test_the_other_directories_keep_the_mnist_configurations(tmp_path, monkeypat
 def test_the_primary_page_does_not_borrow_pilot_or_mnist_sentences(primary_dir) -> None:
     """主資料集的表與頁不沿用先導或 MNIST 的句子（2026-10-05 的圖說修正）。
 
-    修正前：主表把 recall 的定義寫成 precision 的；格位瀏覽器沿用先導的「這個目錄只畫 V2」、不連 V11／V12；
+    這裡攔的錯：主表把 recall 的定義寫成 precision 的；格位瀏覽器沿用先導的「這個目錄只畫 V2」、不連 V11／V12；
     進度那一段把這個目錄的格位叫做先導格位；CIFAR-10 不建 F0，檢視頁卻留著一個「尚未產生」的 F0 小節。
     """
     aggregate = load_script("aggregate")
@@ -235,9 +235,8 @@ def test_v11_caption_reports_the_total_when_the_stored_errors_are_truncated() ->
 def test_the_tracked_primary_captions_carry_no_mnist_only_text() -> None:
     """追蹤中的主資料集圖說（`runs/cifar10_primary/figures/figures_log.json`）不帶只對 MNIST 成立的字樣。
 
-    圖說的模板多數寫於 MNIST 階段，Phase 13 到 16 產生的頁面曾原樣印出「60,000 張訓練影像」「四個潛碼通道（7×7）」
-    「只低 0.03 pp」這些句子（2026-10-05 重產生時改掉）。這條測試讀的是倉庫裡的紀錄：之後若有人把資料集專屬的句子
-    寫回共用的模板並在這個目錄重跑，這裡會擋下來。
+    圖說的模板多數寫於 MNIST 階段，容易帶出「60,000 張訓練影像」「四個潛碼通道（7×7）」「只低 0.03 pp」這類句子。
+    這條測試讀的是倉庫裡的紀錄：若有人把資料集專屬的句子寫回共用的模板並在這個目錄重跑，這裡會擋下來。
     """
     root = Path(__file__).resolve().parent.parent
     log = json.loads((root / "runs" / "cifar10_primary" / "figures" / "figures_log.json").read_text(encoding="utf-8"))

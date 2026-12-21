@@ -481,8 +481,8 @@ def test_the_sweep_accumulator_splits_the_guidance_vector() -> None:
 def test_the_split_stays_exact_where_directions_are_dropped() -> None:
     """類別預測只張出兩個像樣的方向、其餘七個小到被丟掉：權重不報，但包內加包外仍然恰好等於引導向量。
 
-    兩份是同一個正交投影的兩半。原本的寫法（條件預測減投影、投影減無條件預測）在有方向被丟掉時不正交，
-    相加會差到十萬分之幾——表上卻寫著「相加等於」。
+    兩份是同一個正交投影的兩半。若改用「條件預測減投影、投影減無條件預測」的寫法，有方向被丟掉時兩份不正交，
+    相加會差到十萬分之幾，表上的「相加等於」就不成立。
     """
     generator = torch.Generator().manual_seed(8)
     shape, k, n, d = (1, 8, 8), 10, 9, 64

@@ -355,9 +355,8 @@ def _fake_results(tmp_path, monkeypatch, *, trained: list[dict], cells: list[dic
 def test_progress_paragraph_is_derived_from_results(tmp_path, monkeypatch) -> None:
     """進度段列出的必須是 `results/` 裡實際存在的東西。
 
-    先前這段是寫死的「Phase 1F……表格與格位瀏覽器要等 Phase 2」，它活過了三個 phase，
-    最後被同一頁上的表格與十個格位當場否定。寫死的字串沒有任何測試抓得到它過期，
-    這條就是那個缺口。
+    寫死的進度字串（例如某個階段名）會在結果更新後過期，而且同一頁上的表格會當場否定它；
+    這條確認進度段由 `results/` 推出，且不帶任何寫死的階段名。
     """
     _fake_results(
         tmp_path, monkeypatch,

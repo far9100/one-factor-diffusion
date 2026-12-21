@@ -63,7 +63,7 @@ PILOT_IDS = [
     "ddpm_dit_pixel_b2-ddim50-w1.0-s0", "ddpm_dit_pixel_b2-ddim50-w2.0-s0",
 ]
 
-# Phase 12 任務 3(c) 在先導目錄多了一個預算探針（DiT 的 4 倍），接在原本 20 格之後；前 20 個 id 與順序不動，
+# Phase 12 任務 3(c) 在先導目錄多了一個預算探針（DiT 的 4 倍），接在前 20 格之後；前 20 個 id 與順序不動，
 # 先導表的 20 列因此也不動（plan.md §6 的 Phase 12 段）。
 PHASE12_PROBE_IDS = ["ddpm_dit_pixel_b4-ddim50-w1.0-s0", "ddpm_dit_pixel_b4-ddim50-w2.0-s0"]
 
@@ -110,8 +110,8 @@ def test_budget_probe_variants_resolve_through_the_registry() -> None:
 
 
 def test_budget_probe_variants_build_the_network_of_their_base() -> None:
-    """`ddpm_dit_pixel_b2` 是 DiT（CHANGELOG 2026-09-17-05）：`build_network` 曾經比對名字本身，把它建成 U-Net，
-    讀 DiT 的 `_last.pt` 時才失敗；評估與取樣也走同一個函式，所以每個探針建出的網路都必須與基底同一種。"""
+    """`ddpm_dit_pixel_b2` 是 DiT（CHANGELOG 2026-09-17-05）：`build_network` 若比對名字本身會把它建成 U-Net，
+    到讀 DiT 的 `_last.pt` 時才失敗；評估與取樣也走同一個函式，所以每個探針建出的網路都必須與基底同一種。"""
     profile = smoke_profile()
     for name, variant in PILOT_VARIANTS.items():
         built = registry.build_network(name, registry.config_for(name, profile))

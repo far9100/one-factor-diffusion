@@ -90,7 +90,7 @@ def test_a_gan_step_grows_linearly_with_the_discriminator_steps(isolated, fake_t
 
 
 def test_the_r1_variant_counts_its_gradient_penalty(isolated, fake_train) -> None:
-    """F0 的 R1 對真實影像取梯度：數得出來，而且比基底多（原本的模組追蹤器在這裡會丟錯）。"""
+    """F0 的 R1 對真實影像取梯度：數得出來，而且比基底多（`FlopCounterMode` 的模組追蹤器在這裡會丟錯）。"""
     split = _split(fake_train)
     base, r1 = (
         train_cost.count_recipe_flops(train_cost.build_recipe(name, smoke_profile(), CPU, smoke=True), split, CPU)["gflops_per_step"]

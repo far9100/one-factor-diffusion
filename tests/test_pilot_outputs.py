@@ -161,7 +161,7 @@ TRAIN_SECONDS = {"ddpm_unet_pixel": 2000.0, "fm_unet_pixel": 2100.0, "ddpm_unet_
 
 
 def write_pilot_records(*, probe_tstr: dict | None = None) -> list[Cell]:
-    """一個完整的合成先導：20 格、訓練摘要、自編碼器與 judge。預算探針的網路讀 `ddpm_unet_pixel` 的速率以外的秒數不重要。"""
+    """一個完整的合成先導：矩陣的 22 格（20 格加 DiT 4× 探針兩格）、訓練摘要、自編碼器與 judge。預算探針的網路讀 `ddpm_unet_pixel` 的速率以外的秒數不重要。"""
     from genlab import registry
 
     samplers = {"ddpm_unet_pixel": "ddim", "fm_unet_pixel": "euler", "ddpm_unet_latent": "ddim", "ddpm_dit_pixel": "ddim"}

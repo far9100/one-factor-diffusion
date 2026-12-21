@@ -1,8 +1,8 @@
 # Phase 18 的 B：潛空間 DiT 的兩個對照——預算探針與 patch 2（plan.md §4.7 第 10 項 (b)、§4.8、§6）。
 """這一組測試守四件事。
 
-一、**變體建出來的是它說的那個網路**。三個名字的基底是潛空間的配方，其中兩個的基底是 Phase 17 的組合配方；登錄表原本
-對這種變體會報錯，或把 patch 重設成 1。patch 1 的潛空間 DiT 與像素 DiT 每一個權重的形狀都相同，所以這裡檢查的是
+一、**變體建出來的是它說的那個網路**。三個名字的基底是潛空間的配方，其中兩個的基底是 Phase 17 的組合配方；登錄表對這種變體
+不能報錯，也不能把 patch 重設成 1。patch 1 的潛空間 DiT 與像素 DiT 每一個權重的形狀都相同，所以這裡檢查的是
 形狀設定、token 數與參數量，不只是權重載不載得進去。
 
 二、**預算探針沒有「從頭訓練」這條路**。它接著別的網路的續跑點訓練；接不上就要停下來，而不是安靜地用自己的種子從頭跑
@@ -153,7 +153,7 @@ def test_the_variants_build_the_networks_they_name() -> None:
 
 
 def test_earlier_names_resolve_as_before() -> None:
-    """`config_for` 與 `build_network` 改了寫法；原本的名字得到的設定一個欄位都不能變。"""
+    """`config_for` 與 `build_network` 要認得 Phase 18 的變體；早先各期的名字得到的設定一個欄位都不能變。"""
     profile = cifar10_primary_profile()
     assert registry.config_for("ddpm_unet_pixel", profile) is profile
     assert registry.config_for("ddpm_dit_pixel", profile) is profile and registry.dit_config_for("ddpm_dit_pixel", profile) == profile.dit

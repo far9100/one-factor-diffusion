@@ -62,7 +62,7 @@ def test_unknown_model_is_rejected() -> None:
 def test_training_loss_is_the_former_construction_of_train_py() -> None:
     """Phase 10 把擴散的訓練損失從 `scripts/train.py` 搬進 `registry.training_loss_fn`。
 
-    同一個 generator 狀態下，像素 ε、速度、潛空間三種擴散模型與 VAE 的損失，都與原本的寫法逐位元相同：
+    同一個 generator 狀態下，像素 ε、速度、潛空間三種擴散模型與 VAE 的損失，都與手寫的組法（先 `drop_labels`、再呼叫各自的損失函式）逐位元相同：
     generator 的使用順序沒變，同一個種子的訓練軌跡就沒變，既有的 checkpoint 仍是這個程式訓練出來的。
     """
     from genlab.baselines.vae import negative_elbo_loss_fn

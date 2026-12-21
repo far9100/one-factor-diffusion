@@ -189,7 +189,7 @@ def test_cifar10_primary_dry_run_lists_the_recipes_of_its_matrix() -> None:
         assert "diagnostics" not in out and "sampler_check.py" not in out
     for model in models[-3:]:
         assert f"train_vae.py --model {model} " not in train and f"train_gan.py --model {model} " not in train
-    # Phase 13 的 12 格、Phase 14 的 24 格、Phase 15 的 18 格、Phase 16 的 102 格，加上 Phase 17 往後接的
+    # Phase 13 的 12 格、Phase 14 的 24 格、Phase 15 的 18 格、Phase 16 的 102 格，加上 Phase 17、18 往後接的
     from genlab.config import cifar10_primary_profile
     from genlab.matrix import build_cifar10_primary_matrix
 
