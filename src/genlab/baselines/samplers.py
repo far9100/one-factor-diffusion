@@ -53,7 +53,7 @@ def truncated_normal_from_uniform(u: Tensor, psi: float) -> Tensor:
 
 
 def unit_to_signed(x: Tensor) -> Tensor:
-    """[0, 1] → [−1, 1]。sigmoid 輸出的模型（VAE 的 λ、F0）在量化前經過這一步（§4.6）。
+    """[0, 1] → [−1, 1]。輸出落在 [0, 1] 的模型（VAE 的解碼器均值、F0 的 sigmoid）在量化前經過這一步（§4.6）。
 
     `to_uint8` 假設 [−1, 1]；把 [0, 1] 直接餵進去會得到半亮度、全部 ≥ 128 的影像，
     而且 `clip_fraction` 會是 0、沒有任何錯誤訊息。轉換放在 `generate_set` 的 `to_pixels`
@@ -65,7 +65,7 @@ def unit_to_signed(x: Tensor) -> Tensor:
 def prior_sampler(decode: Callable[[Tensor, Tensor], Tensor]):
     """`prior`：z = τ · ε，ε ~ N(0, I) 從 generator 抽，`decode(z, labels)` 一次（§4.6）。
 
-    `shape` 是 (n, *潛碼形狀)：VAE 是 (n, d_z)，C-link 是 (n, 4, 7, 7)；取樣器不需要知道
+    `shape` 是 (n, *潛碼形狀)：VAE 是 (n, d_z)，C-link 是自編碼器的潛碼（MNIST (n, 4, 7, 7)、CIFAR-10 主資料集 (n, 12, 8, 8)）；取樣器不需要知道
     自己在哪個空間，形狀由 `registry` 經 `generate_set` 的 `sample_shape` 傳進來。
     同一個 seed 在 τ = 0.5 與 τ = 1 抽到的是同一批 ε，影像逐張配對。
     """

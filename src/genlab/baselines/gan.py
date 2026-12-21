@@ -151,8 +151,8 @@ def fd_stability_statistics(fd_curve, null: dict | None = None) -> dict | None: 
     不是顯著性檢定：停住的生成器與沒有趨勢的震盪都會通過，所以只與 G-F(i)(ii) 一起才有意義。
     探針 null（`results/reference/probe_null.json`：參考集固定，每個假 epoch 獨立重抽 2,000 張真實影像）
     只記為抽樣雜訊的上界、不定門檻：實際探針的 z 與標籤只抽一次，跨 epoch 沒有抽樣雜訊，曲線只隨權重動。
-    資訊欄：B 的置換 p、null 的 B 中位數與 q95，以及 A = (max − min)/mean（2026-09-14 以前判定用的統計量；
-    它把全距除以水準，探針 FD 越低越大，會懲罰較好的種子）與 null 的 A。
+    資訊欄：B 的置換 p、null 的 B 中位數與 q95，以及 A = (max − min)/mean 與 null 的 A。A 不拿來判定：
+    它把全距除以水準，探針 FD 越低越大，會懲罰較好的種子。
     """
     if not fd_curve or len(fd_curve) < FD_STABILITY_WINDOW:
         return None

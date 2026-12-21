@@ -111,7 +111,7 @@ def ddim_sample(
     介面與 `ancestral_sample` 一致：`shape` 由呼叫端給定，因為取樣器不知道自己
     在像素還是潛空間（§4.6）；輸出不 clamp，量化統一在 `generate.py` 做一次。
 
-    `timesteps`（Phase 18）：不給時走 `ddim_timesteps` 的均勻子序列，行為與之前逐位元相同；給了就照它走
+    `timesteps`（Phase 18）：不給時走 `ddim_timesteps` 的均勻子序列（協定的 DDIM）；給了就照它走
     （嚴格遞減、長度等於 `steps`），取樣器 `ddimflow` 用它走 `flow_grid_timesteps` 的那一組。
     """
     n = labels.shape[0]

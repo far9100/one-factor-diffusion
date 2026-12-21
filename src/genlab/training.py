@@ -1,5 +1,5 @@
 # 擴散網路與 VAE 共用的訓練迴圈（plan.md §4.5）。
-"""一個訓練迴圈服務四個擴散模型，Phase 8 起也服務設定 E 的 VAE（§9 第 2 條）；GAN 走 `training_gan.py`。
+"""一個訓練迴圈服務每一個擴散網路與設定 E 的 VAE（§9 第 2 條）；GAN 走 `training_gan.py`。
 
 單一變因設計的前提就在這裡：基準、Flow Matching、潛空間、DiT 用的是同一份
 optimiser 設定、同一個訓練預算、同一套種子規則。如果每個模型各有一份訓練程式，
@@ -309,7 +309,7 @@ def train(
             loss.backward()
             # 梯度裁剪：擴散損失偶爾會因為抽到極端時間步而出現很大的梯度，
             # 不裁剪的話單一個 batch 就足以把權重推離收斂區。
-            # `None` 代表不裁（設定 E 的 VAE，§4.5）：它的損失是 784 個像素項的加總，
+            # `None` 代表不裁（設定 E 的 VAE，§4.5）：它的損失是每個像素項的加總（MNIST 784 項），
             # 裁到 1.0 會讓幾乎每一步都被裁，等於換了一個優化器。
             if config.grad_clip is not None:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)

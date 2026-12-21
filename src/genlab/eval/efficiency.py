@@ -65,7 +65,7 @@ def count_training_gflops(run: Callable[[], object]) -> float:
     所以一層 `Linear` 的一步是前向的 2 倍（權重的梯度；輸入不需要梯度時不算輸入的梯度），疊兩層時再加上
     第二層輸入的梯度——深的網路因此趨近前向的 3 倍。優化器、EMA 與梯度裁剪是逐元素運算，不在計數裡，
     與 `gflops_forward` 不數 GroupNorm 與激活函數是同一條慣例。模組追蹤器換成 `_GlobalOnlyTracker`（R1 的
-    `torch.autograd.grad` 與原本的追蹤器不相容），總數與 `FlopCounterMode` 原樣算出的相同。
+    `torch.autograd.grad` 與預設的追蹤器不相容），總數與 `FlopCounterMode` 用預設追蹤器算出的相同。
     """
     from torch.utils.flop_counter import FlopCounterMode
 

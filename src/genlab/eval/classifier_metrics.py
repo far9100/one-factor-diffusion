@@ -50,6 +50,7 @@ def train_classifier(
     scheduler = (
         torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs) if cosine_decay else None
     )
+    # 批次順序用自己的 generator，同樣由 `seed` 決定：同一個種子重訓，看到的資料順序也相同。
     generator = torch.Generator(device="cpu").manual_seed(seed)
 
     split = split.to(device)

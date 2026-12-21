@@ -17,7 +17,7 @@ from pathlib import Path
 
 
 # --------------------------------------------------------------------------------------
-# 資料集（§4.1；Phase 11 加 CIFAR-10）
+# 資料集（§4.1：MNIST 與 CIFAR-10）
 # --------------------------------------------------------------------------------------
 
 
@@ -261,7 +261,7 @@ class TrainConfig:
     betas: tuple[float, float] = (0.9, 0.999)
     weight_decay: float = 0.0
     # None 代表不裁剪。四個擴散網路一律裁 1.0；設定 E 的 VAE 把它設成 None（§4.5）：
-    # 負 ELBO 是 784 個像素項的加總、量級約 100 nats，裁到 1.0 會讓幾乎每一步都被裁，
+    # 負 ELBO 是每個像素項的加總（MNIST 784 項、量級約 100 nats），裁到 1.0 會讓幾乎每一步都被裁，
     # Adam 就變成了正規化梯度下降。
     grad_clip: float | None = 1.0
     ema_decay: float = 0.999
@@ -277,15 +277,15 @@ class AETrainConfig:
     `enforce_gate`：重建閘門（§5 Phase 3 任務 2）沒過時腳本以非零結束。Phase 11 的先導把它關掉，
     閘門的數字照樣寫進訓練摘要，由作者判定（plan.md §4.7 第 7 項）。
 
-    兩個門檻（pp）本來寫死在 `train_ae.py` 裡，Phase 13 搬到這裡：MNIST 的 1.0／0.5 是為「讀真實影像有 99 %
-    的 judge」寫的，CIFAR-10 的 judge 只有約 0.82，judge 那一項帶著 judge 自己的誤差（§4.9 Phase 13 第 3 點）。
+    兩個門檻（pp）放在設定裡而不是腳本裡，因為它們依資料集而異：MNIST 的 1.0／0.5 是為「讀真實影像有 99 %
+    的 judge」訂的，CIFAR-10 的 judge 只有約 0.82，judge 那一項帶著 judge 自己的誤差（§4.9 Phase 13 第 3 點）。
     `gate_judge_enforced` 因此可以單獨關掉：TSTR 那一項照擋，judge 那一項只記錄。
 
-    `grad_clip`：`None` 是既有行為（不裁剪），MNIST 與 Phase 11／12 的紀錄都是這樣訓練的。Phase 13 的第一次
-    執行在第 26 個 epoch 發散（損失 5.78 → 1.5e13、KL 3,385 → 17,070，重建 TSTR 掉到 0.3724），而 Phase 12
-    的同一份配方在第 22 個 epoch 也爆過一次（87.26）只是回復了——差別只有 GPU 的非確定性。擴散網路一直都用
-    `TrainConfig.grad_clip = 1.0`，自編碼器沒有裁剪是不一致而不是設計，所以 Phase 13 的 profile 補上同一個值
-    （作者 2026-09-22 核准）。目標函式（β_kl）、學習率與 epoch 數都不動。
+    `grad_clip`：預設 `None`（不裁剪），MNIST 與 Phase 11／12 的紀錄都是這樣訓練的，預設值不動才能重現它們。
+    CIFAR-10 主資料集的配方在實測中會偶發地發散（Phase 13 的一次執行在第 26 個 epoch 損失 5.78 → 1.5e13、
+    重建 TSTR 掉到 0.3724；Phase 12 的同一份配方在第 22 個 epoch 爆過一次後回復，差別只有 GPU 的非確定性）。
+    擴散網路一律用 `TrainConfig.grad_clip = 1.0`，自編碼器不裁剪是不一致而不是設計，所以主資料集的 profile
+    用同一個值（作者 2026-09-22 核准）。目標函式（β_kl）、學習率與 epoch 數都不動。
     """
 
     batch_size: int = 128
@@ -323,7 +323,7 @@ class VAEConfig:
     M2 式的條件：標籤以 10 個 one-hot 常數通道進編碼器、以 10 維嵌入接在 z 後面進解碼器。
     `likelihood` 是解碼器的似然、`data` 是似然看到的資料表示法，兩者成對：
     主設定是 `bernoulli` 配 `binarise`（每批動態二值化，Burda et al. 2016）；消融 E-lik 是
-    `cb`（continuous Bernoulli）配 `grey`（原始灰階；2026-09-14 之前的主設定，似然在恰為 0 的像素上無上界）、
+    `cb`（continuous Bernoulli）配 `grey`（原始灰階；似然在恰為 0 的像素上無上界，所以不當主設定）、
     `cb` 配 `dequantise`（整數像素加 U[0, 1) 再除以 256，Theis et al. 2016 §3.1）、
     `cb` 配 `warp`（f_γ(x) = γ + (1 − 2γ)x，Loaiza-Ganem & Cunningham 2019 §5.2；樣本以 f_γ⁻¹ 映回）、
     `gaussian` 配 `grey`（一個全域可學的 σ，Rybkin et al. 2021）。每個變體只換這一對。
@@ -454,9 +454,9 @@ class GMMConfig:
 class EvalConfig:
     """生成與評估的協定常數。
 
-    `generation_batch` 預設 250（plan.md 的第一版寫 1000，Phase 9 已把 §3.1 與 §4.6 改成 250）。原本的理由是記憶體：
+    `generation_batch` 預設 250（§3.1、§4.6）。第一個理由是記憶體：
     §2.1 禁用 `F.scaled_dot_product_attention`，注意力分數矩陣要顯式生成，
-    在 14×14 那一層形狀是 (B·heads, 196, 196)，有 guidance 時等效批次翻倍。
+    在 MNIST 的 14×14 那一層形狀是 (B·heads, 196, 196)（CIFAR-10 的 16×16 是 256 個位置），有 guidance 時等效批次翻倍。
 
     RTX 5070 上的實測（基準 U-Net、祖先取樣、w = 2）證實了記憶體的估計，
     也給出一個沒預期到的結論——大批次反而更慢：
@@ -566,7 +566,7 @@ class Profile:
 
     name: str = "default"
     smoke: bool = False
-    # Phase 11：資料集與先導的常數；MNIST 的預設值讓既有的每一個設定欄位原封不動
+    # 資料集與先導的常數；預設值是 MNIST，其他資料集由 `with_dataset_shapes` 換掉形狀
     data: DataConfig = field(default_factory=DataConfig)
     pilot: PilotConfig = field(default_factory=PilotConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
@@ -636,8 +636,8 @@ def smoke_profile() -> Profile:
             tstr_epochs=2,
             step_grid=(10,),
             # 必須等於 schedule 的 T：§4.6 規定祖先取樣走完全部 T 步，
-            # 而 `registry.diffusion_sampler` 會擋下不相符的格位。兩者原本是 10 對 50，
-            # 於是 `evaluate.py --smoke` 對任何祖先取樣的格位都直接失敗（見 `-61`）。
+            # 而 `registry.diffusion_sampler` 會擋下不相符的格位；兩者不一致時
+            # `evaluate.py --smoke` 對任何祖先取樣的格位都會直接失敗。
             ancestral_steps=50,
         ),
         # smoke 只跑一個 epoch，所以只可能有第 1 個快照；視覺化步數也跟著縮小。

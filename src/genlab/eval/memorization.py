@@ -12,7 +12,7 @@
 
 **這個指標會被 guidance 混淆，報告時必須一起講**（§4.7）：CFG 的 w 越大，樣本越往
 類別的典型樣貌收斂，而典型樣貌本來就坐在訓練集最密的地方。所以 §4.7 預期 `mem_rate` 隨 w 上升，
-原因與「抄襲」無關（Phase 6 實測它只升到 w = 2–3、w ≥ 5 反而下降，見 CHANGELOG `-72`）。
+原因與「抄襲」無關（Phase 6 在 MNIST 上實測它只升到 w = 2–3、w ≥ 5 反而下降，見 Phase 6 的 CHANGELOG 條目）。
 表格裡稱它為 train-set proximity rate 而不是記憶化率。
 """
 

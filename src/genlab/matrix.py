@@ -1,5 +1,5 @@
 # 實驗矩陣：MNIST 的 §6 主矩陣 153 格（Phase 8 之前的 108 格在前，Phase 9 的 6 格在最後）與消融格位、CIFAR-10 三個執行目錄的矩陣
-# （先導 22 格、研究 150 格、主資料集 156 格；`build_matrix()` 依工作目錄的標記分派）、cell id 的文法，以及全部推導種子。
+# （先導 22 格、研究 150 格、主資料集 301 格；`build_matrix()` 依工作目錄的標記分派）、cell id 的文法，以及全部推導種子。
 """每個 cell 的身分與它用到的種子。
 
 cell id 是整個專案的主鍵：檔名（`generated/{cell_id}.pt`、`results/cells/{cell_id}.json`）、
@@ -7,10 +7,9 @@ cell id 是整個專案的主鍵：檔名（`generated/{cell_id}.pt`、`results/
 而且不能有兩個不同的設定映到同一個 id——否則在「永不覆寫」的規則下，
 第二次執行會被靜默跳過並沿用第一次的數字。
 
-Phase 8 把文法從 `{model}-{sampler}{steps}-w{w}-s{seed}` 推廣成
-`{model}-{sampler}{steps}-{knob}{value}-s{seed}`（§4.8）：擴散模型的旋鈕是 guidance 權重 w，
-VAE 與 C-link 的是先驗溫度 tau，GAN 的是截斷閾值 psi。旋鈕由取樣器決定，不是自由欄位；
-108 個既有的 id 一字不變。
+文法是 `{model}-{sampler}{steps}-{knob}{value}-s{seed}`（§4.8）：擴散模型的旋鈕是 guidance 權重 w，
+VAE 與 C-link 的是先驗溫度 tau，GAN 的是截斷閾值 psi。旋鈕由取樣器決定，不是自由欄位。
+擴散格位的 id 因此就是 `{model}-{sampler}{steps}-w{w}-s{seed}`，MNIST 矩陣最早的 108 個 id 都是這個形狀。
 """
 
 from __future__ import annotations
@@ -30,9 +29,9 @@ DIFFUSION_MODELS = ("ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent", "ddp
 PHASE8_MODELS = ("cvae_bern_pixel", "cgan_sn_pixel", "cgan_mlp2014_pixel", "ae_prior_latent")
 MODELS = DIFFUSION_MODELS + PHASE8_MODELS
 
-# `heun` 與 `midpoint` 是 Phase 17 加的（§4.6）：Flow Matching 權重上的兩個二階積分器，每步呼叫網路兩次。
+# `heun` 與 `midpoint`（Phase 17，§4.6）：Flow Matching 權重上的兩個二階積分器，每步呼叫網路兩次。
 # `midpoint` 是 `heun` 的備案（作者 2026-10-06 核准）：Heun 最後一步在 t = 1 的修正會留下雜訊，中點法不碰 t = 1。
-# Phase 18 再加基準（ε）權重上的三個（§4.6）：`ddimmid` 是 DDIM 的二階對應，`ddimflow` 是 DDIM 走 Flow Matching 的
+# 另有基準（ε）權重上的三個（Phase 18，§4.6）：`ddimmid` 是 DDIM 的二階對應，`ddimflow` 是 DDIM 走 Flow Matching 的
 # 訊雜比格點，`midflow` 是那組格點上的中點法。名字只有字母，cell id 的文法才切得開（`ddimmid5` 是 ddimmid、5 步）。
 DIFFUSION_SAMPLERS = ("ancestral", "ddim", "euler", "heun", "midpoint", "ddimmid", "ddimflow", "midflow")
 # 每步的網路呼叫次數（§4.6 的 NFE 公式）；沒列的取樣器是一次。`Cell.nfe` 是全專案 NFE 的唯一來源。
@@ -149,8 +148,8 @@ VARIANTS: dict[str, Variant] = {
     "cvae_bern_pixel_beta2": _v("cvae_bern_pixel", "vae", ("beta", 2.0)),
     "cvae_bern_pixel_beta4": _v("cvae_bern_pixel", "vae", ("beta", 4.0)),
     # E-lik：似然與資料表示法成對地換（Loaiza-Ganem & Cunningham 2019；Theis et al. 2016；Rybkin et al. 2021）。
-    # `cvae_cb_pixel` 是 2026-09-14 之前的主設定（continuous Bernoulli 配灰階），閘門 G-E(iii) 未過之後降為消融；
-    # 名字不加基底前綴，它三個種子的 checkpoint、訓練摘要與格位紀錄原封不動地搬到消融目錄（CHANGELOG 2026-09-14-12）。
+    # `cvae_cb_pixel`（continuous Bernoulli 配灰階）沒過閘門 G-E(iii)，所以不當主設定、列在消融；名字不加基底前綴，
+    # 因為它三個種子的 checkpoint、訓練摘要與格位紀錄都以這個名字存在消融目錄（CHANGELOG 2026-09-14-12）。
     "cvae_cb_pixel": _v("cvae_bern_pixel", "vae", ("likelihood", "cb"), ("data", "grey")),
     "cvae_bern_pixel_cbdeq": _v("cvae_bern_pixel", "vae", ("likelihood", "cb"), ("data", "dequantise")),
     "cvae_bern_pixel_cbwarp": _v("cvae_bern_pixel", "vae", ("likelihood", "cb"), ("data", "warp")),
@@ -247,8 +246,9 @@ def format_knob_value(value: float) -> str:
     在「永不覆寫」的規則下，那會讓 w = 2.125 的執行被當成 w = 2.12 而靜默跳過，
     然後繼承另一格的數字。所以這裡拒絕任何兩位小數表示不了的值。
 
-    允許第二位小數是 Phase 8 才加的：`tau_grid` 的 0.85 一位小數印不出來，而它是
-    §4.9 的 protocol constant。一位小數優先，所以 Phase 6 的 108 個 id 一字不變。
+    允許第二位小數，是因為 `tau_grid` 的 0.85 一位小數印不出來，而它是
+    §4.9 的 protocol constant。一位小數優先，所以一位就夠的值（例如 w = 2）仍印成 `2.0` 而不是 `2.00`，
+    與 MNIST 矩陣既有的 id 一致。
     """
     if math.isinf(value) and value > 0:
         return "inf"
@@ -262,7 +262,7 @@ def format_knob_value(value: float) -> str:
     )
 
 
-# 舊名字保留：w 就是旋鈕的一種。
+# 別名：w 就是旋鈕的一種，以 w 為名的呼叫點沿用它。
 format_w = format_knob_value
 
 
@@ -436,8 +436,8 @@ def gen_seed(model: str, train_seed: int) -> int:
     步數圖想看的正是同一條軌跡隨 N 收斂。如果每個步數點各自抽一批獨立的 x_T，
     點與點之間的差異就混進了與 FD 有限樣本地板同量級的蒙地卡羅噪音，
     而 guidance 圖的誤差棒只含訓練種子的散布，吸收不了這一項。
-    改成每個訓練網路一批雜訊，整組曲線就變成配對比較，而且不花任何額外成本。
-    Phase 8 的 τ 與 ψ 曲線同理：同一批 ε 乘不同的 τ、同一批 u 反解到不同的 ψ（§4.6）。
+    每個訓練網路只用一批雜訊，整組曲線就變成配對比較，而且不花任何額外成本。
+    τ 與 ψ 曲線同理：同一批 ε 乘不同的 τ、同一批 u 反解到不同的 ψ（§4.6）。
     """
     return derive_seed(f"gen|{model}|s{train_seed}")
 
@@ -723,7 +723,7 @@ def build_main_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
 
 
 def build_ablation_matrix(evaluation: EvalConfig | None = None) -> list[Cell]:
-    """§6 的 72 個消融格位：每個變體在旋鈕主值與一個銳利化點各一格；E-lik 的五列改為 τ = 1 的 prior 與 gmm、三個種子各一格，C-cov 三個種子，F0 系只在主值。
+    """§6 的 72 個消融格位：每個變體在旋鈕主值與一個銳利化點各一格；E-lik 的五列則是 τ = 1 的 prior 與 gmm、三個種子各一格，C-cov 三個種子，F0 系只在主值。
 
     它們寫到 `results/phase8/ablation/`，不進主表、F1 到 F10 與等效 w 表。
     CIFAR-10 沒有消融格位（plan.md §6），在三個 CIFAR-10 的執行目錄裡都回傳空清單。

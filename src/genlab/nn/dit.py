@@ -1,5 +1,5 @@
 # DiT：把 U-Net 換成 Transformer 骨幹（plan.md §4.4，軸向 D）。
-"""同一個目標、同一個取樣器、同一個操作空間，只換掉「用什麼網路預測 ε」。
+"""同一個目標、同一個取樣器、同一個操作空間，只換掉「用什麼網路做預測」。
 
 U-Net 的歸納偏置是**局部性**：卷積核只看鄰近的像素，長距離的關係要靠堆疊層數與
 下採樣慢慢累積。Transformer 反過來——把影像切成 patch 當作 token，第一層的自注意力
@@ -21,8 +21,8 @@ gate 的投影零初始化，所以**初始化時每個 block 都是恆等映射
 LayerNorm 不帶 affine 參數（`elementwise_affine=False`）：scale 與 shift 由 adaLN 提供，
 再留一組可學的 affine 等於同一件事有兩個來源，兩者會互相抵銷得莫名其妙。
 
-網路只預測 ε、沒有學習變異數的頭（§4.4），所以損失與基準**逐字相同**——
-這正是「只換骨幹」的意思。
+網路只輸出一個與輸入同形狀的預測（ε 或速度，依訓練目標）、沒有學習變異數的頭（§4.4），
+所以損失與同目標的 U-Net 設定**逐字相同**——這正是「只換骨幹」的意思。
 """
 
 from __future__ import annotations
@@ -82,7 +82,8 @@ class Attention(nn.Module):
     介面與職責都不同，硬要共用會讓兩邊都多出用不到的分支。
 
     這裡同樣不呼叫 `F.scaled_dot_product_attention`（§2.1），
-    所以 (B, heads, L, L) 的分數矩陣是實體張量；MNIST 的 L = 196 時每個頭是 196²（CIFAR-10 的 L 是 256）。
+    所以 (B, heads, L, L) 的分數矩陣是實體張量；像素 DiT 在 MNIST 的 L = 196 時每個頭是 196²（CIFAR-10 的 L 是 256），
+    潛空間 DiT 的 L 是潛碼的 patch 數，小得多。
     """
 
     def __init__(self, dim: int, num_heads: int) -> None:

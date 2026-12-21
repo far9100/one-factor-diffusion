@@ -65,7 +65,7 @@ from genlab.utils import derive_seed, seed_everything
 class BatchCycler:
     """無窮的批次來源：每輪重新排列，不足一批的尾巴丟掉，(order, cursor) 可存可還原。
 
-    `training.py` 的 `iter_batches` 是一個 epoch 一個迭代器；GAN 的 epoch 以 G 更新數定義，
+    `data.iter_batches` 是一個 epoch 一個迭代器；GAN 的 epoch 以 G 更新數定義，
     與資料的一輪不對齊（n_dis = 2 時一個 epoch 是兩輪），所以這裡要一個跨輪的游標。
     """
 
@@ -333,6 +333,7 @@ def train_gan(
                 real, labels = cycler.next()
                 real = real.to(device, non_blocking=True)
                 labels = labels.to(device, non_blocking=True)
+                # D 步只更新 D：生成影像不需要對 G 的梯度，在 no_grad 下產生可以省掉 G 的計算圖。
                 with torch.no_grad():
                     fake = generator(sample_z(labels.shape[0], config, noise_gen, device), labels)
                 real_in = discriminator_input(real, generator)

@@ -3,13 +3,13 @@
 p(y) = 1/10、p(z) = N(0, I)、解碼器 p(x | y, z)、編碼器 q(z | x, y)。
 
 網路只負責形狀：編碼器把影像與 10 個 one-hot 常數通道一起卷成 (μ, log σ²)，
-解碼器把 [z ⊕ Embedding(y)] 放大回影像大小（MNIST 28×28、Phase 11 的 CIFAR-10 3×32×32）的 **logits** ℓ。似然（Bernoulli、continuous Bernoulli、
+解碼器把 [z ⊕ Embedding(y)] 放大回影像大小（MNIST 28×28、CIFAR-10 3×32×32）的 **logits** ℓ。似然（Bernoulli、continuous Bernoulli、
 高斯）與資料表示法（動態二值化、灰階、去量化、扭曲）全在 `baselines/vae.py`，因為它們是
 「怎麼給這些 logits 打分」，不是網路的一部分——主設定與 E-lik 的消融變體共用同一個網路、
 只換似然與資料那一對，正是這個分工的用意。
 
 生成影像是解碼器的均值、不抽樣（§4.4）：`decode` 對 Bernoulli 與高斯回 σ(ℓ)，對 continuous Bernoulli 回
-μ(λ) = 1/(1 − e^{−ℓ}) − 1/ℓ（Loaiza-Ganem & Cunningham 2019 Eq. 8；λ 本身不是均值，CHANGELOG 2026-09-14-26 之前存的是 λ）。
+μ(λ) = 1/(1 − e^{−ℓ}) − 1/ℓ（Loaiza-Ganem & Cunningham 2019 Eq. 8）：λ 本身不是 CB 的均值，拿它成像畫的就不是模型的預測。
 `decode_logits` 回 ℓ 給似然用——似然在 logits 上算才不會在 λ 貼近 0／1 時失去精度。
 扭曲變體的均值活在 f_γ 的值域裡，`decode` 用 f_γ⁻¹ 映回原始的 [0, 1]。
 
@@ -168,8 +168,8 @@ class CVAE(nn.Module):
         """解碼器均值：生成影像與閘門的重建都用它（§4.4），`to_pixels` 再映到 [-1, 1]。
 
         Bernoulli 與高斯的均值是 σ(ℓ)；continuous Bernoulli 的均值不是 λ = σ(ℓ) 而是 μ(λ)
-        （Loaiza-Ganem & Cunningham 2019 Eq. 8；論文的圖展示的是 λ 本身）。2026-09-14-26 以前 CB 存的是 λ，
-        扭曲變體又對 λ 做 f_γ⁻¹，把影像夾成近乎二值。扭曲變體的似然在 f_γ(x) = γ + (1 − 2γ)x 上打分，
+        （Loaiza-Ganem & Cunningham 2019 Eq. 8；論文的圖展示的是 λ 本身）。以 λ 成像時，扭曲變體再對 λ 做 f_γ⁻¹
+        會把影像夾成近乎二值（CHANGELOG `2026-09-14-26`）。扭曲變體的似然在 f_γ(x) = γ + (1 − 2γ)x 上打分，
         均值也活在那裡，這裡用 f_γ⁻¹ 映回原始的 [0, 1]；不在這裡夾，超出的部分交給 §4.6 唯一的 clamp，
         `clip_fraction` 才看得到。
         """

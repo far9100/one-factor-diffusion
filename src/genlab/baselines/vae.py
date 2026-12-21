@@ -16,7 +16,8 @@ Bernoulli 的 x log λ + (1 − x) log(1 − λ) 漏了正規化常數 C(λ) = 2
 兩個分支都用 `torch.where` 的「雙重 where」寫法，未被選中的分支在任何 ℓ 上都有限，梯度才不會帶進 NaN。
 **它在有原子的資料上沒有上界**：x = 0 且 λ → 0 時 log p(0 | λ) = log C(λ) + log(1 − λ) ≈ log|ℓ| → ∞
 （Loaiza-Ganem & Cunningham 2019 Prop. 3 之後的討論；Theis et al. 2016 §3.1）。MNIST 有八成像素恰為 0，
-2026-09-14 的主設定因此把 logits 推到約 2 × 10⁴、ELBO 到正六千 nats，聚合後驗偏離先驗（CHANGELOG 2026-09-14-10、-12）。
+實測中 CB 配灰階的訓練因此把 logits 推到約 2 × 10⁴、ELBO 到正六千 nats，聚合後驗偏離先驗（CHANGELOG 2026-09-14-10、-12），
+這也是主設定改用 Bernoulli 配二值化的原因。
 消融裡的兩個對策：去量化 (x_int + u) / 256（Theis et al. 2016 §3.1）與 CB 論文 §5.2 的扭曲 f_γ(x) = γ + (1 − 2γ)x。
 
 **ELBO 與 IWAE**（Kingma & Welling 2014；Burda et al. 2016）。ELBO 用解析 KL；

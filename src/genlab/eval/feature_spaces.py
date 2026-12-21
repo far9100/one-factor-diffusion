@@ -6,7 +6,7 @@
 
 - `judge_s1`：judge 的架構與配方，只換種子——同一份配方再訓練一次，空間會動多少；
 - `judge_f64`：judge 的配方與種子，只把特徵層改成 64 維——特徵維度本身的影響；
-- `ae_s1`：`train_ae.py --train-seed 1` 的自編碼器，編碼器的後驗均值攤平成 196 維。軸向 C 與 C-link
+- `ae_s1`：`train_ae.py --train-seed 1` 的自編碼器，編碼器的後驗均值攤平（MNIST 是 4·7·7 = 196 維）。軸向 C 與 C-link
   是經 `ae_s0` 的解碼器產生影像的，在 `ae_s0` 的空間裡量它們等於讓考生自己出題，所以這裡用另一個種子；
 - `pixel_pca`：真實訓練集像素的前 128 個主成分，不經任何學習。density 在這裡是否仍然獎勵模糊，
   是判斷「VAE 的 density 次序是 judge 的性質」的關鍵對照。
@@ -95,7 +95,7 @@ def classifier_config(name: str, profile: Profile) -> ClassifierConfig:
 
 
 class EncoderSpace(nn.Module):
-    """自編碼器編碼器的後驗均值，攤平成 (N, z_ch·7·7)。
+    """自編碼器編碼器的後驗均值，攤平成 (N, z_ch·s·s)，s 是影像邊長的四分之一（MNIST 7）。
 
     取均值而不是後驗樣本：特徵空間必須是決定性的，同一批影像重算要得到同一個 FD——judge 取 dropout 之前的
     特徵也是同一個理由。不乘 `scale_factor`：FD 與 PRDC 只在同一個空間之內比，整體縮放不改變任何次序。
@@ -113,7 +113,7 @@ class EncoderSpace(nn.Module):
 
 
 class PixelPCASpace(nn.Module):
-    """像素（[-1, 1] 攤平成 784 維）減去訓練集均值後投影到前 k 個主成分上，全程 float64。"""
+    """像素（[-1, 1] 攤平，MNIST 是 784 維）減去訓練集均值後投影到前 k 個主成分上，全程 float64。"""
 
     def __init__(self, mean: Tensor, components: Tensor) -> None:
         super().__init__()

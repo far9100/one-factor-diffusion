@@ -6,6 +6,8 @@
 
 ## 2026-12-21
 
+- `2026-12-21-02` refactor — 註解整理，任務 1（`src/genlab/`）：27 個檔只改 `#` 註解與 docstring，約 75 處。註解裡的開發經過（「原本寫在…」「第一版寫…」「修正前…」）改寫成現在為什麼這樣設計，需要追溯的保留 CHANGELOG 編號；同時服務 MNIST 與 CIFAR-10 的類別不再只寫 MNIST 的形狀（例如自編碼器的「28×28 → 7×7」改成四分之一邊長，兩個資料集都列）；改正過時的數目與名稱（`matrix.py` 的主資料集 156 格改為 301、`iter_batches` 在 `data.py`、DiT 也預測速度）；補三處關鍵步驟的理由。驗證：每個檔去掉 docstring 後的語法樹與 `bb8c05b` 相同，沒有任何程式碼或印出的字串改變；測試 873 通過。
+
 - `2026-12-21-01` plan — 期末盤點後的整理，依作者 2026-12-21 的指示；沒有動程式、結果與 GPU。**分支**：`main` 由 v1.3 快轉到本 commit（`cifar10-pilot` 的 Phase 11–18 共 73 個 commit，快轉、沒有合併 commit），本機 tag `final-report-2026-12` 標出期末報告引用的版本；`cifar10-pilot` 保留，`pyproject.toml` 的版本不動，所以這個 tag 不是版本號。**兩個未追蹤的檔案**：`AGENTS.md`（作者 2026-10-22 建立，內文與 `CLAUDE.md` 逐字相同，給讀那個檔名的代理工具）納入版控；`plan_phase12_amendments.md`（Phase 12 的修訂包，已在 `2026-09-18-01` 併入 `plan.md`）移到倉庫外的 `D:\genlab_notes\`，沒有刪除。`plan.md` 三處跟著改：§2.2 第 9 條與 §3.2 的佈局加上 `AGENTS.md`，Phase 11 的「`main` stays at v1.3」改寫成到本日為止。
 
 ## 2026-10-07

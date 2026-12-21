@@ -98,6 +98,7 @@ def generate_set(
         chunk_labels = labels[start : start + batch_size]
         shape = (chunk_labels.shape[0], *sample_shape)
 
+        # 前後各 synchronize 一次：CUDA 核心是非同步啟動的，不同步的話碼錶量到的只是送出工作的時間。
         if device.type == "cuda":
             torch.cuda.synchronize()
         t0 = time.perf_counter()
@@ -131,7 +132,7 @@ def generated_root(smoke: bool) -> Path:
     `ddpm_unet_pixel-ddim10-w2.0-s0` 與 `fm_unet_pixel-euler10-w2.0-s0`——
     兩個都是真實的矩陣格位。共用一個目錄的話，隨手一次 `--smoke` 會把 10,000 張
     正式影像換成 100 張，而且**不會有任何錯誤訊息**：結果 JSON 受保護（smoke 不寫），
-    所以表格仍然正確，只有 V1／V2／V12 會安靜地改用那 100 張（見 `-61`）。
+    所以表格仍然正確，只有 V1／V2／V12 會安靜地改用那 100 張。
 
     放在這裡而不是某一支腳本裡：`evaluate.py` 要用它決定寫到哪，
     `run_matrix.py` 要用它決定去哪裡看有沒有生成集合，兩邊必須是同一個答案。
@@ -160,7 +161,7 @@ def save_generated(
     guidance 組合被修好了。§2.4 第 3 條要求連影像一起刪除，而這個欄位是第二道防線——
     只刪了 JSON 卻留著舊影像時，執行器能看出這批影像是舊程式產生的（§2.3 第 1 條）。
 
-    `extra` 是 Phase 8 加的自由欄位（旋鈕、是否條件生成、事後密度的擬合紀錄），
+    `extra` 是自由欄位（旋鈕、是否條件生成、事後密度的擬合紀錄），
     只進 sidecar（不入版控），不進 cell JSON 的 schema。
     """
     if images.dtype != torch.uint8:

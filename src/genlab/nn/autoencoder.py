@@ -30,7 +30,7 @@ class ResidualBlock(nn.Module):
 
     與 `nn/blocks.py` 的同名類別**不是**同一個東西：那一個必須吃一個條件向量
     （時間步加類別），而自編碼器沒有任何條件——它只是壓縮與還原，不知道也不需要
-    知道現在是第幾步或這是哪個數字。硬把 cond_dim = 0 塞進去只會多一個永遠是零的
+    知道現在是第幾步或這是哪個類別。硬把 cond_dim = 0 塞進去只會多一個永遠是零的
     線性層，並且讓「這個區塊到底吃不吃條件」變成要看呼叫端才知道的事。
     """
 
@@ -48,9 +48,9 @@ class ResidualBlock(nn.Module):
 
 
 class Encoder(nn.Module):
-    """28×28 → 7×7，最後輸出 μ 與 log σ²（§4.4）。
+    """影像邊長 → 四分之一邊長（MNIST 28 → 7、CIFAR-10 32 → 8），最後輸出 μ 與 log σ²（§4.4）。
 
-    三個階段：第一個維持 28×28，之後兩個各用 stride-2 卷積把邊長減半。
+    三個階段：第一個維持輸入的邊長，之後兩個各用 stride-2 卷積把邊長減半。
     每個階段之後接 GroupNorm + SiLU 與一個殘差區塊。
     """
 
@@ -79,7 +79,7 @@ class Encoder(nn.Module):
 
 
 class Decoder(nn.Module):
-    """7×7 → 28×28，鏡像編碼器。
+    """四分之一邊長 → 影像邊長（MNIST 7 → 28、CIFAR-10 8 → 32），鏡像編碼器。
 
     最後一層是**線性**的（沒有 tanh）：損失是對已經落在 [-1, 1] 的目標做 MSE，
     加 tanh 只會在飽和區把梯度壓掉，而值域本來就由損失自己拉住（§4.4）。
@@ -97,7 +97,7 @@ class Decoder(nn.Module):
             blocks.append(nn.SiLU())
             if index + 1 < len(channels):
                 # 最近鄰放大再卷積，與 U-Net 的上採樣同一個作法（§4.4）：
-                # 轉置卷積會留下棋盤格紋路，而那在 28×28 上特別明顯。
+                # 轉置卷積會留下棋盤格紋路，而那在這麼小的影像上特別明顯。
                 blocks.append(_UpsampleConv(ch, channels[index + 1]))
         self.blocks = nn.Sequential(*blocks)
         self.to_image = nn.Conv2d(channels[-1], config.in_channels, kernel_size=3, padding=1)

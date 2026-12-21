@@ -14,7 +14,7 @@
 
 3. **不經過 DataLoader。** MNIST 只有 47 MB（CIFAR-10 的訓練集是 154 MB），整個 split 常駐記憶體即可。Windows 上
    worker 是 spawn 而非 fork，`num_workers > 0` 每個 epoch 都要重啟行程；每個網路幾十到
-   上百個 epoch 下累積開銷可觀，而且多一個再現性表面。這裡改用由訓練種子推導的
+   上百個 epoch 下累積開銷可觀，而且多一個再現性表面。這裡用由訓練種子推導的
    permutation 直接切批次（plan.md §0.4 的沉默處決定）。
 """
 
@@ -77,7 +77,7 @@ class Split:
 def from_uint8(images: Tensor) -> Tensor:
     """uint8 的 0..255 映到 float32 的 [-1, 1]。
 
-    真實 MNIST 本來就是 uint8，所以這條路徑同時服務真實資料與生成資料——
+    真實資料（MNIST 與 CIFAR-10）本來就是 uint8，所以這條路徑同時服務真實資料與生成資料——
     這正是重點：兩邊必須經過同一個映射，否則量化差異會混進指標裡。
     """
     if images.dtype != torch.uint8:

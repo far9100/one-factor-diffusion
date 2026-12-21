@@ -1,12 +1,11 @@
 # 模型登錄表（plan.md §3.2、§4.8）：每個模型怎麼建、從哪個 checkpoint 載、在哪個空間取樣、用哪個取樣器、怎麼變成像素。
 """腳本問「這個模型是什麼」的唯一地方。
 
-Phase 7 之前，`train.py`、`evaluate.py`、`run_matrix.py`、`figures.py`、`model_report.py`、
-`sample.py` 各自用 `if model == "ddpm_dit_pixel"` 之類的分支決定建哪個網路、要不要自編碼器、
-走哪個取樣器——四個模型還撐得住，Phase 8 再加四個家族與二十幾個變體就撐不住了：
-每加一個模型要改六個地方，漏一個就是一支腳本安靜地把 VAE 當成 U-Net 建起來。
+訓練、評估、跑矩陣、畫圖與取樣的腳本都要知道同一組事：建哪個網路、要不要自編碼器、走哪個取樣器。
+若每支腳本各自用 `if model == ...` 分支判斷，每加一個模型或變體就要改好幾個地方，漏一個就是
+一支腳本安靜地把 VAE 當成 U-Net 建起來。
 
-這份表把那些分支收成一個 `ModelSpec`：家族、目標、空間、建構函式、checkpoint 的命名、
+所以這份表把那些判斷收成一個 `ModelSpec`：家族、目標、空間、建構函式、checkpoint 的命名、
 取樣形狀、像素轉換（§4.6 的 `to_pixels`）、允許的取樣器、旋鈕、協定取樣器與視覺化取樣器。
 變體（§6 的消融）由 `matrix.VARIANTS` 對回基底模型，`config_for` 把它覆寫的那一個欄位
 套進 profile，所以變體的 cell JSON 的 `metadata.config` 就是它實際跑的設定。
@@ -210,7 +209,7 @@ def config_for(name: str, profile: Profile) -> Profile:
 
 
 def checkpoint_path(name: str, train_seed: int, smoke: bool) -> Path:
-    """`checkpoints/{prefix}{stem}_s{seed}.pt`。smoke 的 checkpoint 與正式的分開（`-09`）。"""
+    """`checkpoints/{prefix}{stem}_s{seed}.pt`。smoke 的 checkpoint 另加前綴，冒煙才不會覆寫正式的權重。"""
     s = spec(name)
     seed = train_seed if s.checkpoint_seed is None else s.checkpoint_seed
     prefix = "smoke_" if smoke else ""
@@ -262,7 +261,7 @@ def build_network(name: str, profile: Profile) -> nn.Module:
     """依 profile 建網路（不載權重）。`profile` 應是 `config_for(name, ...)` 的結果。
 
     擴散模型照 §4.4：像素 U-Net、潛空間 U-Net（只換進出通道）、DiT。
-    設定 E／F 的網路是 Phase 8 任務 2 與 3 加入的；沒有自己網路的模型（C-link 讀自編碼器）在這裡明說，而不是建錯的東西。
+    VAE 與 GAN 家族建各自的網路；沒有自己網路的模型（C-link 讀自編碼器）在這裡明說，而不是建錯的東西。
     """
     s = spec(name)
     if s.family == "diffusion":
@@ -277,11 +276,11 @@ def build_network(name: str, profile: Profile) -> nn.Module:
             return UNet(replace(profile.unet, in_channels=z, out_channels=z))
         return UNet(profile.unet)
     if s.family == "vae":
-        from genlab.nn import vae as vae_module  # Phase 8 任務 2
+        from genlab.nn import vae as vae_module
 
         return vae_module.CVAE(profile.vae)
     if s.family == "gan":
-        from genlab.nn import gan as gan_module  # Phase 8 任務 3
+        from genlab.nn import gan as gan_module
 
         return gan_module.build_generator(gan_config_for(name, profile))
     raise ValueError(f"{name!r}（家族 {s.family}）沒有自己的網路；C-link 讀自編碼器")
@@ -298,8 +297,8 @@ def training_loss_fn(
     編碼成後驗樣本再算損失（`latent_loss_fn`，§4.4 的 on the fly）：ε 模型是 `ddpm_loss`，Phase 17 的速度模型是 `flow_loss`。VAE 是負 ELBO。GAN 家族走自己的迴圈
     （`training_gan.train_gan`），沒有單一的損失函式，這裡明白拒絕。
 
-    原本寫在 `scripts/train.py` 的 `main()` 裡；Phase 10 的 `scripts/train_cost.py` 要用同一個損失量訓練成本，
-    所以搬到登錄表，兩支腳本問同一個地方（§2.2 第 4 條）。generator 的使用順序與原本相同，同一個種子的軌跡不變。
+    放在登錄表而不是訓練腳本裡：`scripts/train.py` 與量訓練成本的 `scripts/train_cost.py` 必須用同一個損失，
+    兩支腳本問同一個地方（§2.2 第 4 條）。generator 的使用順序是固定的，同一個種子的訓練軌跡才可重現。
     """
     s = spec(name)
     if s.family == "vae":
@@ -380,7 +379,7 @@ def load_trained(
 
 def sample_shape(loaded: LoadedModel) -> tuple[int, ...]:
     """取樣器工作的單張形狀：像素擴散是資料集的 (C, H, W)（MNIST (1, 28, 28)、CIFAR-10 (3, 32, 32)）、
-    潛空間是自編碼器的潛碼（MNIST (4, 7, 7)）、VAE (d_z,)、GAN (z_dim,)。"""
+    潛空間是自編碼器的潛碼（MNIST (4, 7, 7)、CIFAR-10 主資料集 (12, 8, 8)）、VAE (d_z,)、GAN (z_dim,)。"""
     s, p = loaded.spec, loaded.profile
     if s.family == "diffusion":
         return loaded.wrapper.latent_shape if s.space == "latent" else p.data.image_shape
@@ -404,7 +403,7 @@ def pixel_transform(loaded: LoadedModel) -> Callable[[Tensor], Tensor] | None:
 
 
 def diffusion_sampler(cell: Cell, model, schedule: NoiseSchedule):
-    """擴散取樣器（Phase 17 起五個，Phase 18 起八個）包成 `generate.SamplerFn` 的形狀（原 `evaluate.build_sampler`）。
+    """八個擴散取樣器包成 `generate.SamplerFn` 的形狀。
 
     `ancestral_sample` 與 `ddim_sample` 都多了 `model` 與 `schedule` 兩個位置引數，
     DDIM 還多一個必填的 `steps`，所以都不能直接當 `SamplerFn` 用。閉包把它們補上。

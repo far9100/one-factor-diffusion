@@ -87,7 +87,7 @@ def memorization_metrics(
     同一個種子（`memorization_split_seed()`），所以數值必然一致。
 
     `nearest` 只有旋鈕主值且 `train_seed = 0` 的格位才記（§4.7 第 4 項）——
-    擴散矩陣 11 格，Phase 8 再加 7 格，正好是 V12 要畫的那些。
+    在 MNIST 主矩陣裡是擴散 11 格加 VAE／GAN 家族 7 格，正好是 V12 要畫的那些。
     """
     cfg = profile.evaluation
     calibration = calibrate(
@@ -133,8 +133,8 @@ def build_cell_report(
     """
     # `end_timestamp` 在這裡重蓋，不沿用傳進來的：呼叫端的 `metadata_block` 是在
     # `evaluate_generated_set` 的引數裡建好的，Python 先算引數再呼叫，那個時間戳因此
-    # 落在 TSTR／FD／PRDC／記憶化**之前**——Phase 6 的 108 格就這樣把每格約 40 秒的
-    # 評估記成 0 秒（`-72`）。報告組裝的這一刻才是這一格真正結束的時間。
+    # 落在 TSTR／FD／PRDC／記憶化**之前**，沿用它會把每格約 40 秒的評估記成 0 秒。
+    # 報告組裝的這一刻才是這一格真正結束的時間。
     metadata = {**metadata, "end_timestamp": utc_timestamp()}
     return {
         "cell_id": cell.cell_id,
