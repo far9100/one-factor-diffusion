@@ -143,7 +143,7 @@ markers = ["smoke: 端到端冒煙測試，比單元測試慢"]
 .
 ├── plan.md  CLAUDE.md  AGENTS.md  CHANGELOG.md  README.md
 ├── plan-vae-gan.md        # the Phase 8 proposal, a dated record with its interpretation; this file stays normative
-├── IMPLEMENTATION.md      # code walkthrough as of v1.0 (Phase 7), with one addendum for Phases 8 to 10 and one for each of Phases 11 to 18
+├── IMPLEMENTATION.md      # code walkthrough of the current code, both datasets in the body, with a closing chapter listing what each phase added (rewritten 2026-12-21; until then the v1.0 walkthrough with per-phase addenda)
 ├── pyproject.toml  uv.lock  .python-version  .gitignore
 ├── src/genlab/
 │   ├── config.py          # dataclasses (UNetConfig, DiTConfig, AEConfig, ClassifierConfig, TrainConfig, EvalConfig, VAEConfig, GANConfig, ...), smoke profile

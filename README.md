@@ -338,7 +338,7 @@ bash scripts/reproduce.sh --dry-run
 | 所有的圖與說明 | `figures/index.html` |
 | 設計、協定常數、實驗矩陣、各 phase 的驗收條件（規範文件） | `plan.md` |
 | Phase 8 的提案：查證、成本、作者的決定 | `plan-vae-gan.md` |
-| 程式怎麼寫：每個模組與腳本的走讀（v1.0 的走讀，加上 Phase 8–10 一章與 Phase 11 到 17 各一章的增補） | `IMPLEMENTATION.md` |
+| 程式怎麼寫：每個模組與腳本的走讀（依現行程式，MNIST 與 CIFAR-10 都在正文；最後一章列出各 Phase 新增了什麼） | `IMPLEMENTATION.md` |
 | 每個數字怎麼來的、當時怎麼解讀 | `CHANGELOG.md` |
 
 表格與圖一律由 `scripts/aggregate.py` 與 `scripts/figures.py` 產生，不手動編輯（`plan.md` §2.3 第 4 條）。
