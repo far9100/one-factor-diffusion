@@ -6,6 +6,8 @@
 
 ## 2026-12-21
 
+- `2026-12-21-08` refactor — 兩個名稱寫著開發經過的測試改名，內容不變：`test_registry.py` 的 `test_training_loss_is_the_former_construction_of_train_py` → `test_training_loss_matches_drop_labels_then_the_objective_loss`，`test_matrix.py` 的 `test_cell_knob_reads_old_json_without_knob_keys` → `test_cell_knob_falls_back_to_the_cell_id_without_knob_keys`，docstring 跟著改。同時記錄一項查證：`figures.py` 的 V1–V12 只畫 `matrix.DIFFUSION_MODELS` 的四個擴散模型，組合配方與 `PRIMARY_VARIANTS` 不會進 `visual_sample`。這與 plan.md §4.7 一致（組合配方留在自己的表，早期的清單不讀），它們的圖是 F12–F17 與 V13、V14，所以不改。測試 874 通過。
+
 - `2026-12-21-07` debug — 研究目錄（`runs/cifar10_b2/`）主表的「未銳利化操作點」說明與表不符：說明寫 E、F 與 C-link，表卻只列七個擴散設定，而且這個目錄沒有 C-link。`aggregate.py` 研究目錄的這段說明改成與主資料集目錄同一個寫法（只列擴散設定；E 與 F 的主值 τ = 1、ψ = ∞ 本身就是恆等值，主表那兩列已經是未銳利化點）。在 `runs/cifar10_b2/` 重跑 `aggregate.py`：`main_table.md`、`figures/index.html` 與 `figures_log.json` 改變。除了這段說明，也帶進了程式裡早已改正、但這個目錄從 Phase 12 起沒重新產生過的文字：coverage／recall 的定義句、F4 與 F5 不再寫 MNIST 的類別、F6 的地板說明。逐檔比對新舊輸出的數字，沒有任何量測值改變；F6 說明多出的像素變異數 0.2479 是程式從資料算的。`main_table.csv`、MNIST 根目錄與另外兩個 CIFAR-10 目錄都沒有改變。
 
 - `2026-12-21-06` debug — `scripts/reproduce.sh --dataset cifar10` 的 train 階段漏了 `ddpm_dit_pixel_b4`。這個預算探針是 Phase 12 任務 3(c) 加進先導矩陣的（`matrix.PILOT_VARIANTS`），`PILOT_RUNS` 卻沒跟著加，所以從頭重現先導目錄時那 2 格會因為沒有 checkpoint 而失敗；現有的 `runs/cifar10/` 不受影響，checkpoint 與訓練摘要都在（乾跑顯示「跳過 ddpm_dit_pixel_b4 s0」，10/10 個先導網路有紀錄）。在 `ddpm_dit_pixel_b2` 之後補上它，檔頭與 `IMPLEMENTATION.md` 第 11.3 節跟著改。新測試 `test_cifar10_trains_every_budget_probe_of_the_pilot_matrix_after_its_origin` 從 `PILOT_VARIANTS` 取探針清單，檢查每個探針都在 train 階段、而且排在它接續的網路之後；修正前這條測試失敗。測試 874 通過。

@@ -190,8 +190,8 @@ def test_knob_round_trip_including_infinity() -> None:
     assert psi_cell.w is None and psi_cell.knob_value_json is None
 
 
-def test_cell_knob_reads_old_json_without_knob_keys() -> None:
-    """Phase 8 之前的 108 份 JSON 沒有 `knob`／`knob_value`，讀取一律由 `cell_id` 反解。"""
+def test_cell_knob_falls_back_to_the_cell_id_without_knob_keys() -> None:
+    """MNIST 主矩陣最早的 108 份 JSON 沒有 `knob`／`knob_value` 鍵（JSON 永不覆寫），讀取時一律由 `cell_id` 反解。"""
     assert cell_knob({"cell_id": "ddpm_unet_pixel-ancestral1000-w2.0-s0", "w": 2.0}) == ("w", 2.0)
     assert cell_knob({"cell_id": "cgan_sn_pixel-direct1-psiinf-s2", "knob_value": None}) == ("psi", math.inf)
 

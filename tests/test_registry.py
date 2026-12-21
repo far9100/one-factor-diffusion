@@ -59,8 +59,8 @@ def test_unknown_model_is_rejected() -> None:
         registry.config_for("ddpm_vae_pixel", default_profile())
 
 
-def test_training_loss_is_the_former_construction_of_train_py() -> None:
-    """Phase 10 把擴散的訓練損失從 `scripts/train.py` 搬進 `registry.training_loss_fn`。
+def test_training_loss_matches_drop_labels_then_the_objective_loss() -> None:
+    """`registry.training_loss_fn` 是 `train.py` 與 `train_cost.py` 共用的損失（Phase 10），必須與手寫的組法一致。
 
     同一個 generator 狀態下，像素 ε、速度、潛空間三種擴散模型與 VAE 的損失，都與手寫的組法（先 `drop_labels`、再呼叫各自的損失函式）逐位元相同：
     generator 的使用順序沒變，同一個種子的訓練軌跡就沒變，既有的 checkpoint 仍是這個程式訓練出來的。
