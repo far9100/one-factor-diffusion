@@ -2009,7 +2009,7 @@ families = [
 3. `ae`：`train_ae.py --train-seed 0`，再跑一次 `reference.py --floors`（`eps_latent` 要有 `ae_s0.pt`）。
 4. `train`：最終 checkpoint 與訓練摘要都在就跳過，只有 `_last.pt` 就 `--resume`，否則從頭；`train_script_for` 依名字前綴挑
    `train_vae.py`（`cvae_`）、`train_gan.py`（`cgan_`）或 `train.py`。MNIST 是四個擴散設定 × 三個種子；先導是 `PILOT_RUNS`（種子 0 的
-   六個配方加三個預算探針，`ddpm_dit_pixel_b4` 不在清單裡）；研究目錄是 `STUDY_RUNS`（六個配方 × 三個種子）；主資料集目錄是
+   六個配方加 `matrix.PILOT_VARIANTS` 的四個預算探針，各排在自己接續的網路之後）；研究目錄是 `STUDY_RUNS`（六個配方 × 三個種子）；主資料集目錄是
    `PRIMARY_RUNS`（每行「模型 摘要目錄」，依序訓練；`PRIMARY_SEED0_ONLY` 的兩個 b8 探針只訓練種子 0，依序是必要的，因為探針要接著
    origin 跑完之後的 `_last.pt`）。
 5. `baselines`（MNIST）：E、F、F0 各三個種子，再算 E 的似然（JSON 已在就跳過）。

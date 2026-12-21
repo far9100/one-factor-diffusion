@@ -25,8 +25,8 @@
 # - CIFAR-10 的三個目錄：工作目錄換成 runs/<名字>/（標記檔 dataset.json 決定資料集與研究），GENLAB_DATASET=cifar10
 #   讓在錯的目錄裡執行的腳本直接失敗。cifar10 與 cifar10_b2 是七個階段 env → reference → ae → train → matrix → figures → aggregate；
 #   cifar10_primary 在 matrix 之後多一個 diagnostics，共八個。
-#   cifar10（先導）：train 是 PILOT_RUNS，種子 0 的六個網路與三個預算探針，探針從前一個網路的 _last.pt 接著訓練（§4.5）；
-#   矩陣 22 格（其中 ddpm_dit_pixel_b4 的 2 格要的探針不在 PILOT_RUNS 裡，本檔不訓練它）。
+#   cifar10（先導）：train 是 PILOT_RUNS，種子 0 的六個網路與四個預算探針，探針從前一個網路的 _last.pt 接著訓練（§4.5）；
+#   矩陣 22 格。
 #   cifar10_b2（study=main、budget_multiplier=2）：六個配方 × 三個種子、沒有預算探針，矩陣 150 格。judge 與參考值當初是從
 #   先導目錄複製過來的（§4.9），reference 階段重跑會用同樣的種子重新產生它們。
 #   cifar10_primary（study=primary、budget_multiplier=4）：judge 與每一份參考值在那個目錄重訓、重算，judge 的門檻與自編碼器的
@@ -49,7 +49,7 @@ SEEDS=(0 1 2)
 # Phase 8 的主模型（訓練腳本由 train_script_for 依名字挑；E 的似然在 baselines 階段另算）。
 BASELINE_MODELS=(cvae_bern_pixel cgan_sn_pixel cgan_mlp2014_pixel)
 # Phase 11 的先導：種子 0 的網路與它的訓練摘要目錄，依 plan.md Phase 11 任務 7 的順序。E 是 §6 的變體，
-# 摘要在消融的訓練目錄（registry.train_summary_path）；三個預算探針最後跑，因為它們接著前一個網路訓練。
+# 摘要在消融的訓練目錄（registry.train_summary_path）；四個預算探針（matrix.PILOT_VARIANTS）最後跑，因為它們接著前一個網路訓練，b4 要排在自己的 b2 之後。
 PILOT_RUNS=(
   "ddpm_unet_pixel results/train"
   "fm_unet_pixel results/train"
@@ -60,6 +60,7 @@ PILOT_RUNS=(
   "ddpm_unet_pixel_b2 results/train"
   "ddpm_unet_pixel_b4 results/train"
   "ddpm_dit_pixel_b2 results/train"
+  "ddpm_dit_pixel_b4 results/train"
 )
 # Phase 12 的研究：同樣六個配方，但三個種子、沒有預算探針（預算由標記檔的 budget_multiplier 決定）。
 STUDY_RUNS=(

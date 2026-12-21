@@ -104,13 +104,33 @@ def test_cifar10_dry_run_lists_the_pilot_stages_in_the_run_directory() -> None:
     assert "runs/cifar10" in result.stdout
     assert "../../scripts/run_matrix.py --run" in result.stdout and "../../scripts/aggregate.py" in result.stdout
     assert "--binarise" not in result.stdout
-    # 訓練：種子 0 的六個網路，接著三個預算探針（任務 7 的順序）；只在 train 階段裡找，reference 階段也會提到兩個骨幹
+    # 訓練：種子 0 的六個網路，接著預算探針（任務 7 的順序）；只在 train 階段裡找，reference 階段也會提到兩個骨幹
     train = result.stdout[result.stdout.find("：train ==="):result.stdout.find("：matrix ===")]
     order = ["ddpm_unet_pixel", "fm_unet_pixel", "ddpm_unet_latent", "ddpm_dit_pixel", "cvae_bern_pixel_sigma",
              "cgan_sn_pixel", "ddpm_unet_pixel_b2", "ddpm_unet_pixel_b4", "ddpm_dit_pixel_b2"]
     found = [max(train.find(f"--model {name} --train-seed 0"), train.find(f"跳過 {name} s0")) for name in order]
     assert all(p >= 0 for p in found) and found == sorted(found), train
     assert "=== 完成 ===" not in result.stdout
+
+
+def test_cifar10_trains_every_budget_probe_of_the_pilot_matrix_after_its_origin() -> None:
+    """先導矩陣用到的每個預算探針都要在 train 階段訓練，而且排在它接續的網路之後。
+
+    探針清單取自 `matrix.PILOT_VARIANTS`，不在這裡另抄一份：Phase 12 在矩陣裡加了 `ddpm_dit_pixel_b4`，
+    重現腳本的 `PILOT_RUNS` 卻沒跟著加，從頭重現時那 2 格會因為沒有 checkpoint 而失敗（CHANGELOG `2026-12-21-06`）。
+    """
+    from genlab.matrix import PILOT_VARIANTS
+
+    result = _dry_run("--dataset", "cifar10")
+    assert result.returncode == 0, result.stderr
+    train = result.stdout[result.stdout.find("：train ==="):result.stdout.find("：matrix ===")]
+
+    def at(name: str) -> int:
+        return max(train.find(f"--model {name} --train-seed 0"), train.find(f"跳過 {name} s0"))
+
+    for probe, variant in PILOT_VARIANTS.items():
+        assert at(probe) >= 0, f"{probe} 不在先導的 train 階段裡"
+        assert 0 <= at(variant.resume_from) < at(probe), f"{probe} 必須排在 {variant.resume_from} 之後"
 
 
 def test_cifar10_b2_dry_run_lists_the_study_runs_in_the_study_directory() -> None:
